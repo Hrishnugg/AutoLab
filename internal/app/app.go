@@ -1,0 +1,122 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Hrishnugg/AutoLab/internal/api"
+	"github.com/Hrishnugg/AutoLab/internal/config"
+	"github.com/Hrishnugg/AutoLab/internal/fulltext"
+	"github.com/Hrishnugg/AutoLab/internal/httpserver"
+	"github.com/Hrishnugg/AutoLab/internal/ingest"
+	"github.com/Hrishnugg/AutoLab/internal/ingest/arxiv"
+	"github.com/Hrishnugg/AutoLab/internal/postgres"
+	"github.com/Hrishnugg/AutoLab/internal/research"
+	"github.com/Hrishnugg/AutoLab/internal/scout"
+	"github.com/Hrishnugg/AutoLab/internal/storage"
+)
+
+type App struct {
+	cfg    config.Config
+	logger *slog.Logger
+	db     *pgxpool.Pool
+	server *http.Server
+}
+
+func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, error) {
+	db, err := postgres.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return nil, err
+	}
+
+	var arxivSyncer ingest.ArxivSyncer
+	var fullTextHydrator fulltext.Hydrator
+	var researchStore *research.Store
+	var scoutRunner scout.Runner
+	if db != nil {
+		researchStore = research.NewStore(db)
+		artifactStore := storage.NewLocalStore(cfg.ArtifactsDir)
+		arxivClient := arxiv.NewClient(cfg.ArxivAPIURL, cfg.ArxivHTTPTimeout)
+		arxivSyncer = ingest.NewService(
+			logger,
+			arxivClient,
+			researchStore,
+			cfg.ArxivCategories,
+			cfg.ArxivMaxResults,
+		)
+		fullTextHydrator = fulltext.NewService(
+			logger,
+			researchStore,
+			artifactStore,
+			cfg.PDFHTTPTimeout,
+			cfg.PDFMaxBytes,
+		)
+		scoutRunner = scout.NewService(logger, researchStore)
+	}
+
+	handler := api.NewHandler(logger, func(ctx context.Context) error {
+		return postgres.Ready(ctx, db)
+	}, db, arxivSyncer, fullTextHydrator, researchStore, scoutRunner)
+
+	server := &http.Server{
+		Addr:              cfg.HTTPAddr,
+		Handler:           httpserver.NewRouter(handler),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	return &App{
+		cfg:    cfg,
+		logger: logger,
+		db:     db,
+		server: server,
+	}, nil
+}
+
+func (a *App) Run(ctx context.Context) error {
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	errCh := make(chan error, 1)
+
+	go func() {
+		a.logger.Info("starting http server", "addr", a.server.Addr)
+
+		if err := a.server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+			return
+		}
+
+		errCh <- nil
+	}()
+
+	select {
+	case err := <-errCh:
+		if a.db != nil {
+			a.db.Close()
+		}
+		return err
+	case <-ctx.Done():
+		a.logger.Info("shutdown signal received")
+
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), a.cfg.ShutdownTimeout)
+		defer cancel()
+
+		if err := a.server.Shutdown(shutdownCtx); err != nil {
+			return err
+		}
+
+		if a.db != nil {
+			a.db.Close()
+		}
+
+		return <-errCh
+	}
+}

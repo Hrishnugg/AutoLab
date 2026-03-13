@@ -1,0 +1,136 @@
+package config
+
+import (
+	"fmt"
+	"log/slog"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type Config struct {
+	AppEnv           string
+	HTTPAddr         string
+	DatabaseURL      string
+	LogLevelValue    string
+	ShutdownTimeout  time.Duration
+	ArxivAPIURL      string
+	ArxivCategories  []string
+	ArxivMaxResults  int
+	ArxivHTTPTimeout time.Duration
+	PDFHTTPTimeout   time.Duration
+	PDFMaxBytes      int64
+	ArtifactsDir     string
+}
+
+func Load() (Config, error) {
+	shutdownTimeout, err := time.ParseDuration(envOrDefault("SHUTDOWN_TIMEOUT", "10s"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse SHUTDOWN_TIMEOUT: %w", err)
+	}
+
+	arxivHTTPTimeout, err := time.ParseDuration(envOrDefault("ARXIV_HTTP_TIMEOUT", "20s"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse ARXIV_HTTP_TIMEOUT: %w", err)
+	}
+
+	arxivMaxResults, err := parsePositiveInt("ARXIV_MAX_RESULTS", 10)
+	if err != nil {
+		return Config{}, err
+	}
+
+	pdfHTTPTimeout, err := time.ParseDuration(envOrDefault("PDF_HTTP_TIMEOUT", "60s"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse PDF_HTTP_TIMEOUT: %w", err)
+	}
+
+	pdfMaxBytes, err := parsePositiveInt64("PDF_MAX_BYTES", 50*1024*1024)
+	if err != nil {
+		return Config{}, err
+	}
+
+	return Config{
+		AppEnv:           envOrDefault("APP_ENV", "development"),
+		HTTPAddr:         envOrDefault("HTTP_ADDR", ":8080"),
+		DatabaseURL:      strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		LogLevelValue:    envOrDefault("LOG_LEVEL", "info"),
+		ShutdownTimeout:  shutdownTimeout,
+		ArxivAPIURL:      envOrDefault("ARXIV_API_URL", "https://export.arxiv.org/api/query"),
+		ArxivCategories:  parseCSV(envOrDefault("ARXIV_CATEGORIES", "cs.AI,cs.LG,cs.CL,stat.ML")),
+		ArxivMaxResults:  arxivMaxResults,
+		ArxivHTTPTimeout: arxivHTTPTimeout,
+		PDFHTTPTimeout:   pdfHTTPTimeout,
+		PDFMaxBytes:      pdfMaxBytes,
+		ArtifactsDir:     envOrDefault("ARTIFACTS_DIR", ".data/artifacts"),
+	}, nil
+}
+
+func (c Config) LogLevel() slog.Level {
+	switch strings.ToLower(strings.TrimSpace(c.LogLevelValue)) {
+	case "debug":
+		return slog.LevelDebug
+	case "warn":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
+}
+
+func envOrDefault(key, fallback string) string {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return fallback
+	}
+
+	return value
+}
+
+func parseCSV(value string) []string {
+	parts := strings.Split(value, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			out = append(out, part)
+		}
+	}
+
+	return out
+}
+
+func parsePositiveInt(key string, fallback int) (int, error) {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return fallback, nil
+	}
+
+	parsed, err := strconv.Atoi(value)
+	if err != nil {
+		return 0, fmt.Errorf("parse %s: %w", key, err)
+	}
+	if parsed <= 0 {
+		return 0, fmt.Errorf("%s must be positive", key)
+	}
+
+	return parsed, nil
+}
+
+func parsePositiveInt64(key string, fallback int64) (int64, error) {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return fallback, nil
+	}
+
+	parsed, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("parse %s: %w", key, err)
+	}
+	if parsed <= 0 {
+		return 0, fmt.Errorf("%s must be positive", key)
+	}
+
+	return parsed, nil
+}

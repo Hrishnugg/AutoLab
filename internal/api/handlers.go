@@ -1,0 +1,578 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Hrishnugg/AutoLab/internal/fulltext"
+	"github.com/Hrishnugg/AutoLab/internal/ingest"
+	"github.com/Hrishnugg/AutoLab/internal/research"
+	"github.com/Hrishnugg/AutoLab/internal/scout"
+)
+
+type ReadyChecker func(context.Context) error
+
+type Handler struct {
+	logger     *slog.Logger
+	readyCheck ReadyChecker
+	db         *pgxpool.Pool
+	arxivSync  ingest.ArxivSyncer
+	fullText   fulltext.Hydrator
+	research   *research.Store
+	scout      scout.Runner
+}
+
+func NewHandler(
+	logger *slog.Logger,
+	readyCheck ReadyChecker,
+	db *pgxpool.Pool,
+	arxivSync ingest.ArxivSyncer,
+	fullTextHydrator fulltext.Hydrator,
+	researchStore *research.Store,
+	scoutRunner scout.Runner,
+) *Handler {
+	return &Handler{
+		logger:     logger,
+		readyCheck: readyCheck,
+		db:         db,
+		arxivSync:  arxivSync,
+		fullText:   fullTextHydrator,
+		research:   researchStore,
+		scout:      scoutRunner,
+	}
+}
+
+func (h *Handler) Index(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"service": "autolab",
+		"status":  "ok",
+		"version": "dev",
+		"docs": map[string]string{
+			"spec":                  "automated-research-lab-spec.md",
+			"implementation_plan":   "automated-research-lab-implementation-plan.md",
+			"technical_design":      "automated-research-lab-technical-design.md",
+			"current_api_namespace": "/api/v1",
+		},
+	})
+}
+
+func (h *Handler) Healthz(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{
+		"status": "ok",
+	})
+}
+
+func (h *Handler) Readyz(w http.ResponseWriter, r *http.Request) {
+	if h.readyCheck == nil {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+
+	if err := h.readyCheck(ctx); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+			"status": "not_ready",
+			"error":  err.Error(),
+		})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
+}
+
+func (h *Handler) ListResearchItems(w http.ResponseWriter, r *http.Request) {
+	if !h.requireDB(w) {
+		return
+	}
+
+	rows, err := h.db.Query(r.Context(), `
+		SELECT
+			id::text,
+			kind,
+			source,
+			title,
+			status,
+			domain,
+			COALESCE(sf.scout_key, '') AS scout_key,
+			COALESCE(sf.recommendation, '') AS scout_recommendation,
+			EXISTS (
+				SELECT 1
+				FROM artifacts a
+				WHERE a.owner_kind = 'research_item'
+				  AND a.owner_id = research_items.id
+				  AND a.artifact_kind = 'source_pdf'
+			) AS has_pdf_artifact,
+			EXISTS (
+				SELECT 1
+				FROM source_documents sd
+				WHERE sd.research_item_id = research_items.id
+				  AND sd.content_type = 'full_text'
+			) AS has_full_text,
+			published_at,
+			created_at
+		FROM research_items
+		LEFT JOIN LATERAL (
+			SELECT scout_key, recommendation
+			FROM scout_findings sf
+			WHERE sf.research_item_id = research_items.id
+			ORDER BY sf.updated_at DESC
+			LIMIT 1
+		) sf ON TRUE
+		ORDER BY created_at DESC
+		LIMIT $1
+	`, parseLimit(r))
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	defer rows.Close()
+
+	type researchItem struct {
+		ID                  string     `json:"id"`
+		Kind                string     `json:"kind"`
+		Source              string     `json:"source"`
+		Title               string     `json:"title"`
+		Status              string     `json:"status"`
+		Domain              string     `json:"domain"`
+		ScoutKey            string     `json:"scout_key"`
+		ScoutRecommendation string     `json:"scout_recommendation"`
+		HasPDFArtifact      bool       `json:"has_pdf_artifact"`
+		HasFullText         bool       `json:"has_full_text"`
+		PublishedAt         *time.Time `json:"published_at"`
+		CreatedAt           time.Time  `json:"created_at"`
+	}
+
+	items := make([]researchItem, 0)
+	for rows.Next() {
+		var item researchItem
+		if err := rows.Scan(
+			&item.ID,
+			&item.Kind,
+			&item.Source,
+			&item.Title,
+			&item.Status,
+			&item.Domain,
+			&item.ScoutKey,
+			&item.ScoutRecommendation,
+			&item.HasPDFArtifact,
+			&item.HasFullText,
+			&item.PublishedAt,
+			&item.CreatedAt,
+		); err != nil {
+			h.serverError(w, err)
+			return
+		}
+		items = append(items, item)
+	}
+
+	if err := rows.Err(); err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items,
+	})
+}
+
+func (h *Handler) ListThreads(w http.ResponseWriter, r *http.Request) {
+	if !h.requireDB(w) {
+		return
+	}
+
+	rows, err := h.db.Query(r.Context(), `
+		SELECT
+			id::text,
+			slug,
+			title,
+			status,
+			priority,
+			updated_at
+		FROM research_threads
+		ORDER BY updated_at DESC
+		LIMIT $1
+	`, parseLimit(r))
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	defer rows.Close()
+
+	type thread struct {
+		ID        string    `json:"id"`
+		Slug      string    `json:"slug"`
+		Title     string    `json:"title"`
+		Status    string    `json:"status"`
+		Priority  int       `json:"priority"`
+		UpdatedAt time.Time `json:"updated_at"`
+	}
+
+	items := make([]thread, 0)
+	for rows.Next() {
+		var item thread
+		if err := rows.Scan(
+			&item.ID,
+			&item.Slug,
+			&item.Title,
+			&item.Status,
+			&item.Priority,
+			&item.UpdatedAt,
+		); err != nil {
+			h.serverError(w, err)
+			return
+		}
+		items = append(items, item)
+	}
+
+	if err := rows.Err(); err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items,
+	})
+}
+
+func (h *Handler) ListProposals(w http.ResponseWriter, r *http.Request) {
+	if !h.requireDB(w) {
+		return
+	}
+
+	rows, err := h.db.Query(r.Context(), `
+		SELECT
+			id::text,
+			thread_id::text,
+			title,
+			status,
+			created_at,
+			updated_at
+		FROM proposals
+		ORDER BY updated_at DESC
+		LIMIT $1
+	`, parseLimit(r))
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	defer rows.Close()
+
+	type proposal struct {
+		ID        string    `json:"id"`
+		ThreadID  string    `json:"thread_id"`
+		Title     string    `json:"title"`
+		Status    string    `json:"status"`
+		CreatedAt time.Time `json:"created_at"`
+		UpdatedAt time.Time `json:"updated_at"`
+	}
+
+	items := make([]proposal, 0)
+	for rows.Next() {
+		var item proposal
+		if err := rows.Scan(
+			&item.ID,
+			&item.ThreadID,
+			&item.Title,
+			&item.Status,
+			&item.CreatedAt,
+			&item.UpdatedAt,
+		); err != nil {
+			h.serverError(w, err)
+			return
+		}
+		items = append(items, item)
+	}
+
+	if err := rows.Err(); err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items,
+	})
+}
+
+func (h *Handler) ListExperiments(w http.ResponseWriter, r *http.Request) {
+	if !h.requireDB(w) {
+		return
+	}
+
+	rows, err := h.db.Query(r.Context(), `
+		SELECT
+			id::text,
+			proposal_id::text,
+			name,
+			status,
+			updated_at
+		FROM experiments
+		ORDER BY updated_at DESC
+		LIMIT $1
+	`, parseLimit(r))
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	defer rows.Close()
+
+	type experiment struct {
+		ID         string    `json:"id"`
+		ProposalID string    `json:"proposal_id"`
+		Name       string    `json:"name"`
+		Status     string    `json:"status"`
+		UpdatedAt  time.Time `json:"updated_at"`
+	}
+
+	items := make([]experiment, 0)
+	for rows.Next() {
+		var item experiment
+		if err := rows.Scan(
+			&item.ID,
+			&item.ProposalID,
+			&item.Name,
+			&item.Status,
+			&item.UpdatedAt,
+		); err != nil {
+			h.serverError(w, err)
+			return
+		}
+		items = append(items, item)
+	}
+
+	if err := rows.Err(); err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items,
+	})
+}
+
+func (h *Handler) CurrentManifest(w http.ResponseWriter, r *http.Request) {
+	if !h.requireDB(w) {
+		return
+	}
+
+	type manifest struct {
+		ID         string    `json:"id"`
+		Scope      string    `json:"scope"`
+		ThreadID   *string   `json:"thread_id"`
+		Version    int       `json:"version"`
+		Status     string    `json:"status"`
+		Summary    string    `json:"summary"`
+		StorageURI string    `json:"storage_uri"`
+		CreatedAt  time.Time `json:"created_at"`
+	}
+
+	var current manifest
+	err := h.db.QueryRow(r.Context(), `
+		SELECT
+			id::text,
+			scope,
+			CASE WHEN thread_id IS NULL THEN NULL ELSE thread_id::text END,
+			version,
+			status,
+			summary,
+			storage_uri,
+			created_at
+		FROM manifests
+		WHERE status = 'published'
+		ORDER BY created_at DESC
+		LIMIT 1
+	`).Scan(
+		&current.ID,
+		&current.Scope,
+		&current.ThreadID,
+		&current.Version,
+		&current.Status,
+		&current.Summary,
+		&current.StorageURI,
+		&current.CreatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeJSON(w, http.StatusOK, map[string]any{"manifest": nil})
+			return
+		}
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"manifest": current,
+	})
+}
+
+func (h *Handler) TriggerArxivIngest(w http.ResponseWriter, r *http.Request) {
+	if h.arxivSync == nil {
+		notImplemented(w, "arxiv ingest")
+		return
+	}
+
+	var request struct {
+		Categories []string `json:"categories"`
+		MaxResults int      `json:"max_results"`
+	}
+
+	if r.Body != nil {
+		defer r.Body.Close()
+
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "invalid_json",
+			})
+			return
+		}
+	}
+
+	result, err := h.arxivSync.SyncArxiv(r.Context(), ingest.SyncRequest{
+		Categories: request.Categories,
+		MaxResults: request.MaxResults,
+	})
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, result)
+}
+
+func (h *Handler) HydrateResearchItemFullText(w http.ResponseWriter, r *http.Request) {
+	if h.fullText == nil {
+		notImplemented(w, "full text hydration")
+		return
+	}
+
+	researchItemID := chi.URLParam(r, "id")
+	if researchItemID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "missing_research_item_id",
+		})
+		return
+	}
+
+	result, err := h.fullText.HydrateResearchItem(r.Context(), researchItemID)
+	if err != nil {
+		if fulltext.IsNotFound(err) {
+			writeJSON(w, http.StatusNotFound, map[string]string{
+				"error": "research_item_not_found",
+			})
+			return
+		}
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, result)
+}
+
+func (h *Handler) RunScout(w http.ResponseWriter, r *http.Request) {
+	if h.scout == nil {
+		notImplemented(w, "scout")
+		return
+	}
+
+	var request scout.RunRequest
+	if r.Body != nil {
+		defer r.Body.Close()
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "invalid_json",
+			})
+			return
+		}
+	}
+
+	result, err := h.scout.Run(r.Context(), request)
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, result)
+}
+
+func (h *Handler) ListScoutFindings(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "scout findings")
+		return
+	}
+
+	items, err := h.research.ListScoutFindings(r.Context(), parseLimit(r))
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items,
+	})
+}
+
+func notImplemented(w http.ResponseWriter, resource string) {
+	writeJSON(w, http.StatusNotImplemented, map[string]string{
+		"error":    "not_implemented",
+		"resource": resource,
+	})
+}
+
+func writeJSON(w http.ResponseWriter, statusCode int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(statusCode)
+
+	if err := json.NewEncoder(w).Encode(payload); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+	}
+}
+
+func (h *Handler) requireDB(w http.ResponseWriter) bool {
+	if h.db != nil {
+		return true
+	}
+
+	writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+		"error": "database_not_configured",
+	})
+	return false
+}
+
+func (h *Handler) serverError(w http.ResponseWriter, err error) {
+	h.logger.Error("request failed", "error", err)
+	writeJSON(w, http.StatusInternalServerError, map[string]string{
+		"error": "internal_error",
+	})
+}
+
+func parseLimit(r *http.Request) int {
+	raw := r.URL.Query().Get("limit")
+	if raw == "" {
+		return 25
+	}
+
+	value, err := strconv.Atoi(raw)
+	if err != nil || value <= 0 {
+		return 25
+	}
+	if value > 100 {
+		return 100
+	}
+
+	return value
+}

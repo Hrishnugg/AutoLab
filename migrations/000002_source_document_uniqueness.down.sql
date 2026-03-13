@@ -1,0 +1,1 @@
+DROP INDEX IF EXISTS idx_source_documents_unique_research_item_checksum;
