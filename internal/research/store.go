@@ -27,6 +27,12 @@ type ResearchItem struct {
 	MetadataJSON json.RawMessage
 }
 
+type TasteScoreVersion struct {
+	ID     string
+	Name   string
+	Status string
+}
+
 type ScoutCandidate struct {
 	ID             string
 	Source         string
@@ -64,6 +70,22 @@ type UpsertScoutFindingParams struct {
 	Confidence     float64
 	Rationale      string
 	SignalsJSON    json.RawMessage
+}
+
+type UpsertTasteScoreParams struct {
+	TargetKind        string
+	TargetID          string
+	VersionID         string
+	NoveltyScore      float64
+	BridgingScore     float64
+	TractabilityScore float64
+	ImpactScore       float64
+	CommunityScore    float64
+	StrategicFitScore float64
+	FinalScore        float64
+	Confidence        float64
+	ExplanationJSON   json.RawMessage
+	SignalsJSON       json.RawMessage
 }
 
 type UpsertArtifactParams struct {
@@ -229,6 +251,99 @@ func (s *Store) UpsertArtifact(ctx context.Context, params UpsertArtifactParams)
 	return nil
 }
 
+func (s *Store) EnsureTasteScoreVersion(ctx context.Context, name, description string, weightsJSON, normalizationJSON json.RawMessage) (TasteScoreVersion, error) {
+	if s.db == nil {
+		return TasteScoreVersion{}, fmt.Errorf("database not configured")
+	}
+
+	var version TasteScoreVersion
+	err := s.db.QueryRow(ctx, `
+		INSERT INTO taste_score_versions (
+			name,
+			description,
+			weights,
+			normalization,
+			status
+		) VALUES (
+			$1, $2, $3, $4, 'active'
+		)
+		ON CONFLICT (name)
+		DO UPDATE SET
+			description = EXCLUDED.description,
+			weights = EXCLUDED.weights,
+			normalization = EXCLUDED.normalization,
+			status = 'active'
+		RETURNING id::text, name, status
+	`, name, description, weightsJSON, normalizationJSON).Scan(
+		&version.ID,
+		&version.Name,
+		&version.Status,
+	)
+	if err != nil {
+		return TasteScoreVersion{}, fmt.Errorf("ensure taste score version: %w", err)
+	}
+
+	return version, nil
+}
+
+func (s *Store) UpsertTasteScore(ctx context.Context, params UpsertTasteScoreParams) error {
+	if s.db == nil {
+		return fmt.Errorf("database not configured")
+	}
+
+	_, err := s.db.Exec(ctx, `
+		INSERT INTO taste_scores (
+			target_kind,
+			target_id,
+			version_id,
+			novelty_score,
+			bridging_score,
+			tractability_score,
+			impact_score,
+			community_score,
+			strategic_fit_score,
+			final_score,
+			confidence,
+			explanation,
+			signals
+		) VALUES (
+			$1, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
+		)
+		ON CONFLICT (target_kind, target_id, version_id)
+		DO UPDATE SET
+			novelty_score = EXCLUDED.novelty_score,
+			bridging_score = EXCLUDED.bridging_score,
+			tractability_score = EXCLUDED.tractability_score,
+			impact_score = EXCLUDED.impact_score,
+			community_score = EXCLUDED.community_score,
+			strategic_fit_score = EXCLUDED.strategic_fit_score,
+			final_score = EXCLUDED.final_score,
+			confidence = EXCLUDED.confidence,
+			explanation = EXCLUDED.explanation,
+			signals = EXCLUDED.signals,
+			scored_at = NOW()
+	`,
+		params.TargetKind,
+		params.TargetID,
+		params.VersionID,
+		params.NoveltyScore,
+		params.BridgingScore,
+		params.TractabilityScore,
+		params.ImpactScore,
+		params.CommunityScore,
+		params.StrategicFitScore,
+		params.FinalScore,
+		params.Confidence,
+		params.ExplanationJSON,
+		params.SignalsJSON,
+	)
+	if err != nil {
+		return fmt.Errorf("upsert taste score: %w", err)
+	}
+
+	return nil
+}
+
 func (s *Store) ListScoutCandidates(ctx context.Context, limit int) ([]ScoutCandidate, error) {
 	if s.db == nil {
 		return nil, fmt.Errorf("database not configured")
@@ -255,6 +370,12 @@ func (s *Store) ListScoutCandidates(ctx context.Context, limit int) ([]ScoutCand
 			) AS has_full_text
 		FROM research_items ri
 		WHERE ri.status = 'ingested'
+		   OR NOT EXISTS (
+				SELECT 1
+				FROM taste_scores ts
+				WHERE ts.target_kind = 'research_item'
+				  AND ts.target_id = ri.id
+		   )
 		ORDER BY ri.created_at DESC
 		LIMIT $1
 	`, limit)

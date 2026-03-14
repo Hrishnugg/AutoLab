@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"strings"
 	"sync"
 
@@ -28,12 +29,15 @@ type RunResult struct {
 	ArchiveCount    int      `json:"archive_count"`
 	ScoutKeys       []string `json:"scout_keys"`
 	ResearchItemIDs []string `json:"research_item_ids"`
+	Scored          int      `json:"scored"`
 }
 
 type Service struct {
-	logger   *slog.Logger
-	research *research.Store
-	scouts   []profile
+	logger           *slog.Logger
+	research         *research.Store
+	scouts           []profile
+	tasteVersionName string
+	tasteVersionDesc string
 }
 
 type profile struct {
@@ -44,8 +48,10 @@ type profile struct {
 
 func NewService(logger *slog.Logger, researchStore *research.Store) *Service {
 	return &Service{
-		logger:   logger,
-		research: researchStore,
+		logger:           logger,
+		research:         researchStore,
+		tasteVersionName: "scout-v1",
+		tasteVersionDesc: "Initial Scout heuristic taste scoring for research item triage.",
 		scouts: []profile{
 			{Key: "agents", Label: "Agents Scout", Keywords: []string{"agent", "agents", "autonomous", "reasoning", "tool use", "workflow"}},
 			{Key: "foundation_models", Label: "Foundation Models Scout", Keywords: []string{"language model", "llm", "transformer", "superposition", "alignment", "lora"}},
@@ -77,9 +83,15 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		ResearchItemIDs: make([]string, 0, len(candidates)),
 	}
 
+	version, err := s.ensureTasteVersion(ctx)
+	if err != nil {
+		return RunResult{}, err
+	}
+
 	type output struct {
 		candidate research.ScoutCandidate
 		finding   research.UpsertScoutFindingParams
+		score     research.UpsertTasteScoreParams
 		err       error
 	}
 
@@ -92,10 +104,11 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		go func() {
 			defer wg.Done()
 
-			finding, err := s.evaluateCandidate(candidate)
+			finding, score, err := s.evaluateCandidate(candidate, version.ID)
 			outCh <- output{
 				candidate: candidate,
 				finding:   finding,
+				score:     score,
 				err:       err,
 			}
 		}()
@@ -113,8 +126,12 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		if err := s.research.UpsertScoutFinding(ctx, out.finding); err != nil {
 			return RunResult{}, err
 		}
+		if err := s.research.UpsertTasteScore(ctx, out.score); err != nil {
+			return RunResult{}, err
+		}
 
 		result.Triaged++
+		result.Scored++
 		result.ScoutKeys = append(result.ScoutKeys, out.finding.ScoutKey)
 		result.ResearchItemIDs = append(result.ResearchItemIDs, out.candidate.ID)
 
@@ -133,7 +150,7 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	return result, nil
 }
 
-func (s *Service) evaluateCandidate(candidate research.ScoutCandidate) (research.UpsertScoutFindingParams, error) {
+func (s *Service) evaluateCandidate(candidate research.ScoutCandidate, versionID string) (research.UpsertScoutFindingParams, research.UpsertTasteScoreParams, error) {
 	profile := matchProfile(candidate, s.scouts)
 	text := strings.ToLower(candidate.Title + "\n" + candidate.Summary + "\n" + strings.Join(candidate.Tags, " "))
 
@@ -154,6 +171,7 @@ func (s *Service) evaluateCandidate(candidate research.ScoutCandidate) (research
 	if relevance > 98 {
 		relevance = 98
 	}
+	relevance = round2(relevance)
 
 	novelty := 60.0
 	if strings.Contains(text, "first") || strings.Contains(text, "novel") || strings.Contains(text, "new") {
@@ -165,6 +183,7 @@ func (s *Service) evaluateCandidate(candidate research.ScoutCandidate) (research
 	if novelty > 95 {
 		novelty = 95
 	}
+	novelty = round2(novelty)
 
 	urgency := 60.0
 	if !candidate.HasPDFArtifact {
@@ -176,6 +195,56 @@ func (s *Service) evaluateCandidate(candidate research.ScoutCandidate) (research
 	if urgency > 95 {
 		urgency = 95
 	}
+	urgency = round2(urgency)
+
+	bridging := 55.0
+	if strings.Contains(text, "cross-domain") || strings.Contains(text, "interdisciplinary") || strings.Contains(text, "multimodal") {
+		bridging += 18
+	}
+	if profile.Key == "multimodal_accessibility" {
+		bridging += 10
+	}
+	if bridging > 95 {
+		bridging = 95
+	}
+	bridging = round2(bridging)
+
+	tractability := 58.0
+	if candidate.HasPDFArtifact || candidate.HasFullText {
+		tractability += 12
+	}
+	if strings.Contains(text, "code") || strings.Contains(text, "benchmark") {
+		tractability += 10
+	}
+	if tractability > 95 {
+		tractability = 95
+	}
+	tractability = round2(tractability)
+
+	impact := 62.0
+	if strings.Contains(text, "foundation") || strings.Contains(text, "language model") || strings.Contains(text, "agent") {
+		impact += 12
+	}
+	if strings.Contains(text, "accessibility") || strings.Contains(text, "real-world") {
+		impact += 8
+	}
+	if impact > 96 {
+		impact = 96
+	}
+	impact = round2(impact)
+
+	community := 57.0
+	if candidate.Source == "arxiv" {
+		community += 8
+	}
+	if strings.Contains(text, "code") || strings.Contains(text, "github") {
+		community += 8
+	}
+	community = round2(math.Min(93, community))
+
+	strategicFit := round2(relevance)
+	confidence := round2(math.Min(95, 65+float64(matches*5)))
+	finalScore := round2((novelty*0.22 + bridging*0.12 + tractability*0.16 + impact*0.22 + community*0.10 + strategicFit*0.18))
 
 	recommendation := "watch"
 	switch {
@@ -191,9 +260,11 @@ func (s *Service) evaluateCandidate(candidate research.ScoutCandidate) (research
 		"keyword_matches": matches,
 		"matched_profile": profile.Key,
 		"tags":            candidate.Tags,
+		"scout_relevance": relevance,
+		"scout_urgency":   urgency,
 	})
 	if err != nil {
-		return research.UpsertScoutFindingParams{}, fmt.Errorf("marshal scout signals: %w", err)
+		return research.UpsertScoutFindingParams{}, research.UpsertTasteScoreParams{}, fmt.Errorf("marshal scout signals: %w", err)
 	}
 
 	rationale := fmt.Sprintf(
@@ -206,7 +277,17 @@ func (s *Service) evaluateCandidate(candidate research.ScoutCandidate) (research
 		recommendation,
 	)
 
-	return research.UpsertScoutFindingParams{
+	explanationJSON, err := json.Marshal(map[string]any{
+		"source":         "scout",
+		"scout_key":      profile.Key,
+		"recommendation": recommendation,
+		"rationale":      rationale,
+	})
+	if err != nil {
+		return research.UpsertScoutFindingParams{}, research.UpsertTasteScoreParams{}, fmt.Errorf("marshal taste explanation: %w", err)
+	}
+
+	finding := research.UpsertScoutFindingParams{
 		ResearchItemID: candidate.ID,
 		ScoutKey:       profile.Key,
 		ScoutLabel:     profile.Label,
@@ -214,10 +295,28 @@ func (s *Service) evaluateCandidate(candidate research.ScoutCandidate) (research
 		RelevanceScore: relevance,
 		NoveltyScore:   novelty,
 		UrgencyScore:   urgency,
-		Confidence:     65 + float64(matches*5),
+		Confidence:     confidence,
 		Rationale:      rationale,
 		SignalsJSON:    signalsJSON,
-	}, nil
+	}
+
+	score := research.UpsertTasteScoreParams{
+		TargetKind:        "research_item",
+		TargetID:          candidate.ID,
+		VersionID:         versionID,
+		NoveltyScore:      novelty,
+		BridgingScore:     bridging,
+		TractabilityScore: tractability,
+		ImpactScore:       impact,
+		CommunityScore:    community,
+		StrategicFitScore: strategicFit,
+		FinalScore:        finalScore,
+		Confidence:        confidence,
+		ExplanationJSON:   explanationJSON,
+		SignalsJSON:       signalsJSON,
+	}
+
+	return finding, score, nil
 }
 
 func matchProfile(candidate research.ScoutCandidate, profiles []profile) profile {
@@ -239,4 +338,32 @@ func matchProfile(candidate research.ScoutCandidate, profiles []profile) profile
 	}
 
 	return best
+}
+
+func (s *Service) ensureTasteVersion(ctx context.Context) (research.TasteScoreVersion, error) {
+	weightsJSON, err := json.Marshal(map[string]float64{
+		"novelty":       0.22,
+		"bridging":      0.12,
+		"tractability":  0.16,
+		"impact":        0.22,
+		"community":     0.10,
+		"strategic_fit": 0.18,
+	})
+	if err != nil {
+		return research.TasteScoreVersion{}, fmt.Errorf("marshal taste weights: %w", err)
+	}
+
+	normalizationJSON, err := json.Marshal(map[string]string{
+		"scale": "0-100",
+		"type":  "heuristic",
+	})
+	if err != nil {
+		return research.TasteScoreVersion{}, fmt.Errorf("marshal taste normalization: %w", err)
+	}
+
+	return s.research.EnsureTasteScoreVersion(ctx, s.tasteVersionName, s.tasteVersionDesc, weightsJSON, normalizationJSON)
+}
+
+func round2(value float64) float64 {
+	return math.Round(value*100) / 100
 }

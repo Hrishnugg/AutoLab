@@ -107,6 +107,9 @@ func (h *Handler) ListResearchItems(w http.ResponseWriter, r *http.Request) {
 			domain,
 			COALESCE(sf.scout_key, '') AS scout_key,
 			COALESCE(sf.recommendation, '') AS scout_recommendation,
+			COALESCE(ts.version_name, '') AS taste_version,
+			COALESCE(ts.final_score, 0) AS taste_score,
+			COALESCE(ts.confidence, 0) AS taste_confidence,
 			EXISTS (
 				SELECT 1
 				FROM artifacts a
@@ -130,6 +133,15 @@ func (h *Handler) ListResearchItems(w http.ResponseWriter, r *http.Request) {
 			ORDER BY sf.updated_at DESC
 			LIMIT 1
 		) sf ON TRUE
+		LEFT JOIN LATERAL (
+			SELECT tsv.name AS version_name, ts.final_score, ts.confidence
+			FROM taste_scores ts
+			JOIN taste_score_versions tsv ON tsv.id = ts.version_id
+			WHERE ts.target_kind = 'research_item'
+			  AND ts.target_id = research_items.id
+			ORDER BY ts.scored_at DESC
+			LIMIT 1
+		) ts ON TRUE
 		ORDER BY created_at DESC
 		LIMIT $1
 	`, parseLimit(r))
@@ -148,6 +160,9 @@ func (h *Handler) ListResearchItems(w http.ResponseWriter, r *http.Request) {
 		Domain              string     `json:"domain"`
 		ScoutKey            string     `json:"scout_key"`
 		ScoutRecommendation string     `json:"scout_recommendation"`
+		TasteVersion        string     `json:"taste_version"`
+		TasteScore          float64    `json:"taste_score"`
+		TasteConfidence     float64    `json:"taste_confidence"`
 		HasPDFArtifact      bool       `json:"has_pdf_artifact"`
 		HasFullText         bool       `json:"has_full_text"`
 		PublishedAt         *time.Time `json:"published_at"`
@@ -166,6 +181,9 @@ func (h *Handler) ListResearchItems(w http.ResponseWriter, r *http.Request) {
 			&item.Domain,
 			&item.ScoutKey,
 			&item.ScoutRecommendation,
+			&item.TasteVersion,
+			&item.TasteScore,
+			&item.TasteConfidence,
 			&item.HasPDFArtifact,
 			&item.HasFullText,
 			&item.PublishedAt,
