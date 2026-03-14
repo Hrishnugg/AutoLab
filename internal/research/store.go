@@ -44,6 +44,23 @@ type ScoutCandidate struct {
 	HasFullText    bool
 }
 
+type ArchitectCandidate struct {
+	ResearchItemID      string
+	Source              string
+	Title               string
+	Summary             string
+	CanonicalURL        string
+	Domain              string
+	Tags                []string
+	ScoutKey            string
+	ScoutRecommendation string
+	TasteVersion        string
+	TasteScore          float64
+	TasteConfidence     float64
+	HasPDFArtifact      bool
+	HasFullText         bool
+}
+
 type ScoutFinding struct {
 	ID             string    `json:"id"`
 	ResearchItemID string    `json:"research_item_id"`
@@ -122,6 +139,88 @@ type UpsertSourceDocumentParams struct {
 	TokenCount    int
 	ExtractedText string
 	MetadataJSON  json.RawMessage
+}
+
+type Thread struct {
+	ID     string
+	Slug   string
+	Title  string
+	Status string
+}
+
+type EnsureThreadForResearchItemParams struct {
+	ResearchItemID string
+	Slug           string
+	Title          string
+	Goal           string
+	Priority       int
+	Domain         string
+	OwnerKind      string
+	OwnerRef       string
+	MetadataJSON   json.RawMessage
+}
+
+type Proposal struct {
+	ID                   string
+	ThreadID             string
+	SourceResearchItemID string
+	Title                string
+	Status               string
+}
+
+type ProposalReviewCandidate struct {
+	ProposalID           string
+	ThreadID             string
+	SourceResearchItemID string
+	ProposalTitle        string
+	ProposalSummary      string
+	Hypothesis           string
+	Status               string
+	SourceTitle          string
+	Domain               string
+	ScoutKey             string
+	TasteScore           float64
+	TasteConfidence      float64
+	HasPDFArtifact       bool
+	HasFullText          bool
+}
+
+type ProposalReview struct {
+	ID             string    `json:"id"`
+	ProposalID     string    `json:"proposal_id"`
+	ReviewerRole   string    `json:"reviewer_role"`
+	ModelProvider  string    `json:"model_provider"`
+	ModelName      string    `json:"model_name"`
+	PrimaryAxis    string    `json:"primary_axis"`
+	Recommendation string    `json:"recommendation"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+type CreateProposalParams struct {
+	ThreadID             string
+	SourceResearchItemID string
+	Title                string
+	Summary              string
+	Hypothesis           string
+	ExecutionPlanJSON    json.RawMessage
+	BaselinesJSON        json.RawMessage
+	EvaluationPlanJSON   json.RawMessage
+	ComputeEstimateJSON  json.RawMessage
+	RiskAssessmentJSON   json.RawMessage
+	Status               string
+	CreatedBy            string
+}
+
+type UpsertProposalReviewParams struct {
+	ProposalID            string
+	ReviewerRole          string
+	ModelProvider         string
+	ModelName             string
+	PrimaryAxis           string
+	ScoresJSON            json.RawMessage
+	Recommendation        string
+	ReasoningJSON         json.RawMessage
+	DisagreementFlagsJSON json.RawMessage
 }
 
 func NewStore(db *pgxpool.Pool) *Store {
@@ -415,6 +514,107 @@ func (s *Store) ListScoutCandidates(ctx context.Context, limit int) ([]ScoutCand
 	return out, nil
 }
 
+func (s *Store) ListArchitectCandidates(ctx context.Context, limit int) ([]ArchitectCandidate, error) {
+	if s.db == nil {
+		return nil, fmt.Errorf("database not configured")
+	}
+
+	rows, err := s.db.Query(ctx, `
+		SELECT
+			ri.id::text,
+			ri.source,
+			ri.title,
+			ri.summary,
+			ri.canonical_url,
+			ri.domain,
+			ri.tags,
+			sf.scout_key,
+			sf.recommendation,
+			COALESCE(ts.version_name, '') AS taste_version,
+			COALESCE(ts.final_score, 0) AS taste_score,
+			COALESCE(ts.confidence, 0) AS taste_confidence,
+			EXISTS (
+				SELECT 1 FROM artifacts a
+				WHERE a.owner_kind = 'research_item'
+				  AND a.owner_id = ri.id
+				  AND a.artifact_kind = 'source_pdf'
+			) AS has_pdf_artifact,
+			EXISTS (
+				SELECT 1 FROM source_documents sd
+				WHERE sd.research_item_id = ri.id
+				  AND sd.content_type = 'full_text'
+			) AS has_full_text
+		FROM research_items ri
+		JOIN LATERAL (
+			SELECT scout_key, recommendation
+			FROM scout_findings sf
+			WHERE sf.research_item_id = ri.id
+			ORDER BY sf.updated_at DESC
+			LIMIT 1
+		) sf ON TRUE
+		LEFT JOIN LATERAL (
+			SELECT tsv.name AS version_name, ts.final_score, ts.confidence
+			FROM taste_scores ts
+			JOIN taste_score_versions tsv ON tsv.id = ts.version_id
+			WHERE ts.target_kind = 'research_item'
+			  AND ts.target_id = ri.id
+			ORDER BY ts.scored_at DESC
+			LIMIT 1
+		) ts ON TRUE
+		WHERE sf.recommendation = 'propose'
+		  AND NOT EXISTS (
+			SELECT 1
+			FROM proposals p
+			WHERE p.source_research_item_id = ri.id
+			  AND p.status IN ('draft', 'under_review', 'approved', 'scheduled')
+		  )
+		ORDER BY
+			COALESCE(ts.final_score, 0) DESC,
+			ri.created_at DESC
+		LIMIT $1
+	`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list architect candidates: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]ArchitectCandidate, 0)
+	for rows.Next() {
+		var candidate ArchitectCandidate
+		var tagsJSON []byte
+		if err := rows.Scan(
+			&candidate.ResearchItemID,
+			&candidate.Source,
+			&candidate.Title,
+			&candidate.Summary,
+			&candidate.CanonicalURL,
+			&candidate.Domain,
+			&tagsJSON,
+			&candidate.ScoutKey,
+			&candidate.ScoutRecommendation,
+			&candidate.TasteVersion,
+			&candidate.TasteScore,
+			&candidate.TasteConfidence,
+			&candidate.HasPDFArtifact,
+			&candidate.HasFullText,
+		); err != nil {
+			return nil, fmt.Errorf("scan architect candidate: %w", err)
+		}
+		if len(tagsJSON) > 0 {
+			if err := json.Unmarshal(tagsJSON, &candidate.Tags); err != nil {
+				return nil, fmt.Errorf("unmarshal architect candidate tags: %w", err)
+			}
+		}
+		out = append(out, candidate)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate architect candidates: %w", err)
+	}
+
+	return out, nil
+}
+
 func (s *Store) UpsertScoutFinding(ctx context.Context, params UpsertScoutFindingParams) error {
 	if s.db == nil {
 		return fmt.Errorf("database not configured")
@@ -522,6 +722,409 @@ func (s *Store) ListScoutFindings(ctx context.Context, limit int) ([]ScoutFindin
 
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate scout findings: %w", err)
+	}
+
+	return out, nil
+}
+
+func (s *Store) EnsureThreadForResearchItem(ctx context.Context, params EnsureThreadForResearchItemParams) (Thread, bool, error) {
+	if s.db == nil {
+		return Thread{}, false, fmt.Errorf("database not configured")
+	}
+
+	var thread Thread
+	var created bool
+
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `
+			SELECT
+				rt.id::text,
+				rt.slug,
+				rt.title,
+				rt.status
+			FROM research_threads rt
+			JOIN thread_items ti ON ti.thread_id = rt.id
+			WHERE ti.research_item_id = $1::uuid
+			  AND ti.relationship = 'seed'
+			ORDER BY rt.created_at DESC
+			LIMIT 1
+		`, params.ResearchItemID).Scan(
+			&thread.ID,
+			&thread.Slug,
+			&thread.Title,
+			&thread.Status,
+		)
+		switch {
+		case err == nil:
+			if _, err := tx.Exec(ctx, `
+				UPDATE research_items
+				SET status = 'threaded'
+				WHERE id = $1::uuid
+				  AND status <> 'archived'
+			`, params.ResearchItemID); err != nil {
+				return fmt.Errorf("update research item status: %w", err)
+			}
+			return nil
+		case !errors.Is(err, pgx.ErrNoRows):
+			return fmt.Errorf("lookup existing thread: %w", err)
+		}
+
+		err = tx.QueryRow(ctx, `
+			INSERT INTO research_threads (
+				slug,
+				title,
+				goal,
+				status,
+				priority,
+				domain,
+				owner_kind,
+				owner_ref,
+				metadata
+			) VALUES (
+				$1, $2, $3, 'active', $4, $5, $6, $7, $8
+			)
+			RETURNING id::text, slug, title, status
+		`,
+			params.Slug,
+			params.Title,
+			params.Goal,
+			params.Priority,
+			params.Domain,
+			params.OwnerKind,
+			params.OwnerRef,
+			params.MetadataJSON,
+		).Scan(
+			&thread.ID,
+			&thread.Slug,
+			&thread.Title,
+			&thread.Status,
+		)
+		if err != nil {
+			return fmt.Errorf("insert research thread: %w", err)
+		}
+
+		created = true
+
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO thread_items (
+				thread_id,
+				research_item_id,
+				relationship
+			) VALUES (
+				$1::uuid, $2::uuid, 'seed'
+			)
+			ON CONFLICT DO NOTHING
+		`, thread.ID, params.ResearchItemID); err != nil {
+			return fmt.Errorf("insert thread item: %w", err)
+		}
+
+		if _, err := tx.Exec(ctx, `
+			UPDATE research_items
+			SET status = 'threaded'
+			WHERE id = $1::uuid
+			  AND status <> 'archived'
+		`, params.ResearchItemID); err != nil {
+			return fmt.Errorf("update research item status: %w", err)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return Thread{}, false, err
+	}
+
+	return thread, created, nil
+}
+
+func (s *Store) CreateProposal(ctx context.Context, params CreateProposalParams) (Proposal, bool, error) {
+	if s.db == nil {
+		return Proposal{}, false, fmt.Errorf("database not configured")
+	}
+
+	proposal := Proposal{}
+	created := false
+
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `
+			SELECT
+				id::text,
+				thread_id::text,
+				COALESCE(source_research_item_id::text, ''),
+				title,
+				status
+			FROM proposals
+			WHERE source_research_item_id = $1::uuid
+			  AND status IN ('draft', 'under_review', 'approved', 'scheduled')
+			ORDER BY updated_at DESC
+			LIMIT 1
+		`, params.SourceResearchItemID).Scan(
+			&proposal.ID,
+			&proposal.ThreadID,
+			&proposal.SourceResearchItemID,
+			&proposal.Title,
+			&proposal.Status,
+		)
+		switch {
+		case err == nil:
+			return nil
+		case !errors.Is(err, pgx.ErrNoRows):
+			return fmt.Errorf("lookup existing proposal: %w", err)
+		}
+
+		err = tx.QueryRow(ctx, `
+			INSERT INTO proposals (
+				thread_id,
+				source_research_item_id,
+				title,
+				summary,
+				hypothesis,
+				execution_plan,
+				baselines,
+				evaluation_plan,
+				compute_estimate,
+				risk_assessment,
+				status,
+				created_by
+			) VALUES (
+				$1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
+			)
+			RETURNING id::text, thread_id::text, source_research_item_id::text, title, status
+		`,
+			params.ThreadID,
+			params.SourceResearchItemID,
+			params.Title,
+			params.Summary,
+			params.Hypothesis,
+			params.ExecutionPlanJSON,
+			params.BaselinesJSON,
+			params.EvaluationPlanJSON,
+			params.ComputeEstimateJSON,
+			params.RiskAssessmentJSON,
+			params.Status,
+			params.CreatedBy,
+		).Scan(
+			&proposal.ID,
+			&proposal.ThreadID,
+			&proposal.SourceResearchItemID,
+			&proposal.Title,
+			&proposal.Status,
+		)
+		if err != nil {
+			return fmt.Errorf("insert proposal: %w", err)
+		}
+
+		created = true
+		return nil
+	})
+	if err != nil {
+		return Proposal{}, false, err
+	}
+
+	return proposal, created, nil
+}
+
+func (s *Store) ListProposalReviewCandidates(ctx context.Context, limit int) ([]ProposalReviewCandidate, error) {
+	if s.db == nil {
+		return nil, fmt.Errorf("database not configured")
+	}
+
+	rows, err := s.db.Query(ctx, `
+		SELECT
+			p.id::text,
+			p.thread_id::text,
+			COALESCE(p.source_research_item_id::text, ''),
+			p.title,
+			p.summary,
+			p.hypothesis,
+			p.status,
+			COALESCE(ri.title, '') AS source_title,
+			COALESCE(ri.domain, '') AS domain,
+			COALESCE(sf.scout_key, '') AS scout_key,
+			COALESCE(ts.final_score, 0) AS taste_score,
+			COALESCE(ts.confidence, 0) AS taste_confidence,
+			EXISTS (
+				SELECT 1 FROM artifacts a
+				WHERE a.owner_kind = 'research_item'
+				  AND a.owner_id = p.source_research_item_id
+				  AND a.artifact_kind = 'source_pdf'
+			) AS has_pdf_artifact,
+			EXISTS (
+				SELECT 1 FROM source_documents sd
+				WHERE sd.research_item_id = p.source_research_item_id
+				  AND sd.content_type = 'full_text'
+			) AS has_full_text
+		FROM proposals p
+		LEFT JOIN research_items ri ON ri.id = p.source_research_item_id
+		LEFT JOIN LATERAL (
+			SELECT scout_key
+			FROM scout_findings sf
+			WHERE sf.research_item_id = p.source_research_item_id
+			ORDER BY sf.updated_at DESC
+			LIMIT 1
+		) sf ON TRUE
+		LEFT JOIN LATERAL (
+			SELECT final_score, confidence
+			FROM taste_scores ts
+			WHERE ts.target_kind = 'research_item'
+			  AND ts.target_id = p.source_research_item_id
+			ORDER BY ts.scored_at DESC
+			LIMIT 1
+		) ts ON TRUE
+		WHERE p.status = 'draft'
+		  AND NOT EXISTS (
+			SELECT 1
+			FROM proposal_reviews pr
+			WHERE pr.proposal_id = p.id
+		  )
+		ORDER BY
+			COALESCE(ts.final_score, 0) DESC,
+			p.created_at DESC
+		LIMIT $1
+	`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list proposal review candidates: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]ProposalReviewCandidate, 0)
+	for rows.Next() {
+		var candidate ProposalReviewCandidate
+		if err := rows.Scan(
+			&candidate.ProposalID,
+			&candidate.ThreadID,
+			&candidate.SourceResearchItemID,
+			&candidate.ProposalTitle,
+			&candidate.ProposalSummary,
+			&candidate.Hypothesis,
+			&candidate.Status,
+			&candidate.SourceTitle,
+			&candidate.Domain,
+			&candidate.ScoutKey,
+			&candidate.TasteScore,
+			&candidate.TasteConfidence,
+			&candidate.HasPDFArtifact,
+			&candidate.HasFullText,
+		); err != nil {
+			return nil, fmt.Errorf("scan proposal review candidate: %w", err)
+		}
+		out = append(out, candidate)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate proposal review candidates: %w", err)
+	}
+
+	return out, nil
+}
+
+func (s *Store) UpsertProposalReview(ctx context.Context, params UpsertProposalReviewParams) error {
+	if s.db == nil {
+		return fmt.Errorf("database not configured")
+	}
+
+	_, err := s.db.Exec(ctx, `
+		WITH upserted AS (
+			INSERT INTO proposal_reviews (
+				proposal_id,
+				reviewer_role,
+				model_provider,
+				model_name,
+				primary_axis,
+				scores,
+				recommendation,
+				reasoning,
+				disagreement_flags
+			) VALUES (
+				$1::uuid, $2, $3, $4, $5, $6, $7, $8, $9
+			)
+			ON CONFLICT (proposal_id, reviewer_role, model_provider, model_name)
+			DO UPDATE SET
+				primary_axis = EXCLUDED.primary_axis,
+				scores = EXCLUDED.scores,
+				recommendation = EXCLUDED.recommendation,
+				reasoning = EXCLUDED.reasoning,
+				disagreement_flags = EXCLUDED.disagreement_flags
+			RETURNING proposal_id
+		)
+		UPDATE proposals
+		SET status = 'under_review',
+			updated_at = NOW()
+		WHERE id IN (SELECT proposal_id FROM upserted)
+		  AND status = 'draft'
+	`, params.ProposalID, params.ReviewerRole, params.ModelProvider, params.ModelName, params.PrimaryAxis, params.ScoresJSON, params.Recommendation, params.ReasoningJSON, params.DisagreementFlagsJSON)
+	if err != nil {
+		return fmt.Errorf("upsert proposal review: %w", err)
+	}
+
+	return nil
+}
+
+func (s *Store) UpdateProposalStatus(ctx context.Context, proposalID, status string, approvedBy *string) error {
+	if s.db == nil {
+		return fmt.Errorf("database not configured")
+	}
+
+	_, err := s.db.Exec(ctx, `
+		UPDATE proposals
+		SET status = $2,
+			approved_by = CASE
+				WHEN $2 = 'approved' THEN COALESCE($3, approved_by, 'human')
+				ELSE approved_by
+			END,
+			updated_at = NOW()
+		WHERE id = $1::uuid
+	`, proposalID, status, approvedBy)
+	if err != nil {
+		return fmt.Errorf("update proposal status: %w", err)
+	}
+
+	return nil
+}
+
+func (s *Store) ListProposalReviews(ctx context.Context, limit int) ([]ProposalReview, error) {
+	if s.db == nil {
+		return nil, fmt.Errorf("database not configured")
+	}
+
+	rows, err := s.db.Query(ctx, `
+		SELECT
+			id::text,
+			proposal_id::text,
+			reviewer_role,
+			model_provider,
+			model_name,
+			primary_axis,
+			recommendation,
+			created_at
+		FROM proposal_reviews
+		ORDER BY created_at DESC
+		LIMIT $1
+	`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list proposal reviews: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]ProposalReview, 0)
+	for rows.Next() {
+		var review ProposalReview
+		if err := rows.Scan(
+			&review.ID,
+			&review.ProposalID,
+			&review.ReviewerRole,
+			&review.ModelProvider,
+			&review.ModelName,
+			&review.PrimaryAxis,
+			&review.Recommendation,
+			&review.CreatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan proposal review: %w", err)
+		}
+		out = append(out, review)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate proposal reviews: %w", err)
 	}
 
 	return out, nil

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"testing"
 
+	"github.com/Hrishnugg/AutoLab/internal/architect"
 	"github.com/Hrishnugg/AutoLab/internal/ingest"
 	"github.com/Hrishnugg/AutoLab/internal/scout"
 )
@@ -13,14 +14,17 @@ import (
 func TestDiscoveryLoopRunCycle(t *testing.T) {
 	arxiv := &fakeArxivSyncer{}
 	scoutRunner := &fakeScoutRunner{}
+	architectRunner := &fakeArchitectRunner{}
 
 	loop := NewDiscoveryLoop(
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 		arxiv,
 		scoutRunner,
+		architectRunner,
 		0,
 		false,
 		10,
+		5,
 	)
 
 	if err := loop.RunCycle(context.Background()); err != nil {
@@ -32,6 +36,9 @@ func TestDiscoveryLoopRunCycle(t *testing.T) {
 	}
 	if scoutRunner.calls != 1 {
 		t.Fatalf("expected scout runner to be called once, got %d", scoutRunner.calls)
+	}
+	if architectRunner.calls != 1 {
+		t.Fatalf("expected architect runner to be called once, got %d", architectRunner.calls)
 	}
 }
 
@@ -51,4 +58,13 @@ type fakeScoutRunner struct {
 func (f *fakeScoutRunner) Run(context.Context, scout.RunRequest) (scout.RunResult, error) {
 	f.calls++
 	return scout.RunResult{Processed: 1, Triaged: 1}, nil
+}
+
+type fakeArchitectRunner struct {
+	calls int
+}
+
+func (f *fakeArchitectRunner) Run(context.Context, architect.RunRequest) (architect.RunResult, error) {
+	f.calls++
+	return architect.RunResult{Processed: 1, Proposed: 1}, nil
 }

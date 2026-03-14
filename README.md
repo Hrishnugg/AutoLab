@@ -25,6 +25,7 @@ The app now supports a built-in background discovery loop. When enabled, it will
 - poll Arxiv on `DISCOVERY_INTERVAL`
 - ingest new papers into the inbox
 - immediately run Scout triage over newly ingested items
+- generate draft Architect proposals for items Scout escalates
 
 Relevant env vars:
 
@@ -32,6 +33,7 @@ Relevant env vars:
 - `DISCOVERY_INTERVAL`
 - `DISCOVERY_RUN_ON_STARTUP`
 - `SCOUT_RUN_LIMIT`
+- `ARCHITECT_RUN_LIMIT`
 
 ### Adminer
 
@@ -58,10 +60,14 @@ The local Compose stack includes Adminer for database inspection.
 - `GET /api/v1/scout/findings`
 - `GET /api/v1/threads`
 - `GET /api/v1/proposals`
+- `GET /api/v1/proposal-reviews`
 - `GET /api/v1/experiments`
 - `GET /api/v1/manifests/current`
 - `POST /api/v1/admin/ingest/arxiv`
 - `POST /api/v1/admin/scout/run`
+- `POST /api/v1/admin/architect/run`
+- `POST /api/v1/admin/review/run`
+- `POST /api/v1/admin/proposals/{id}/approve`
 - `POST /api/v1/admin/research-items/{id}/hydrate-full-text`
 
 The list endpoints are wired to Postgres. Use `POST /api/v1/admin/ingest/arxiv` to populate the research inbox from arXiv, then `POST /api/v1/admin/research-items/{id}/hydrate-full-text` to fetch and extract a paper PDF for a promising item. That hydration path now stores both:
@@ -76,3 +82,6 @@ Scout discovery is now split conceptually:
 - source polling ingests raw papers into the inbox
 - `POST /api/v1/admin/scout/run` runs parallel domain-specific Scout triage over `research_items(status='ingested')`
 - `GET /api/v1/scout/findings` shows the resulting recommendations
+- `POST /api/v1/admin/architect/run` converts `scout_recommendation='propose'` items into draft proposals and seed threads
+- `POST /api/v1/admin/review/run` adds council-lite heuristic reviews and moves draft proposals to `under_review`
+- `POST /api/v1/admin/proposals/{id}/approve` performs the first manual approval step and marks a proposal `approved`

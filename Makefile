@@ -26,5 +26,12 @@ db-down:
 migrate:
 	@for file in $$(ls migrations/*.up.sql | sort); do \
 		echo "applying $$file"; \
-		psql "$$DATABASE_URL" -f "$$file"; \
+		if command -v psql >/dev/null 2>&1; then \
+			psql "$$DATABASE_URL" -f "$$file"; \
+		elif docker ps --format '{{.Names}}' | grep -qx autolab-postgres; then \
+			docker exec -i autolab-postgres psql "$${DATABASE_URL:-postgres://lab:lab@localhost:5432/autolab?sslmode=disable}" -v ON_ERROR_STOP=1 -f - < "$$file"; \
+		else \
+			echo "psql not found and autolab-postgres container is not running"; \
+			exit 1; \
+		fi; \
 	done

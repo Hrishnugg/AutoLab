@@ -8,10 +8,14 @@ The repository currently has:
 - Postgres schema and migrations
 - Docker + Adminer local stack
 - Arxiv ingestion into `research_items`
+- autonomous background discovery loop
 - PDF hydration into:
   - raw `source_pdf` artifacts
   - extracted `full_text` `source_documents`
 - first Scout layer with persisted `scout_findings`
+- first-pass `taste_scores`
+- Architect draft proposal generation with thread creation/reuse
+- reviewer pass with proposal reviews and manual approval endpoint
 - internal read APIs for inbox, scout findings, proposals, experiments, and manifests
 
 ## V1 Goal
@@ -30,28 +34,24 @@ V1 is complete when the system can run a usable internal research loop:
 
 ### In Progress
 
-- background jobs and scheduling for discovery
-- moving discovery from manual endpoints toward autonomous execution
+- Engineer dispatch to Modal
+- moving from heuristic Scout/Architect/Reviewer logic toward model-backed agents
 
 ### Next Up
 
 1. add background discovery loop for source ingestion + Scout execution
 2. replace heuristic Scout profiles with model-backed Scout workers
-3. persist first-pass taste scores into `taste_scores`
-4. implement Architect proposal generation
-5. add approval flow for proposals
-6. implement Engineer dispatch to Modal
-7. implement experiment status syncing, cost tracking, and artifacts
-8. implement Chronicler reports and manifest rebuilds
-9. populate `memory_chunks` and retrieval
-10. build internal dashboard views for inbox, findings, proposals, runs, and manifests
+3. implement Engineer dispatch to Modal
+4. implement experiment status syncing, cost tracking, and artifacts
+5. implement Chronicler reports and manifest rebuilds
+6. populate `memory_chunks` and retrieval
+7. build internal dashboard views for inbox, findings, proposals, runs, and manifests
 
 ## Remaining Work For V1
 
 ### Discovery
 
 - multi-source ingestion beyond Arxiv
-- recurring polling without manual triggers
 - Scout-driven hydration recommendations
 - LLM-backed Scout subagents working in parallel by topic/source
 
@@ -63,9 +63,9 @@ V1 is complete when the system can run a usable internal research loop:
 
 ### Planning
 
-- Architect workflow
-- proposal persistence and review UX
-- proposal-to-thread mapping
+- proposal revision loop
+- richer reviewer/council UX
+- approval queue UI
 
 ### Execution
 
@@ -146,9 +146,8 @@ The final system goes beyond V1 into a continuously running autonomous research 
 The fastest path remains:
 
 1. finish autonomous discovery loop
-2. build Architect proposals
-3. build approval flow
-4. build Engineer execution
-5. build Chronicler + manifest
-6. then add Council/taste maturity
-7. then add safe self-improvement
+2. build approval flow
+3. build Engineer execution
+4. build Chronicler + manifest
+5. then add Council/taste maturity
+6. then add safe self-improvement

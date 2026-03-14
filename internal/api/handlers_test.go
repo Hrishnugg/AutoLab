@@ -10,7 +10,7 @@ import (
 )
 
 func TestHealthz(t *testing.T) {
-	handler := NewHandler(testLogger(), nil, nil, nil, nil, nil, nil)
+	handler := NewHandler(testLogger(), nil, nil, nil, nil, nil, nil, nil, nil)
 
 	request := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	recorder := httptest.NewRecorder()
@@ -25,7 +25,7 @@ func TestHealthz(t *testing.T) {
 func TestReadyzReturnsServiceUnavailableWhenCheckFails(t *testing.T) {
 	handler := NewHandler(testLogger(), func(context.Context) error {
 		return context.DeadlineExceeded
-	}, nil, nil, nil, nil, nil)
+	}, nil, nil, nil, nil, nil, nil, nil)
 
 	request := httptest.NewRequest(http.MethodGet, "/readyz", nil)
 	recorder := httptest.NewRecorder()

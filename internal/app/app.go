@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Hrishnugg/AutoLab/internal/architect"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Hrishnugg/AutoLab/internal/api"
@@ -21,6 +22,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/ingest/arxiv"
 	"github.com/Hrishnugg/AutoLab/internal/postgres"
 	"github.com/Hrishnugg/AutoLab/internal/research"
+	"github.com/Hrishnugg/AutoLab/internal/reviewer"
 	"github.com/Hrishnugg/AutoLab/internal/scout"
 	"github.com/Hrishnugg/AutoLab/internal/storage"
 )
@@ -43,6 +45,8 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	var fullTextHydrator fulltext.Hydrator
 	var researchStore *research.Store
 	var scoutRunner scout.Runner
+	var architectRunner architect.Runner
+	var reviewerRunner reviewer.Runner
 	backgroundJobs := make([]func(context.Context), 0)
 	if db != nil {
 		researchStore = research.NewStore(db)
@@ -63,14 +67,18 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 			cfg.PDFMaxBytes,
 		)
 		scoutRunner = scout.NewService(logger, researchStore)
+		architectRunner = architect.NewService(logger, researchStore)
+		reviewerRunner = reviewer.NewService(logger, researchStore)
 		if cfg.EnableBackgroundJobs {
 			discoveryLoop := automation.NewDiscoveryLoop(
 				logger,
 				arxivSyncer,
 				scoutRunner,
+				architectRunner,
 				cfg.DiscoveryInterval,
 				cfg.DiscoveryRunOnStartup,
 				cfg.ScoutRunLimit,
+				cfg.ArchitectRunLimit,
 			)
 			backgroundJobs = append(backgroundJobs, discoveryLoop.Run)
 		}
@@ -78,7 +86,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 
 	handler := api.NewHandler(logger, func(ctx context.Context) error {
 		return postgres.Ready(ctx, db)
-	}, db, arxivSyncer, fullTextHydrator, researchStore, scoutRunner)
+	}, db, arxivSyncer, fullTextHydrator, researchStore, scoutRunner, architectRunner, reviewerRunner)
 
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,

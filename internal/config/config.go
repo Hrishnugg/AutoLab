@@ -19,6 +19,7 @@ type Config struct {
 	DiscoveryInterval     time.Duration
 	DiscoveryRunOnStartup bool
 	ScoutRunLimit         int
+	ArchitectRunLimit     int
 	ArxivAPIURL           string
 	ArxivCategories       []string
 	ArxivMaxResults       int
@@ -40,6 +41,11 @@ func Load() (Config, error) {
 	}
 
 	scoutRunLimit, err := parsePositiveInt("SCOUT_RUN_LIMIT", 25)
+	if err != nil {
+		return Config{}, err
+	}
+
+	architectRunLimit, err := parsePositiveInt("ARCHITECT_RUN_LIMIT", 10)
 	if err != nil {
 		return Config{}, err
 	}
@@ -74,6 +80,7 @@ func Load() (Config, error) {
 		DiscoveryInterval:     discoveryInterval,
 		DiscoveryRunOnStartup: parseBool("DISCOVERY_RUN_ON_STARTUP", true),
 		ScoutRunLimit:         scoutRunLimit,
+		ArchitectRunLimit:     architectRunLimit,
 		ArxivAPIURL:           envOrDefault("ARXIV_API_URL", "https://export.arxiv.org/api/query"),
 		ArxivCategories:       parseCSV(envOrDefault("ARXIV_CATEGORIES", "cs.AI,cs.LG,cs.CL,stat.ML")),
 		ArxivMaxResults:       arxivMaxResults,

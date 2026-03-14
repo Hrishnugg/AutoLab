@@ -1,0 +1,224 @@
+package reviewer
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"math"
+	"strings"
+
+	"github.com/Hrishnugg/AutoLab/internal/research"
+)
+
+type Runner interface {
+	Run(context.Context, RunRequest) (RunResult, error)
+}
+
+type RunRequest struct {
+	Limit int `json:"limit"`
+}
+
+type RunResult struct {
+	Processed        int      `json:"processed"`
+	ReviewsCreated   int      `json:"reviews_created"`
+	ProposalsUpdated int      `json:"proposals_updated"`
+	ApproveSignals   int      `json:"approve_signals"`
+	ReviseSignals    int      `json:"revise_signals"`
+	RejectSignals    int      `json:"reject_signals"`
+	ProposalIDs      []string `json:"proposal_ids"`
+	ReviewerRoles    []string `json:"reviewer_roles"`
+}
+
+type Service struct {
+	logger    *slog.Logger
+	research  *research.Store
+	profiles  []profile
+	provider  string
+	modelName string
+}
+
+type profile struct {
+	Role        string
+	PrimaryAxis string
+}
+
+func NewService(logger *slog.Logger, researchStore *research.Store) *Service {
+	return &Service{
+		logger:    logger,
+		research:  researchStore,
+		provider:  "system",
+		modelName: "heuristic-review-v1",
+		profiles: []profile{
+			{Role: "feasibility_reviewer", PrimaryAxis: "feasibility"},
+			{Role: "novelty_reviewer", PrimaryAxis: "novelty"},
+			{Role: "strategic_fit_reviewer", PrimaryAxis: "strategic_fit"},
+		},
+	}
+}
+
+func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
+	if s.research == nil {
+		return RunResult{}, fmt.Errorf("reviewer service not configured")
+	}
+
+	limit := req.Limit
+	if limit <= 0 {
+		limit = 10
+	}
+
+	candidates, err := s.research.ListProposalReviewCandidates(ctx, limit)
+	if err != nil {
+		return RunResult{}, err
+	}
+
+	result := RunResult{
+		Processed:     len(candidates),
+		ProposalIDs:   make([]string, 0, len(candidates)),
+		ReviewerRoles: make([]string, 0, len(candidates)*len(s.profiles)),
+	}
+
+	for _, candidate := range candidates {
+		for _, profile := range s.profiles {
+			reviewParams, err := s.buildReview(candidate, profile)
+			if err != nil {
+				return RunResult{}, err
+			}
+			if err := s.research.UpsertProposalReview(ctx, reviewParams); err != nil {
+				return RunResult{}, fmt.Errorf("upsert review for proposal %s: %w", candidate.ProposalID, err)
+			}
+			result.ReviewsCreated++
+			result.ReviewerRoles = append(result.ReviewerRoles, profile.Role)
+			switch reviewParams.Recommendation {
+			case "approve":
+				result.ApproveSignals++
+			case "revise":
+				result.ReviseSignals++
+			case "reject":
+				result.RejectSignals++
+			}
+		}
+
+		result.ProposalsUpdated++
+		result.ProposalIDs = append(result.ProposalIDs, candidate.ProposalID)
+	}
+
+	return result, nil
+}
+
+func (s *Service) buildReview(candidate research.ProposalReviewCandidate, profile profile) (research.UpsertProposalReviewParams, error) {
+	score := axisScore(candidate, profile.PrimaryAxis)
+	recommendation := recommendationForScore(score)
+
+	scoresJSON, err := json.Marshal(map[string]any{
+		"axis_score":       score,
+		"taste_score":      candidate.TasteScore,
+		"taste_confidence": candidate.TasteConfidence,
+		"has_pdf_artifact": candidate.HasPDFArtifact,
+		"has_full_text":    candidate.HasFullText,
+		"proposal_status":  candidate.Status,
+	})
+	if err != nil {
+		return research.UpsertProposalReviewParams{}, fmt.Errorf("marshal review scores: %w", err)
+	}
+
+	reasoningJSON, err := json.Marshal(map[string]any{
+		"summary": reviewSummary(candidate, profile, score, recommendation),
+		"checks": []string{
+			"reviewed proposal summary and hypothesis",
+			"looked at Scout/Taste context from the source research item",
+			"used document availability as a tractability signal",
+		},
+	})
+	if err != nil {
+		return research.UpsertProposalReviewParams{}, fmt.Errorf("marshal review reasoning: %w", err)
+	}
+
+	disagreementJSON, err := json.Marshal(map[string]any{
+		"needs_human_check": recommendation != "approve",
+		"axis":              profile.PrimaryAxis,
+	})
+	if err != nil {
+		return research.UpsertProposalReviewParams{}, fmt.Errorf("marshal disagreement flags: %w", err)
+	}
+
+	return research.UpsertProposalReviewParams{
+		ProposalID:            candidate.ProposalID,
+		ReviewerRole:          profile.Role,
+		ModelProvider:         s.provider,
+		ModelName:             s.modelName,
+		PrimaryAxis:           profile.PrimaryAxis,
+		ScoresJSON:            scoresJSON,
+		Recommendation:        recommendation,
+		ReasoningJSON:         reasoningJSON,
+		DisagreementFlagsJSON: disagreementJSON,
+	}, nil
+}
+
+func axisScore(candidate research.ProposalReviewCandidate, axis string) float64 {
+	text := strings.ToLower(candidate.ProposalTitle + " " + candidate.ProposalSummary + " " + candidate.Hypothesis + " " + candidate.SourceTitle)
+
+	base := 55.0
+	switch axis {
+	case "feasibility":
+		base += candidate.TasteScore * 0.20
+		if candidate.HasPDFArtifact {
+			base += 10
+		}
+		if candidate.HasFullText {
+			base += 12
+		}
+		if strings.Contains(text, "benchmark") || strings.Contains(text, "reproduce") {
+			base += 4
+		}
+	case "novelty":
+		base += candidate.TasteScore * 0.30
+		if strings.Contains(text, "extend") || strings.Contains(text, "generalization") || strings.Contains(text, "robust") {
+			base += 8
+		}
+		if strings.Contains(text, "multimodal") || strings.Contains(text, "agent") {
+			base += 4
+		}
+	case "strategic_fit":
+		base += candidate.TasteScore * 0.25
+		base += candidate.TasteConfidence * 0.10
+		if candidate.Domain == "ai_ml" {
+			base += 5
+		}
+		if candidate.ScoutKey == "agents" || candidate.ScoutKey == "foundation_models" {
+			base += 5
+		}
+	default:
+		base += candidate.TasteScore * 0.20
+	}
+
+	return round2(math.Min(96, base))
+}
+
+func recommendationForScore(score float64) string {
+	switch {
+	case score >= 78:
+		return "approve"
+	case score >= 65:
+		return "revise"
+	default:
+		return "reject"
+	}
+}
+
+func reviewSummary(candidate research.ProposalReviewCandidate, profile profile, score float64, recommendation string) string {
+	return fmt.Sprintf(
+		"%s reviewed %q on the %s axis. Score %.2f with recommendation %s. Source taste score %.2f and full text available: %t.",
+		profile.Role,
+		candidate.ProposalTitle,
+		profile.PrimaryAxis,
+		score,
+		recommendation,
+		candidate.TasteScore,
+		candidate.HasFullText,
+	)
+}
+
+func round2(value float64) float64 {
+	return math.Round(value*100) / 100
+}

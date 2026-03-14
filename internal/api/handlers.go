@@ -8,15 +8,18 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Hrishnugg/AutoLab/internal/architect"
 	"github.com/Hrishnugg/AutoLab/internal/fulltext"
 	"github.com/Hrishnugg/AutoLab/internal/ingest"
 	"github.com/Hrishnugg/AutoLab/internal/research"
+	"github.com/Hrishnugg/AutoLab/internal/reviewer"
 	"github.com/Hrishnugg/AutoLab/internal/scout"
 )
 
@@ -30,6 +33,8 @@ type Handler struct {
 	fullText   fulltext.Hydrator
 	research   *research.Store
 	scout      scout.Runner
+	architect  architect.Runner
+	reviewer   reviewer.Runner
 }
 
 func NewHandler(
@@ -40,6 +45,8 @@ func NewHandler(
 	fullTextHydrator fulltext.Hydrator,
 	researchStore *research.Store,
 	scoutRunner scout.Runner,
+	architectRunner architect.Runner,
+	reviewerRunner reviewer.Runner,
 ) *Handler {
 	return &Handler{
 		logger:     logger,
@@ -49,6 +56,8 @@ func NewHandler(
 		fullText:   fullTextHydrator,
 		research:   researchStore,
 		scout:      scoutRunner,
+		architect:  architectRunner,
+		reviewer:   reviewerRunner,
 	}
 }
 
@@ -273,8 +282,15 @@ func (h *Handler) ListProposals(w http.ResponseWriter, r *http.Request) {
 		SELECT
 			id::text,
 			thread_id::text,
+			COALESCE(source_research_item_id::text, '') AS source_research_item_id,
 			title,
 			status,
+			COALESCE(approved_by, '') AS approved_by,
+			(
+				SELECT COUNT(*)
+				FROM proposal_reviews pr
+				WHERE pr.proposal_id = proposals.id
+			) AS review_count,
 			created_at,
 			updated_at
 		FROM proposals
@@ -288,12 +304,15 @@ func (h *Handler) ListProposals(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 
 	type proposal struct {
-		ID        string    `json:"id"`
-		ThreadID  string    `json:"thread_id"`
-		Title     string    `json:"title"`
-		Status    string    `json:"status"`
-		CreatedAt time.Time `json:"created_at"`
-		UpdatedAt time.Time `json:"updated_at"`
+		ID                   string    `json:"id"`
+		ThreadID             string    `json:"thread_id"`
+		SourceResearchItemID string    `json:"source_research_item_id"`
+		Title                string    `json:"title"`
+		Status               string    `json:"status"`
+		ApprovedBy           string    `json:"approved_by"`
+		ReviewCount          int       `json:"review_count"`
+		CreatedAt            time.Time `json:"created_at"`
+		UpdatedAt            time.Time `json:"updated_at"`
 	}
 
 	items := make([]proposal, 0)
@@ -302,8 +321,11 @@ func (h *Handler) ListProposals(w http.ResponseWriter, r *http.Request) {
 		if err := rows.Scan(
 			&item.ID,
 			&item.ThreadID,
+			&item.SourceResearchItemID,
 			&item.Title,
 			&item.Status,
+			&item.ApprovedBy,
+			&item.ReviewCount,
 			&item.CreatedAt,
 			&item.UpdatedAt,
 		); err != nil {
@@ -434,6 +456,23 @@ func (h *Handler) CurrentManifest(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *Handler) ListProposalReviews(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "proposal reviews")
+		return
+	}
+
+	items, err := h.research.ListProposalReviews(r.Context(), parseLimit(r))
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items,
+	})
+}
+
 func (h *Handler) TriggerArxivIngest(w http.ResponseWriter, r *http.Request) {
 	if h.arxivSync == nil {
 		notImplemented(w, "arxiv ingest")
@@ -525,6 +564,108 @@ func (h *Handler) RunScout(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusAccepted, result)
+}
+
+func (h *Handler) RunArchitect(w http.ResponseWriter, r *http.Request) {
+	if h.architect == nil {
+		notImplemented(w, "architect")
+		return
+	}
+
+	var request architect.RunRequest
+	if r.Body != nil {
+		defer r.Body.Close()
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "invalid_json",
+			})
+			return
+		}
+	}
+
+	result, err := h.architect.Run(r.Context(), request)
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, result)
+}
+
+func (h *Handler) RunReview(w http.ResponseWriter, r *http.Request) {
+	if h.reviewer == nil {
+		notImplemented(w, "review")
+		return
+	}
+
+	var request reviewer.RunRequest
+	if r.Body != nil {
+		defer r.Body.Close()
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "invalid_json",
+			})
+			return
+		}
+	}
+
+	result, err := h.reviewer.Run(r.Context(), request)
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, result)
+}
+
+func (h *Handler) ApproveProposal(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "proposal approval")
+		return
+	}
+
+	proposalID := chi.URLParam(r, "id")
+	if proposalID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "missing_proposal_id",
+		})
+		return
+	}
+
+	var request struct {
+		ApprovedBy string `json:"approved_by"`
+	}
+	if r.Body != nil {
+		defer r.Body.Close()
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "invalid_json",
+			})
+			return
+		}
+	}
+
+	approvedBy := strings.TrimSpace(request.ApprovedBy)
+	if approvedBy == "" {
+		approvedBy = "human"
+	}
+
+	if err := h.research.UpdateProposalStatus(r.Context(), proposalID, "approved", &approvedBy); err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"proposal_id": proposalID,
+		"status":      "approved",
+		"approved_by": approvedBy,
+	})
 }
 
 func (h *Handler) ListScoutFindings(w http.ResponseWriter, r *http.Request) {

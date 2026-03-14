@@ -6,40 +6,53 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/Hrishnugg/AutoLab/internal/architect"
 	"github.com/Hrishnugg/AutoLab/internal/ingest"
 	"github.com/Hrishnugg/AutoLab/internal/scout"
 )
 
 type DiscoveryLoop struct {
-	logger       *slog.Logger
-	arxivSyncer  ingest.ArxivSyncer
-	scoutRunner  scout.Runner
-	interval     time.Duration
-	runOnStartup bool
-	scoutLimit   int
+	logger         *slog.Logger
+	arxivSyncer    ingest.ArxivSyncer
+	scoutRunner    scout.Runner
+	architect      architect.Runner
+	interval       time.Duration
+	runOnStartup   bool
+	scoutLimit     int
+	architectLimit int
 }
 
 func NewDiscoveryLoop(
 	logger *slog.Logger,
 	arxivSyncer ingest.ArxivSyncer,
 	scoutRunner scout.Runner,
+	architectRunner architect.Runner,
 	interval time.Duration,
 	runOnStartup bool,
 	scoutLimit int,
+	architectLimit int,
 ) *DiscoveryLoop {
 	return &DiscoveryLoop{
-		logger:       logger,
-		arxivSyncer:  arxivSyncer,
-		scoutRunner:  scoutRunner,
-		interval:     interval,
-		runOnStartup: runOnStartup,
-		scoutLimit:   scoutLimit,
+		logger:         logger,
+		arxivSyncer:    arxivSyncer,
+		scoutRunner:    scoutRunner,
+		architect:      architectRunner,
+		interval:       interval,
+		runOnStartup:   runOnStartup,
+		scoutLimit:     scoutLimit,
+		architectLimit: architectLimit,
 	}
 }
 
 func (d *DiscoveryLoop) Run(ctx context.Context) {
-	if d.arxivSyncer == nil || d.scoutRunner == nil || d.interval <= 0 {
-		d.logger.Warn("background discovery loop disabled", "has_arxiv_syncer", d.arxivSyncer != nil, "has_scout_runner", d.scoutRunner != nil, "interval", d.interval.String())
+	if d.arxivSyncer == nil || d.scoutRunner == nil || d.architect == nil || d.interval <= 0 {
+		d.logger.Warn(
+			"background discovery loop disabled",
+			"has_arxiv_syncer", d.arxivSyncer != nil,
+			"has_scout_runner", d.scoutRunner != nil,
+			"has_architect_runner", d.architect != nil,
+			"interval", d.interval.String(),
+		)
 		return
 	}
 
@@ -84,12 +97,20 @@ func (d *DiscoveryLoop) runCycle(ctx context.Context) error {
 		return fmt.Errorf("scout run: %w", err)
 	}
 
+	architectResult, err := d.architect.Run(ctx, architect.RunRequest{Limit: d.architectLimit})
+	if err != nil {
+		d.logger.Error("discovery cycle architect run failed", "error", err)
+		return fmt.Errorf("architect run: %w", err)
+	}
+
 	d.logger.Info(
 		"completed discovery cycle",
 		"fetched", syncResult.Fetched,
 		"persisted", syncResult.Persisted,
 		"scout_processed", scoutResult.Processed,
 		"scout_triaged", scoutResult.Triaged,
+		"architect_processed", architectResult.Processed,
+		"architect_proposed", architectResult.Proposed,
 	)
 
 	return nil
