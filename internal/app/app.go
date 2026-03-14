@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Hrishnugg/AutoLab/internal/api"
+	"github.com/Hrishnugg/AutoLab/internal/automation"
 	"github.com/Hrishnugg/AutoLab/internal/config"
 	"github.com/Hrishnugg/AutoLab/internal/fulltext"
 	"github.com/Hrishnugg/AutoLab/internal/httpserver"
@@ -25,10 +26,11 @@ import (
 )
 
 type App struct {
-	cfg    config.Config
-	logger *slog.Logger
-	db     *pgxpool.Pool
-	server *http.Server
+	cfg            config.Config
+	logger         *slog.Logger
+	db             *pgxpool.Pool
+	server         *http.Server
+	backgroundJobs []func(context.Context)
 }
 
 func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, error) {
@@ -41,6 +43,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	var fullTextHydrator fulltext.Hydrator
 	var researchStore *research.Store
 	var scoutRunner scout.Runner
+	backgroundJobs := make([]func(context.Context), 0)
 	if db != nil {
 		researchStore = research.NewStore(db)
 		artifactStore := storage.NewLocalStore(cfg.ArtifactsDir)
@@ -60,6 +63,17 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 			cfg.PDFMaxBytes,
 		)
 		scoutRunner = scout.NewService(logger, researchStore)
+		if cfg.EnableBackgroundJobs {
+			discoveryLoop := automation.NewDiscoveryLoop(
+				logger,
+				arxivSyncer,
+				scoutRunner,
+				cfg.DiscoveryInterval,
+				cfg.DiscoveryRunOnStartup,
+				cfg.ScoutRunLimit,
+			)
+			backgroundJobs = append(backgroundJobs, discoveryLoop.Run)
+		}
 	}
 
 	handler := api.NewHandler(logger, func(ctx context.Context) error {
@@ -73,10 +87,11 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	}
 
 	return &App{
-		cfg:    cfg,
-		logger: logger,
-		db:     db,
-		server: server,
+		cfg:            cfg,
+		logger:         logger,
+		db:             db,
+		server:         server,
+		backgroundJobs: backgroundJobs,
 	}, nil
 }
 
@@ -85,6 +100,11 @@ func (a *App) Run(ctx context.Context) error {
 	defer stop()
 
 	errCh := make(chan error, 1)
+
+	for _, job := range a.backgroundJobs {
+		job := job
+		go job(ctx)
+	}
 
 	go func() {
 		a.logger.Info("starting http server", "addr", a.server.Addr)

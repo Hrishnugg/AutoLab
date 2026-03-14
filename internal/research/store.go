@@ -434,7 +434,7 @@ func (s *Store) upsertResearchItem(ctx context.Context, tx pgx.Tx, params Upsert
 			summary = EXCLUDED.summary,
 			canonical_url = EXCLUDED.canonical_url,
 			published_at = EXCLUDED.published_at,
-			status = EXCLUDED.status,
+			status = research_items.status,
 			domain = EXCLUDED.domain,
 			subdomain = EXCLUDED.subdomain,
 			authors = EXCLUDED.authors,

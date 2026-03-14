@@ -18,6 +18,21 @@ The current repo contains:
 4. Run the first migration with `make migrate`.
 5. Start the app with `make run`.
 
+### Background Discovery
+
+The app now supports a built-in background discovery loop. When enabled, it will:
+
+- poll Arxiv on `DISCOVERY_INTERVAL`
+- ingest new papers into the inbox
+- immediately run Scout triage over newly ingested items
+
+Relevant env vars:
+
+- `ENABLE_BACKGROUND_JOBS`
+- `DISCOVERY_INTERVAL`
+- `DISCOVERY_RUN_ON_STARTUP`
+- `SCOUT_RUN_LIMIT`
+
 ### Adminer
 
 The local Compose stack includes Adminer for database inspection.

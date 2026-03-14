@@ -10,24 +10,38 @@ import (
 )
 
 type Config struct {
-	AppEnv           string
-	HTTPAddr         string
-	DatabaseURL      string
-	LogLevelValue    string
-	ShutdownTimeout  time.Duration
-	ArxivAPIURL      string
-	ArxivCategories  []string
-	ArxivMaxResults  int
-	ArxivHTTPTimeout time.Duration
-	PDFHTTPTimeout   time.Duration
-	PDFMaxBytes      int64
-	ArtifactsDir     string
+	AppEnv                string
+	HTTPAddr              string
+	DatabaseURL           string
+	LogLevelValue         string
+	ShutdownTimeout       time.Duration
+	EnableBackgroundJobs  bool
+	DiscoveryInterval     time.Duration
+	DiscoveryRunOnStartup bool
+	ScoutRunLimit         int
+	ArxivAPIURL           string
+	ArxivCategories       []string
+	ArxivMaxResults       int
+	ArxivHTTPTimeout      time.Duration
+	PDFHTTPTimeout        time.Duration
+	PDFMaxBytes           int64
+	ArtifactsDir          string
 }
 
 func Load() (Config, error) {
 	shutdownTimeout, err := time.ParseDuration(envOrDefault("SHUTDOWN_TIMEOUT", "10s"))
 	if err != nil {
 		return Config{}, fmt.Errorf("parse SHUTDOWN_TIMEOUT: %w", err)
+	}
+
+	discoveryInterval, err := time.ParseDuration(envOrDefault("DISCOVERY_INTERVAL", "30m"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse DISCOVERY_INTERVAL: %w", err)
+	}
+
+	scoutRunLimit, err := parsePositiveInt("SCOUT_RUN_LIMIT", 25)
+	if err != nil {
+		return Config{}, err
 	}
 
 	arxivHTTPTimeout, err := time.ParseDuration(envOrDefault("ARXIV_HTTP_TIMEOUT", "20s"))
@@ -51,18 +65,22 @@ func Load() (Config, error) {
 	}
 
 	return Config{
-		AppEnv:           envOrDefault("APP_ENV", "development"),
-		HTTPAddr:         envOrDefault("HTTP_ADDR", ":8080"),
-		DatabaseURL:      strings.TrimSpace(os.Getenv("DATABASE_URL")),
-		LogLevelValue:    envOrDefault("LOG_LEVEL", "info"),
-		ShutdownTimeout:  shutdownTimeout,
-		ArxivAPIURL:      envOrDefault("ARXIV_API_URL", "https://export.arxiv.org/api/query"),
-		ArxivCategories:  parseCSV(envOrDefault("ARXIV_CATEGORIES", "cs.AI,cs.LG,cs.CL,stat.ML")),
-		ArxivMaxResults:  arxivMaxResults,
-		ArxivHTTPTimeout: arxivHTTPTimeout,
-		PDFHTTPTimeout:   pdfHTTPTimeout,
-		PDFMaxBytes:      pdfMaxBytes,
-		ArtifactsDir:     envOrDefault("ARTIFACTS_DIR", ".data/artifacts"),
+		AppEnv:                envOrDefault("APP_ENV", "development"),
+		HTTPAddr:              envOrDefault("HTTP_ADDR", ":8080"),
+		DatabaseURL:           strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		LogLevelValue:         envOrDefault("LOG_LEVEL", "info"),
+		ShutdownTimeout:       shutdownTimeout,
+		EnableBackgroundJobs:  parseBool("ENABLE_BACKGROUND_JOBS", true),
+		DiscoveryInterval:     discoveryInterval,
+		DiscoveryRunOnStartup: parseBool("DISCOVERY_RUN_ON_STARTUP", true),
+		ScoutRunLimit:         scoutRunLimit,
+		ArxivAPIURL:           envOrDefault("ARXIV_API_URL", "https://export.arxiv.org/api/query"),
+		ArxivCategories:       parseCSV(envOrDefault("ARXIV_CATEGORIES", "cs.AI,cs.LG,cs.CL,stat.ML")),
+		ArxivMaxResults:       arxivMaxResults,
+		ArxivHTTPTimeout:      arxivHTTPTimeout,
+		PDFHTTPTimeout:        pdfHTTPTimeout,
+		PDFMaxBytes:           pdfMaxBytes,
+		ArtifactsDir:          envOrDefault("ARTIFACTS_DIR", ".data/artifacts"),
 	}, nil
 }
 
@@ -133,4 +151,20 @@ func parsePositiveInt64(key string, fallback int64) (int64, error) {
 	}
 
 	return parsed, nil
+}
+
+func parseBool(key string, fallback bool) bool {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return fallback
+	}
+
+	switch strings.ToLower(value) {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return fallback
+	}
 }
