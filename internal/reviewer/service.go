@@ -8,6 +8,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/Hrishnugg/AutoLab/internal/providers"
 	"github.com/Hrishnugg/AutoLab/internal/research"
 )
 
@@ -33,6 +34,7 @@ type RunResult struct {
 type Service struct {
 	logger    *slog.Logger
 	research  *research.Store
+	analyzer  providers.AnalysisProvider
 	profiles  []profile
 	provider  string
 	modelName string
@@ -43,12 +45,25 @@ type profile struct {
 	PrimaryAxis string
 }
 
-func NewService(logger *slog.Logger, researchStore *research.Store) *Service {
+func NewService(logger *slog.Logger, researchStore *research.Store, analyzers ...providers.AnalysisProvider) *Service {
+	var analyzer providers.AnalysisProvider
+	if len(analyzers) > 0 {
+		analyzer = analyzers[0]
+	}
+
+	providerName := "system"
+	modelName := "heuristic-review-v1"
+	if analyzer != nil {
+		providerName = analyzer.Name()
+		modelName = analyzer.Name() + "-proposal-review-v1"
+	}
+
 	return &Service{
 		logger:    logger,
 		research:  researchStore,
-		provider:  "system",
-		modelName: "heuristic-review-v1",
+		analyzer:  analyzer,
+		provider:  providerName,
+		modelName: modelName,
 		profiles: []profile{
 			{Role: "feasibility_reviewer", PrimaryAxis: "feasibility"},
 			{Role: "novelty_reviewer", PrimaryAxis: "novelty"},
@@ -80,7 +95,7 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 
 	for _, candidate := range candidates {
 		for _, profile := range s.profiles {
-			reviewParams, err := s.buildReview(candidate, profile)
+			reviewParams, err := s.buildReview(ctx, candidate, profile)
 			if err != nil {
 				return RunResult{}, err
 			}
@@ -106,7 +121,69 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	return result, nil
 }
 
-func (s *Service) buildReview(candidate research.ProposalReviewCandidate, profile profile) (research.UpsertProposalReviewParams, error) {
+func (s *Service) buildReview(ctx context.Context, candidate research.ProposalReviewCandidate, profile profile) (research.UpsertProposalReviewParams, error) {
+	if s.analyzer != nil {
+		return s.buildReviewWithProvider(ctx, candidate, profile)
+	}
+
+	return s.buildReviewHeuristic(candidate, profile)
+}
+
+func (s *Service) buildReviewWithProvider(ctx context.Context, candidate research.ProposalReviewCandidate, profile profile) (research.UpsertProposalReviewParams, error) {
+	review, err := s.analyzer.ReviewProposal(ctx, providers.ProposalReviewRequest{
+		ProposalID:           candidate.ProposalID,
+		ThreadID:             candidate.ThreadID,
+		SourceResearchItemID: candidate.SourceResearchItemID,
+		ProposalTitle:        candidate.ProposalTitle,
+		ProposalSummary:      candidate.ProposalSummary,
+		Hypothesis:           candidate.Hypothesis,
+		Status:               candidate.Status,
+		SourceTitle:          candidate.SourceTitle,
+		CanonicalURL:         candidate.CanonicalURL,
+		Domain:               candidate.Domain,
+		ScoutKey:             candidate.ScoutKey,
+		TasteScore:           candidate.TasteScore,
+		TasteConfidence:      candidate.TasteConfidence,
+		HasPDFArtifact:       candidate.HasPDFArtifact,
+		HasFullText:          candidate.HasFullText,
+		FullTextSnippet:      candidate.FullTextSnippet,
+		PDF:                  reviewDocument(candidate.PDFStorageURI, "source_pdf", "application/pdf", "Seed paper PDF"),
+		ReviewerRole:         profile.Role,
+		PrimaryAxis:          profile.PrimaryAxis,
+	})
+	if err != nil {
+		return research.UpsertProposalReviewParams{}, fmt.Errorf("review proposal: %w", err)
+	}
+
+	scoresJSON, err := json.Marshal(review.Scores)
+	if err != nil {
+		return research.UpsertProposalReviewParams{}, fmt.Errorf("marshal review scores: %w", err)
+	}
+
+	reasoningJSON, err := json.Marshal(review.Reasoning)
+	if err != nil {
+		return research.UpsertProposalReviewParams{}, fmt.Errorf("marshal review reasoning: %w", err)
+	}
+
+	disagreementJSON, err := json.Marshal(review.DisagreementFlags)
+	if err != nil {
+		return research.UpsertProposalReviewParams{}, fmt.Errorf("marshal disagreement flags: %w", err)
+	}
+
+	return research.UpsertProposalReviewParams{
+		ProposalID:            candidate.ProposalID,
+		ReviewerRole:          profile.Role,
+		ModelProvider:         s.provider,
+		ModelName:             s.modelName,
+		PrimaryAxis:           profile.PrimaryAxis,
+		ScoresJSON:            scoresJSON,
+		Recommendation:        review.Recommendation,
+		ReasoningJSON:         reasoningJSON,
+		DisagreementFlagsJSON: disagreementJSON,
+	}, nil
+}
+
+func (s *Service) buildReviewHeuristic(candidate research.ProposalReviewCandidate, profile profile) (research.UpsertProposalReviewParams, error) {
 	score := axisScore(candidate, profile.PrimaryAxis)
 	recommendation := recommendationForScore(score)
 
@@ -153,6 +230,20 @@ func (s *Service) buildReview(candidate research.ProposalReviewCandidate, profil
 		ReasoningJSON:         reasoningJSON,
 		DisagreementFlagsJSON: disagreementJSON,
 	}, nil
+}
+
+func reviewDocument(uri, kind, contentType, label string) *providers.DocumentAttachment {
+	uri = strings.TrimSpace(uri)
+	if uri == "" {
+		return nil
+	}
+
+	return &providers.DocumentAttachment{
+		Kind:        kind,
+		URI:         uri,
+		ContentType: contentType,
+		Label:       label,
+	}
 }
 
 func axisScore(candidate research.ProposalReviewCandidate, axis string) float64 {

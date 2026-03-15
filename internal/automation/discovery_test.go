@@ -11,6 +11,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/engineer"
 	"github.com/Hrishnugg/AutoLab/internal/ingest"
 	"github.com/Hrishnugg/AutoLab/internal/manifests"
+	"github.com/Hrishnugg/AutoLab/internal/memory"
 	"github.com/Hrishnugg/AutoLab/internal/scout"
 )
 
@@ -22,6 +23,7 @@ func TestDiscoveryLoopRunCycle(t *testing.T) {
 	engineerSyncer := &fakeEngineerSyncer{}
 	chroniclerRunner := &fakeChroniclerRunner{}
 	manifestRebuilder := &fakeManifestRebuilder{}
+	memoryEmbedder := &fakeMemoryEmbedder{}
 
 	loop := NewDiscoveryLoop(
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -32,12 +34,14 @@ func TestDiscoveryLoopRunCycle(t *testing.T) {
 		engineerSyncer,
 		chroniclerRunner,
 		manifestRebuilder,
+		memoryEmbedder,
 		0,
 		false,
 		10,
 		5,
 		3,
 		7,
+		11,
 	)
 
 	if err := loop.RunCycle(context.Background()); err != nil {
@@ -64,6 +68,9 @@ func TestDiscoveryLoopRunCycle(t *testing.T) {
 	}
 	if manifestRebuilder.calls != 1 {
 		t.Fatalf("expected manifest rebuilder to be called once, got %d", manifestRebuilder.calls)
+	}
+	if memoryEmbedder.calls != 1 {
+		t.Fatalf("expected memory embedder to be called once, got %d", memoryEmbedder.calls)
 	}
 }
 
@@ -128,4 +135,13 @@ type fakeManifestRebuilder struct {
 func (f *fakeManifestRebuilder) Rebuild(context.Context, manifests.RebuildRequest) (manifests.RebuildResult, error) {
 	f.calls++
 	return manifests.RebuildResult{Published: true}, nil
+}
+
+type fakeMemoryEmbedder struct {
+	calls int
+}
+
+func (f *fakeMemoryEmbedder) Run(context.Context, memory.RunRequest) (memory.RunResult, error) {
+	f.calls++
+	return memory.RunResult{Processed: 1, EmbeddedDocuments: 1}, nil
 }

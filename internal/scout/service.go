@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Hrishnugg/AutoLab/internal/providers"
 	"github.com/Hrishnugg/AutoLab/internal/research"
 )
 
@@ -35,6 +36,7 @@ type RunResult struct {
 type Service struct {
 	logger           *slog.Logger
 	research         *research.Store
+	analyzer         providers.AnalysisProvider
 	scouts           []profile
 	tasteVersionName string
 	tasteVersionDesc string
@@ -46,12 +48,18 @@ type profile struct {
 	Keywords []string
 }
 
-func NewService(logger *slog.Logger, researchStore *research.Store) *Service {
+func NewService(logger *slog.Logger, researchStore *research.Store, analyzers ...providers.AnalysisProvider) *Service {
+	var analyzer providers.AnalysisProvider
+	if len(analyzers) > 0 {
+		analyzer = analyzers[0]
+	}
+
 	return &Service{
 		logger:           logger,
 		research:         researchStore,
+		analyzer:         analyzer,
 		tasteVersionName: "scout-v1",
-		tasteVersionDesc: "Initial Scout heuristic taste scoring for research item triage.",
+		tasteVersionDesc: "Initial Scout provider-backed taste scoring for research item triage.",
 		scouts: []profile{
 			{Key: "agents", Label: "Agents Scout", Keywords: []string{"agent", "agents", "autonomous", "reasoning", "tool use", "workflow"}},
 			{Key: "foundation_models", Label: "Foundation Models Scout", Keywords: []string{"language model", "llm", "transformer", "superposition", "alignment", "lora"}},
@@ -104,7 +112,7 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		go func() {
 			defer wg.Done()
 
-			finding, score, err := s.evaluateCandidate(candidate, version.ID)
+			finding, score, err := s.evaluateCandidate(ctx, candidate, version.ID)
 			outCh <- output{
 				candidate: candidate,
 				finding:   finding,
@@ -150,7 +158,75 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	return result, nil
 }
 
-func (s *Service) evaluateCandidate(candidate research.ScoutCandidate, versionID string) (research.UpsertScoutFindingParams, research.UpsertTasteScoreParams, error) {
+func (s *Service) evaluateCandidate(ctx context.Context, candidate research.ScoutCandidate, versionID string) (research.UpsertScoutFindingParams, research.UpsertTasteScoreParams, error) {
+	if s.analyzer != nil {
+		return s.evaluateCandidateWithProvider(ctx, candidate, versionID)
+	}
+
+	return s.evaluateCandidateHeuristic(candidate, versionID)
+}
+
+func (s *Service) evaluateCandidateWithProvider(ctx context.Context, candidate research.ScoutCandidate, versionID string) (research.UpsertScoutFindingParams, research.UpsertTasteScoreParams, error) {
+	assessment, err := s.analyzer.AnalyzeResearchItem(ctx, providers.ScoutAnalysisRequest{
+		ResearchItemID:  candidate.ID,
+		Source:          candidate.Source,
+		Title:           candidate.Title,
+		Summary:         candidate.Summary,
+		Domain:          candidate.Domain,
+		CanonicalURL:    candidate.CanonicalURL,
+		Tags:            candidate.Tags,
+		HasPDFArtifact:  candidate.HasPDFArtifact,
+		HasFullText:     candidate.HasFullText,
+		FullTextSnippet: candidate.FullTextSnippet,
+		PDF:             providerDocument(candidate.PDFStorageURI, "source_pdf", "application/pdf", "Seed paper PDF"),
+	})
+	if err != nil {
+		return research.UpsertScoutFindingParams{}, research.UpsertTasteScoreParams{}, fmt.Errorf("analyze research item: %w", err)
+	}
+
+	signalsJSON, err := json.Marshal(assessment.Signals)
+	if err != nil {
+		return research.UpsertScoutFindingParams{}, research.UpsertTasteScoreParams{}, fmt.Errorf("marshal scout signals: %w", err)
+	}
+
+	explanationJSON, err := json.Marshal(assessment.Explanation)
+	if err != nil {
+		return research.UpsertScoutFindingParams{}, research.UpsertTasteScoreParams{}, fmt.Errorf("marshal taste explanation: %w", err)
+	}
+
+	finding := research.UpsertScoutFindingParams{
+		ResearchItemID: candidate.ID,
+		ScoutKey:       assessment.ScoutKey,
+		ScoutLabel:     assessment.ScoutLabel,
+		Recommendation: assessment.Recommendation,
+		RelevanceScore: assessment.RelevanceScore,
+		NoveltyScore:   assessment.NoveltyScore,
+		UrgencyScore:   assessment.UrgencyScore,
+		Confidence:     assessment.Confidence,
+		Rationale:      assessment.Rationale,
+		SignalsJSON:    signalsJSON,
+	}
+
+	score := research.UpsertTasteScoreParams{
+		TargetKind:        "research_item",
+		TargetID:          candidate.ID,
+		VersionID:         versionID,
+		NoveltyScore:      assessment.NoveltyScore,
+		BridgingScore:     assessment.BridgingScore,
+		TractabilityScore: assessment.TractabilityScore,
+		ImpactScore:       assessment.ImpactScore,
+		CommunityScore:    assessment.CommunityScore,
+		StrategicFitScore: assessment.StrategicFitScore,
+		FinalScore:        assessment.FinalScore,
+		Confidence:        assessment.Confidence,
+		ExplanationJSON:   explanationJSON,
+		SignalsJSON:       signalsJSON,
+	}
+
+	return finding, score, nil
+}
+
+func (s *Service) evaluateCandidateHeuristic(candidate research.ScoutCandidate, versionID string) (research.UpsertScoutFindingParams, research.UpsertTasteScoreParams, error) {
 	profile := matchProfile(candidate, s.scouts)
 	text := strings.ToLower(candidate.Title + "\n" + candidate.Summary + "\n" + strings.Join(candidate.Tags, " "))
 
@@ -317,6 +393,20 @@ func (s *Service) evaluateCandidate(candidate research.ScoutCandidate, versionID
 	}
 
 	return finding, score, nil
+}
+
+func providerDocument(uri, kind, contentType, label string) *providers.DocumentAttachment {
+	uri = strings.TrimSpace(uri)
+	if uri == "" {
+		return nil
+	}
+
+	return &providers.DocumentAttachment{
+		Kind:        kind,
+		URI:         uri,
+		ContentType: contentType,
+		Label:       label,
+	}
 }
 
 func matchProfile(candidate research.ScoutCandidate, profiles []profile) profile {

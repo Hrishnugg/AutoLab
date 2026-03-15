@@ -1,0 +1,161 @@
+package providers
+
+import (
+	"context"
+	"fmt"
+)
+
+type DocumentAttachment struct {
+	Kind        string
+	URI         string
+	ContentType string
+	Label       string
+}
+
+type ScoutAnalysisRequest struct {
+	ResearchItemID  string
+	Source          string
+	Title           string
+	Summary         string
+	Domain          string
+	CanonicalURL    string
+	Tags            []string
+	HasPDFArtifact  bool
+	HasFullText     bool
+	PDF             *DocumentAttachment
+	FullTextSnippet string
+}
+
+type ScoutAssessment struct {
+	ScoutKey          string
+	ScoutLabel        string
+	Recommendation    string
+	Rationale         string
+	RelevanceScore    float64
+	NoveltyScore      float64
+	UrgencyScore      float64
+	BridgingScore     float64
+	TractabilityScore float64
+	ImpactScore       float64
+	CommunityScore    float64
+	StrategicFitScore float64
+	FinalScore        float64
+	Confidence        float64
+	Signals           map[string]any
+	Explanation       map[string]any
+}
+
+type ProposalPhase struct {
+	Name  string
+	Goal  string
+	Needs []string
+}
+
+type BaselineRef struct {
+	Name   string
+	Source string
+}
+
+type ProposalDraftRequest struct {
+	ResearchItemID  string
+	Source          string
+	Title           string
+	Summary         string
+	CanonicalURL    string
+	Domain          string
+	Tags            []string
+	ScoutKey        string
+	ScoutLabel      string
+	TasteVersion    string
+	TasteScore      float64
+	TasteConfidence float64
+	HasPDFArtifact  bool
+	HasFullText     bool
+	PDF             *DocumentAttachment
+	FullTextSnippet string
+}
+
+type ProposalDraft struct {
+	ThreadTitle     string
+	ThreadGoal      string
+	ProposalTitle   string
+	ProposalSummary string
+	Hypothesis      string
+	ExecutionPhases []ProposalPhase
+	Inputs          []string
+	Baselines       []BaselineRef
+	EvaluationAxes  []string
+	Deliverables    []string
+	SuccessCriteria []string
+	ComputeTier     string
+	ExpectedRuntime string
+	GPUClass        string
+	Risks           []string
+}
+
+type ProposalReviewRequest struct {
+	ProposalID           string
+	ThreadID             string
+	SourceResearchItemID string
+	ProposalTitle        string
+	ProposalSummary      string
+	Hypothesis           string
+	Status               string
+	SourceTitle          string
+	CanonicalURL         string
+	Domain               string
+	ScoutKey             string
+	TasteScore           float64
+	TasteConfidence      float64
+	HasPDFArtifact       bool
+	HasFullText          bool
+	PDF                  *DocumentAttachment
+	FullTextSnippet      string
+	ReviewerRole         string
+	PrimaryAxis          string
+}
+
+type ProposalReviewResult struct {
+	Recommendation    string
+	AxisScore         float64
+	Summary           string
+	Checks            []string
+	DisagreementFlags map[string]any
+	Scores            map[string]any
+	Reasoning         map[string]any
+}
+
+type AnalysisProvider interface {
+	Name() string
+	AnalyzeResearchItem(context.Context, ScoutAnalysisRequest) (ScoutAssessment, error)
+	DraftProposal(context.Context, ProposalDraftRequest) (ProposalDraft, error)
+	ReviewProposal(context.Context, ProposalReviewRequest) (ProposalReviewResult, error)
+}
+
+type AnalysisRegistry struct {
+	byName map[string]AnalysisProvider
+}
+
+func NewAnalysisRegistry(providers ...AnalysisProvider) *AnalysisRegistry {
+	byName := make(map[string]AnalysisProvider, len(providers))
+	for _, provider := range providers {
+		if provider == nil {
+			continue
+		}
+		byName[provider.Name()] = provider
+	}
+	return &AnalysisRegistry{byName: byName}
+}
+
+func (r *AnalysisRegistry) Get(name string) (AnalysisProvider, error) {
+	if r == nil {
+		return nil, fmt.Errorf("analysis provider registry not configured")
+	}
+
+	provider, ok := r.byName[name]
+	if !ok {
+		return nil, fmt.Errorf("analysis provider %q not configured", name)
+	}
+
+	return provider, nil
+}

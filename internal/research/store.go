@@ -34,14 +34,17 @@ type TasteScoreVersion struct {
 }
 
 type ScoutCandidate struct {
-	ID             string
-	Source         string
-	Title          string
-	Summary        string
-	Domain         string
-	Tags           []string
-	HasPDFArtifact bool
-	HasFullText    bool
+	ID              string
+	Source          string
+	Title           string
+	Summary         string
+	CanonicalURL    string
+	Domain          string
+	Tags            []string
+	HasPDFArtifact  bool
+	PDFStorageURI   string
+	HasFullText     bool
+	FullTextSnippet string
 }
 
 type ArchitectCandidate struct {
@@ -58,7 +61,9 @@ type ArchitectCandidate struct {
 	TasteScore          float64
 	TasteConfidence     float64
 	HasPDFArtifact      bool
+	PDFStorageURI       string
 	HasFullText         bool
+	FullTextSnippet     string
 }
 
 type ScoutFinding struct {
@@ -177,12 +182,15 @@ type ProposalReviewCandidate struct {
 	Hypothesis           string
 	Status               string
 	SourceTitle          string
+	CanonicalURL         string
 	Domain               string
 	ScoutKey             string
 	TasteScore           float64
 	TasteConfidence      float64
 	HasPDFArtifact       bool
+	PDFStorageURI        string
 	HasFullText          bool
+	FullTextSnippet      string
 }
 
 type ProposalReview struct {
@@ -303,6 +311,40 @@ type Report struct {
 	StorageURI   string    `json:"storage_uri"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+type MemoryEmbedCandidate struct {
+	SourceDocumentID string
+	ResearchItemID   string
+	ResearchTitle    string
+	ContentType      string
+	ExtractedText    string
+}
+
+type MemoryChunkInput struct {
+	ChunkIndex    int
+	Content       string
+	VectorLiteral string
+	MetadataJSON  json.RawMessage
+}
+
+type MemorySearchHit struct {
+	ResearchItemID   string  `json:"research_item_id"`
+	SourceDocumentID string  `json:"source_document_id"`
+	ResearchTitle    string  `json:"research_title"`
+	ContentType      string  `json:"content_type"`
+	ChunkIndex       int     `json:"chunk_index"`
+	Content          string  `json:"content"`
+	Score            float64 `json:"score"`
+}
+
+type ReportSearchHit struct {
+	ReportID      string  `json:"report_id"`
+	ThreadID      string  `json:"thread_id"`
+	Title         string  `json:"title"`
+	Summary       string  `json:"summary"`
+	StorageURI    string  `json:"storage_uri"`
+	MatchStrength float64 `json:"match_strength"`
 }
 
 type CreateReportParams struct {
@@ -614,20 +656,31 @@ func (s *Store) ListScoutCandidates(ctx context.Context, limit int) ([]ScoutCand
 			ri.source,
 			ri.title,
 			ri.summary,
+			ri.canonical_url,
 			ri.domain,
 			ri.tags,
-			EXISTS (
-				SELECT 1 FROM artifacts a
-				WHERE a.owner_kind = 'research_item'
-				  AND a.owner_id = ri.id
-				  AND a.artifact_kind = 'source_pdf'
-			) AS has_pdf_artifact,
-			EXISTS (
-				SELECT 1 FROM source_documents sd
-				WHERE sd.research_item_id = ri.id
-				  AND sd.content_type = 'full_text'
-			) AS has_full_text
+			COALESCE(pdf.storage_uri, '') AS pdf_storage_uri,
+			(pdf.storage_uri IS NOT NULL) AS has_pdf_artifact,
+			(ft.extracted_text IS NOT NULL) AS has_full_text,
+			LEFT(COALESCE(ft.extracted_text, ''), 12000) AS full_text_snippet
 		FROM research_items ri
+		LEFT JOIN LATERAL (
+			SELECT storage_uri
+			FROM artifacts a
+			WHERE a.owner_kind = 'research_item'
+			  AND a.owner_id = ri.id
+			  AND a.artifact_kind = 'source_pdf'
+			ORDER BY a.created_at DESC
+			LIMIT 1
+		) pdf ON TRUE
+		LEFT JOIN LATERAL (
+			SELECT extracted_text
+			FROM source_documents sd
+			WHERE sd.research_item_id = ri.id
+			  AND sd.content_type = 'full_text'
+			ORDER BY sd.created_at DESC
+			LIMIT 1
+		) ft ON TRUE
 		WHERE ri.status = 'ingested'
 		   OR NOT EXISTS (
 				SELECT 1
@@ -652,10 +705,13 @@ func (s *Store) ListScoutCandidates(ctx context.Context, limit int) ([]ScoutCand
 			&candidate.Source,
 			&candidate.Title,
 			&candidate.Summary,
+			&candidate.CanonicalURL,
 			&candidate.Domain,
 			&tagsJSON,
+			&candidate.PDFStorageURI,
 			&candidate.HasPDFArtifact,
 			&candidate.HasFullText,
+			&candidate.FullTextSnippet,
 		); err != nil {
 			return nil, fmt.Errorf("scan scout candidate: %w", err)
 		}
@@ -693,17 +749,10 @@ func (s *Store) ListArchitectCandidates(ctx context.Context, limit int) ([]Archi
 			COALESCE(ts.version_name, '') AS taste_version,
 			COALESCE(ts.final_score, 0) AS taste_score,
 			COALESCE(ts.confidence, 0) AS taste_confidence,
-			EXISTS (
-				SELECT 1 FROM artifacts a
-				WHERE a.owner_kind = 'research_item'
-				  AND a.owner_id = ri.id
-				  AND a.artifact_kind = 'source_pdf'
-			) AS has_pdf_artifact,
-			EXISTS (
-				SELECT 1 FROM source_documents sd
-				WHERE sd.research_item_id = ri.id
-				  AND sd.content_type = 'full_text'
-			) AS has_full_text
+			COALESCE(pdf.storage_uri, '') AS pdf_storage_uri,
+			(pdf.storage_uri IS NOT NULL) AS has_pdf_artifact,
+			(ft.extracted_text IS NOT NULL) AS has_full_text,
+			LEFT(COALESCE(ft.extracted_text, ''), 12000) AS full_text_snippet
 		FROM research_items ri
 		JOIN LATERAL (
 			SELECT scout_key, recommendation
@@ -712,6 +761,23 @@ func (s *Store) ListArchitectCandidates(ctx context.Context, limit int) ([]Archi
 			ORDER BY sf.updated_at DESC
 			LIMIT 1
 		) sf ON TRUE
+		LEFT JOIN LATERAL (
+			SELECT storage_uri
+			FROM artifacts a
+			WHERE a.owner_kind = 'research_item'
+			  AND a.owner_id = ri.id
+			  AND a.artifact_kind = 'source_pdf'
+			ORDER BY a.created_at DESC
+			LIMIT 1
+		) pdf ON TRUE
+		LEFT JOIN LATERAL (
+			SELECT extracted_text
+			FROM source_documents sd
+			WHERE sd.research_item_id = ri.id
+			  AND sd.content_type = 'full_text'
+			ORDER BY sd.created_at DESC
+			LIMIT 1
+		) ft ON TRUE
 		LEFT JOIN LATERAL (
 			SELECT tsv.name AS version_name, ts.final_score, ts.confidence
 			FROM taste_scores ts
@@ -755,8 +821,10 @@ func (s *Store) ListArchitectCandidates(ctx context.Context, limit int) ([]Archi
 			&candidate.TasteVersion,
 			&candidate.TasteScore,
 			&candidate.TasteConfidence,
+			&candidate.PDFStorageURI,
 			&candidate.HasPDFArtifact,
 			&candidate.HasFullText,
+			&candidate.FullTextSnippet,
 		); err != nil {
 			return nil, fmt.Errorf("scan architect candidate: %w", err)
 		}
@@ -1098,23 +1166,34 @@ func (s *Store) ListProposalReviewCandidates(ctx context.Context, limit int) ([]
 			p.hypothesis,
 			p.status,
 			COALESCE(ri.title, '') AS source_title,
+			COALESCE(ri.canonical_url, '') AS canonical_url,
 			COALESCE(ri.domain, '') AS domain,
 			COALESCE(sf.scout_key, '') AS scout_key,
 			COALESCE(ts.final_score, 0) AS taste_score,
 			COALESCE(ts.confidence, 0) AS taste_confidence,
-			EXISTS (
-				SELECT 1 FROM artifacts a
-				WHERE a.owner_kind = 'research_item'
-				  AND a.owner_id = p.source_research_item_id
-				  AND a.artifact_kind = 'source_pdf'
-			) AS has_pdf_artifact,
-			EXISTS (
-				SELECT 1 FROM source_documents sd
-				WHERE sd.research_item_id = p.source_research_item_id
-				  AND sd.content_type = 'full_text'
-			) AS has_full_text
+			COALESCE(pdf.storage_uri, '') AS pdf_storage_uri,
+			(pdf.storage_uri IS NOT NULL) AS has_pdf_artifact,
+			(ft.extracted_text IS NOT NULL) AS has_full_text,
+			LEFT(COALESCE(ft.extracted_text, ''), 12000) AS full_text_snippet
 		FROM proposals p
 		LEFT JOIN research_items ri ON ri.id = p.source_research_item_id
+		LEFT JOIN LATERAL (
+			SELECT storage_uri
+			FROM artifacts a
+			WHERE a.owner_kind = 'research_item'
+			  AND a.owner_id = p.source_research_item_id
+			  AND a.artifact_kind = 'source_pdf'
+			ORDER BY a.created_at DESC
+			LIMIT 1
+		) pdf ON TRUE
+		LEFT JOIN LATERAL (
+			SELECT extracted_text
+			FROM source_documents sd
+			WHERE sd.research_item_id = p.source_research_item_id
+			  AND sd.content_type = 'full_text'
+			ORDER BY sd.created_at DESC
+			LIMIT 1
+		) ft ON TRUE
 		LEFT JOIN LATERAL (
 			SELECT scout_key
 			FROM scout_findings sf
@@ -1158,12 +1237,15 @@ func (s *Store) ListProposalReviewCandidates(ctx context.Context, limit int) ([]
 			&candidate.Hypothesis,
 			&candidate.Status,
 			&candidate.SourceTitle,
+			&candidate.CanonicalURL,
 			&candidate.Domain,
 			&candidate.ScoutKey,
 			&candidate.TasteScore,
 			&candidate.TasteConfidence,
+			&candidate.PDFStorageURI,
 			&candidate.HasPDFArtifact,
 			&candidate.HasFullText,
+			&candidate.FullTextSnippet,
 		); err != nil {
 			return nil, fmt.Errorf("scan proposal review candidate: %w", err)
 		}
@@ -1939,6 +2021,211 @@ func (s *Store) ListPublishedReports(ctx context.Context, limit int) ([]Report, 
 
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate published reports: %w", err)
+	}
+
+	return out, nil
+}
+
+func (s *Store) ListMemoryEmbedCandidates(ctx context.Context, limit int) ([]MemoryEmbedCandidate, error) {
+	if s.db == nil {
+		return nil, fmt.Errorf("database not configured")
+	}
+
+	rows, err := s.db.Query(ctx, `
+		SELECT
+			sd.id::text,
+			sd.research_item_id::text,
+			ri.title,
+			sd.content_type,
+			sd.extracted_text
+		FROM source_documents sd
+		JOIN research_items ri ON ri.id = sd.research_item_id
+		WHERE sd.content_type IN ('abstract', 'full_text')
+		  AND sd.extracted_text <> ''
+		  AND NOT EXISTS (
+			SELECT 1
+			FROM memory_chunks mc
+			WHERE mc.source_document_id = sd.id
+		  )
+		ORDER BY sd.created_at ASC
+		LIMIT $1
+	`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list memory embed candidates: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]MemoryEmbedCandidate, 0)
+	for rows.Next() {
+		var candidate MemoryEmbedCandidate
+		if err := rows.Scan(
+			&candidate.SourceDocumentID,
+			&candidate.ResearchItemID,
+			&candidate.ResearchTitle,
+			&candidate.ContentType,
+			&candidate.ExtractedText,
+		); err != nil {
+			return nil, fmt.Errorf("scan memory embed candidate: %w", err)
+		}
+		out = append(out, candidate)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate memory embed candidates: %w", err)
+	}
+
+	return out, nil
+}
+
+func (s *Store) ReplaceMemoryChunks(ctx context.Context, sourceDocumentID, researchItemID string, chunks []MemoryChunkInput) error {
+	if s.db == nil {
+		return fmt.Errorf("database not configured")
+	}
+
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM memory_chunks
+			WHERE source_document_id = $1::uuid
+		`, sourceDocumentID); err != nil {
+			return fmt.Errorf("delete existing memory chunks: %w", err)
+		}
+
+		for _, chunk := range chunks {
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO memory_chunks (
+					source_document_id,
+					research_item_id,
+					chunk_index,
+					content,
+					embedding,
+					metadata
+				) VALUES (
+					$1::uuid, $2::uuid, $3, $4, $5::vector, $6
+				)
+			`,
+				sourceDocumentID,
+				researchItemID,
+				chunk.ChunkIndex,
+				chunk.Content,
+				chunk.VectorLiteral,
+				chunk.MetadataJSON,
+			); err != nil {
+				return fmt.Errorf("insert memory chunk %d: %w", chunk.ChunkIndex, err)
+			}
+		}
+
+		return nil
+	})
+}
+
+func (s *Store) SearchMemoryChunks(ctx context.Context, vectorLiteral string, limit int) ([]MemorySearchHit, error) {
+	if s.db == nil {
+		return nil, fmt.Errorf("database not configured")
+	}
+
+	rows, err := s.db.Query(ctx, `
+		SELECT
+			mc.research_item_id::text,
+			mc.source_document_id::text,
+			ri.title,
+			sd.content_type,
+			mc.chunk_index,
+			mc.content,
+			1 - (mc.embedding <=> $1::vector) AS score
+		FROM memory_chunks mc
+		JOIN research_items ri ON ri.id = mc.research_item_id
+		JOIN source_documents sd ON sd.id = mc.source_document_id
+		ORDER BY mc.embedding <=> $1::vector
+		LIMIT $2
+	`, vectorLiteral, limit)
+	if err != nil {
+		return nil, fmt.Errorf("search memory chunks: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]MemorySearchHit, 0)
+	for rows.Next() {
+		var hit MemorySearchHit
+		if err := rows.Scan(
+			&hit.ResearchItemID,
+			&hit.SourceDocumentID,
+			&hit.ResearchTitle,
+			&hit.ContentType,
+			&hit.ChunkIndex,
+			&hit.Content,
+			&hit.Score,
+		); err != nil {
+			return nil, fmt.Errorf("scan memory search hit: %w", err)
+		}
+		out = append(out, hit)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate memory search hits: %w", err)
+	}
+
+	return out, nil
+}
+
+func (s *Store) SearchReports(ctx context.Context, query string, limit int) ([]ReportSearchHit, error) {
+	if s.db == nil {
+		return nil, fmt.Errorf("database not configured")
+	}
+
+	rows, err := s.db.Query(ctx, `
+		WITH ranked_reports AS (
+			SELECT
+				id::text,
+				thread_id::text,
+				title,
+				summary,
+				storage_uri,
+				updated_at,
+				ts_rank(
+					to_tsvector('simple', regexp_replace(lower(title || ' ' || summary), '[^a-z0-9]+', ' ', 'g')),
+					plainto_tsquery('simple', $1)
+				) AS match_strength
+			FROM reports
+			WHERE to_tsvector('simple', regexp_replace(lower(title || ' ' || summary), '[^a-z0-9]+', ' ', 'g'))
+				@@ plainto_tsquery('simple', $1)
+		)
+		SELECT
+			id::text,
+			thread_id::text,
+			title,
+			summary,
+			storage_uri,
+			updated_at,
+			match_strength
+		FROM ranked_reports
+		ORDER BY match_strength DESC, updated_at DESC
+		LIMIT $2
+	`, query, limit)
+	if err != nil {
+		return nil, fmt.Errorf("search reports: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]ReportSearchHit, 0)
+	for rows.Next() {
+		var hit ReportSearchHit
+		var updatedAt time.Time
+		if err := rows.Scan(
+			&hit.ReportID,
+			&hit.ThreadID,
+			&hit.Title,
+			&hit.Summary,
+			&hit.StorageURI,
+			&updatedAt,
+			&hit.MatchStrength,
+		); err != nil {
+			return nil, fmt.Errorf("scan report search hit: %w", err)
+		}
+		out = append(out, hit)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate report search hits: %w", err)
 	}
 
 	return out, nil

@@ -18,6 +18,8 @@ The repository currently has:
 - reviewer pass with proposal reviews and manual approval endpoint
 - Engineer dispatch/sync with experiments, experiment runs, eval-log artifacts, and discovery entries
 - Chronicler report generation plus global manifest rebuild
+- memory chunking plus retrieval across papers and reports
+- provider-backed Scout/Architect/Reviewer analysis contracts
 - internal read APIs for inbox, scout findings, proposals, experiments, and manifests
 
 ## V1 Goal
@@ -34,19 +36,14 @@ V1 is complete when the system can run a usable internal research loop:
 
 ## Immediate Next Steps
 
-### In Progress
-
-- memory chunking and retrieval
-- moving from heuristic Scout/Architect/Reviewer logic toward model-backed agents
-
 ### Next Up
 
-1. replace heuristic Scout profiles with model-backed Scout workers
-2. replace heuristic Architect/Reviewer logic with model-backed agents
+1. replace the mock analysis provider with a real document-capable provider
+2. expand Scout beyond inbox triage into multi-source subagent discovery
 3. implement Engineer dispatch to Modal
 4. harden experiment templates, richer sync, and cost accounting
-5. populate `memory_chunks` and retrieval
-6. build internal dashboard views for inbox, findings, proposals, runs, and manifests
+5. build internal dashboard views for inbox, findings, proposals, runs, and manifests
+6. generate richer working-memory manifests from retrieval context
 
 ## Remaining Work For V1
 
@@ -77,8 +74,7 @@ V1 is complete when the system can run a usable internal research loop:
 
 ### Memory
 
-- chunking and embeddings
-- deep retrieval over papers and reports
+- deeper retrieval ranking over papers and reports
 - working memory manifest generation
 
 ### Reporting

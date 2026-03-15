@@ -23,6 +23,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/ingest"
 	"github.com/Hrishnugg/AutoLab/internal/ingest/arxiv"
 	"github.com/Hrishnugg/AutoLab/internal/manifests"
+	"github.com/Hrishnugg/AutoLab/internal/memory"
 	"github.com/Hrishnugg/AutoLab/internal/postgres"
 	"github.com/Hrishnugg/AutoLab/internal/providers"
 	"github.com/Hrishnugg/AutoLab/internal/research"
@@ -55,13 +56,22 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	var engineerSyncer engineer.Syncer
 	var chroniclerRunner chronicler.Runner
 	var manifestRebuilder manifests.Rebuilder
+	var memoryEmbedder memory.Embedder
+	var memorySearcher memory.Searcher
 	backgroundJobs := make([]func(context.Context), 0)
 	if db != nil {
 		researchStore = research.NewStore(db)
 		artifactStore := storage.NewLocalStore(cfg.ArtifactsDir)
+		analysisRegistry := providers.NewAnalysisRegistry(
+			providers.NewMockAnalysisProvider(),
+		)
 		providerRegistry := providers.NewRegistry(
 			providers.NewMockProvider(),
 		)
+		analysisProvider, err := analysisRegistry.Get(cfg.DefaultAnalysisProvider)
+		if err != nil {
+			return nil, err
+		}
 		arxivClient := arxiv.NewClient(cfg.ArxivAPIURL, cfg.ArxivHTTPTimeout)
 		arxivSyncer = ingest.NewService(
 			logger,
@@ -77,14 +87,17 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 			cfg.PDFHTTPTimeout,
 			cfg.PDFMaxBytes,
 		)
-		scoutRunner = scout.NewService(logger, researchStore)
-		architectRunner = architect.NewService(logger, researchStore)
-		reviewerRunner = reviewer.NewService(logger, researchStore)
+		scoutRunner = scout.NewService(logger, researchStore, analysisProvider)
+		architectRunner = architect.NewService(logger, researchStore, analysisProvider)
+		reviewerRunner = reviewer.NewService(logger, researchStore, analysisProvider)
 		engineerService := engineer.NewService(logger, researchStore, providerRegistry, artifactStore, cfg.DefaultComputeProvider)
 		engineerDispatcher = engineerService
 		engineerSyncer = engineerService
 		chroniclerRunner = chronicler.NewService(logger, researchStore, artifactStore)
 		manifestRebuilder = manifests.NewService(logger, researchStore, artifactStore)
+		memoryService := memory.NewService(researchStore)
+		memoryEmbedder = memoryService
+		memorySearcher = memoryService
 		if cfg.EnableBackgroundJobs {
 			discoveryLoop := automation.NewDiscoveryLoop(
 				logger,
@@ -95,12 +108,14 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 				engineerSyncer,
 				chroniclerRunner,
 				manifestRebuilder,
+				memoryEmbedder,
 				cfg.DiscoveryInterval,
 				cfg.DiscoveryRunOnStartup,
 				cfg.ScoutRunLimit,
 				cfg.ArchitectRunLimit,
 				cfg.EngineerDispatchLimit,
 				cfg.EngineerSyncLimit,
+				cfg.MemoryEmbedLimit,
 			)
 			backgroundJobs = append(backgroundJobs, discoveryLoop.Run)
 		}
@@ -108,7 +123,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 
 	handler := api.NewHandler(logger, func(ctx context.Context) error {
 		return postgres.Ready(ctx, db)
-	}, db, arxivSyncer, fullTextHydrator, researchStore, scoutRunner, architectRunner, reviewerRunner, engineerDispatcher, engineerSyncer, chroniclerRunner, manifestRebuilder)
+	}, db, arxivSyncer, fullTextHydrator, researchStore, scoutRunner, architectRunner, reviewerRunner, engineerDispatcher, engineerSyncer, chroniclerRunner, manifestRebuilder, memoryEmbedder, memorySearcher)
 
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,

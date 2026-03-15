@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/Hrishnugg/AutoLab/internal/providers"
 	"github.com/Hrishnugg/AutoLab/internal/research"
 )
 
@@ -32,16 +33,23 @@ type RunResult struct {
 type Service struct {
 	logger         *slog.Logger
 	research       *research.Store
+	analyzer       providers.AnalysisProvider
 	ownerRef       string
 	createdBy      string
 	goalPrefix     string
 	maxTitleLength int
 }
 
-func NewService(logger *slog.Logger, researchStore *research.Store) *Service {
+func NewService(logger *slog.Logger, researchStore *research.Store, analyzers ...providers.AnalysisProvider) *Service {
+	var analyzer providers.AnalysisProvider
+	if len(analyzers) > 0 {
+		analyzer = analyzers[0]
+	}
+
 	return &Service{
 		logger:         logger,
 		research:       researchStore,
+		analyzer:       analyzer,
 		ownerRef:       "architect-v1",
 		createdBy:      "architect",
 		goalPrefix:     "Validate, reproduce, and extend the core claims of",
@@ -71,9 +79,33 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	}
 
 	for _, candidate := range candidates {
-		threadParams, err := s.buildThread(candidate)
-		if err != nil {
-			return RunResult{}, err
+		var threadParams research.EnsureThreadForResearchItemParams
+		var proposalParams research.CreateProposalParams
+
+		if s.analyzer != nil {
+			draft, err := s.buildDraft(ctx, candidate)
+			if err != nil {
+				return RunResult{}, err
+			}
+			threadParams, err = s.buildThreadFromDraft(candidate, draft)
+			if err != nil {
+				return RunResult{}, err
+			}
+			proposalParams, err = s.buildProposalFromDraft(candidate, draft, "")
+			if err != nil {
+				return RunResult{}, err
+			}
+		} else {
+			var err error
+			threadParams, err = s.buildThread(candidate)
+			if err != nil {
+				return RunResult{}, err
+			}
+
+			proposalParams, err = s.buildProposal(candidate, "")
+			if err != nil {
+				return RunResult{}, err
+			}
 		}
 
 		thread, createdThread, err := s.research.EnsureThreadForResearchItem(ctx, threadParams)
@@ -87,10 +119,7 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		}
 		result.ThreadIDs = append(result.ThreadIDs, thread.ID)
 
-		proposalParams, err := s.buildProposal(candidate, thread.ID)
-		if err != nil {
-			return RunResult{}, err
-		}
+		proposalParams.ThreadID = thread.ID
 
 		proposal, createdProposal, err := s.research.CreateProposal(ctx, proposalParams)
 		if err != nil {
@@ -105,6 +134,32 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	}
 
 	return result, nil
+}
+
+func (s *Service) buildDraft(ctx context.Context, candidate research.ArchitectCandidate) (providers.ProposalDraft, error) {
+	draft, err := s.analyzer.DraftProposal(ctx, providers.ProposalDraftRequest{
+		ResearchItemID:  candidate.ResearchItemID,
+		Source:          candidate.Source,
+		Title:           candidate.Title,
+		Summary:         candidate.Summary,
+		CanonicalURL:    candidate.CanonicalURL,
+		Domain:          candidate.Domain,
+		Tags:            candidate.Tags,
+		ScoutKey:        candidate.ScoutKey,
+		ScoutLabel:      scoutLabelForKey(candidate.ScoutKey),
+		TasteVersion:    candidate.TasteVersion,
+		TasteScore:      candidate.TasteScore,
+		TasteConfidence: candidate.TasteConfidence,
+		HasPDFArtifact:  candidate.HasPDFArtifact,
+		HasFullText:     candidate.HasFullText,
+		FullTextSnippet: candidate.FullTextSnippet,
+		PDF:             analysisDocument(candidate.PDFStorageURI, "source_pdf", "application/pdf", "Seed paper PDF"),
+	})
+	if err != nil {
+		return providers.ProposalDraft{}, fmt.Errorf("draft proposal: %w", err)
+	}
+
+	return draft, nil
 }
 
 func (s *Service) buildThread(candidate research.ArchitectCandidate) (research.EnsureThreadForResearchItemParams, error) {
@@ -232,6 +287,114 @@ func (s *Service) buildProposal(candidate research.ArchitectCandidate, threadID 
 	}, nil
 }
 
+func (s *Service) buildThreadFromDraft(candidate research.ArchitectCandidate, draft providers.ProposalDraft) (research.EnsureThreadForResearchItemParams, error) {
+	metadataJSON, err := json.Marshal(map[string]any{
+		"source":                candidate.Source,
+		"canonical_url":         candidate.CanonicalURL,
+		"seed_research_item_id": candidate.ResearchItemID,
+		"scout_key":             candidate.ScoutKey,
+		"taste_version":         candidate.TasteVersion,
+		"taste_score":           candidate.TasteScore,
+		"taste_confidence":      candidate.TasteConfidence,
+		"analysis_provider":     s.analyzer.Name(),
+	})
+	if err != nil {
+		return research.EnsureThreadForResearchItemParams{}, fmt.Errorf("marshal thread metadata: %w", err)
+	}
+
+	title := strings.TrimSpace(draft.ThreadTitle)
+	if title == "" {
+		title = threadTitle(candidate.Title)
+	}
+	goal := strings.TrimSpace(draft.ThreadGoal)
+	if goal == "" {
+		goal = fmt.Sprintf("%s %q.", s.goalPrefix, candidate.Title)
+	}
+
+	return research.EnsureThreadForResearchItemParams{
+		ResearchItemID: candidate.ResearchItemID,
+		Slug:           threadSlug(candidate.Title, candidate.ResearchItemID),
+		Title:          title,
+		Goal:           goal,
+		Priority:       clampPriority(int(candidate.TasteScore + 0.5)),
+		Domain:         candidate.Domain,
+		OwnerKind:      "architect",
+		OwnerRef:       s.ownerRef,
+		MetadataJSON:   metadataJSON,
+	}, nil
+}
+
+func (s *Service) buildProposalFromDraft(candidate research.ArchitectCandidate, draft providers.ProposalDraft, threadID string) (research.CreateProposalParams, error) {
+	executionPlanJSON, err := json.Marshal(map[string]any{
+		"phases": draft.ExecutionPhases,
+		"inputs": draft.Inputs,
+	})
+	if err != nil {
+		return research.CreateProposalParams{}, fmt.Errorf("marshal execution plan: %w", err)
+	}
+
+	baselinesJSON, err := json.Marshal(draft.Baselines)
+	if err != nil {
+		return research.CreateProposalParams{}, fmt.Errorf("marshal baselines: %w", err)
+	}
+
+	evaluationPlanJSON, err := json.Marshal(map[string]any{
+		"primary_axes":     draft.EvaluationAxes,
+		"deliverables":     draft.Deliverables,
+		"success_criteria": draft.SuccessCriteria,
+	})
+	if err != nil {
+		return research.CreateProposalParams{}, fmt.Errorf("marshal evaluation plan: %w", err)
+	}
+
+	computeEstimateJSON, err := json.Marshal(map[string]any{
+		"tier":             draft.ComputeTier,
+		"expected_runtime": draft.ExpectedRuntime,
+		"gpu_class":        draft.GPUClass,
+		"notes":            "Initial estimate derived from provider-backed Architect drafting.",
+	})
+	if err != nil {
+		return research.CreateProposalParams{}, fmt.Errorf("marshal compute estimate: %w", err)
+	}
+
+	riskAssessmentJSON, err := json.Marshal(map[string]any{
+		"risks":      draft.Risks,
+		"confidence": candidate.TasteConfidence,
+		"provider":   s.analyzer.Name(),
+	})
+	if err != nil {
+		return research.CreateProposalParams{}, fmt.Errorf("marshal risk assessment: %w", err)
+	}
+
+	title := strings.TrimSpace(draft.ProposalTitle)
+	if title == "" {
+		title = proposalTitle(candidate.Title, s.maxTitleLength)
+	}
+	summary := strings.TrimSpace(draft.ProposalSummary)
+	if summary == "" {
+		summary = proposalSummary(candidate)
+	}
+	hypothesis := strings.TrimSpace(draft.Hypothesis)
+	if hypothesis == "" {
+		hypothesis = proposalHypothesis(candidate)
+	}
+
+	return research.CreateProposalParams{
+		ThreadID:             threadID,
+		SourceResearchItemID: candidate.ResearchItemID,
+		Title:                title,
+		Summary:              summary,
+		Hypothesis:           hypothesis,
+		ExecutionPlanJSON:    executionPlanJSON,
+		BaselinesJSON:        baselinesJSON,
+		EvaluationPlanJSON:   evaluationPlanJSON,
+		ComputeEstimateJSON:  computeEstimateJSON,
+		RiskAssessmentJSON:   riskAssessmentJSON,
+		Status:               "draft",
+		CreatedBy:            s.createdBy,
+	}, nil
+}
+
 func proposalTitle(title string, maxLen int) string {
 	base := fmt.Sprintf("Reproduce and extend: %s", strings.TrimSpace(title))
 	if len(base) <= maxLen {
@@ -242,6 +405,35 @@ func proposalTitle(title string, maxLen int) string {
 
 func threadTitle(title string) string {
 	return fmt.Sprintf("Thread: %s", strings.TrimSpace(title))
+}
+
+func scoutLabelForKey(key string) string {
+	switch key {
+	case "agents":
+		return "Agents Scout"
+	case "foundation_models":
+		return "Foundation Models Scout"
+	case "multimodal_accessibility":
+		return "Multimodal Scout"
+	case "ml_systems":
+		return "ML Systems Scout"
+	default:
+		return "General ML Scout"
+	}
+}
+
+func analysisDocument(uri, kind, contentType, label string) *providers.DocumentAttachment {
+	uri = strings.TrimSpace(uri)
+	if uri == "" {
+		return nil
+	}
+
+	return &providers.DocumentAttachment{
+		Kind:        kind,
+		URI:         uri,
+		ContentType: contentType,
+		Label:       label,
+	}
 }
 
 func proposalSummary(candidate research.ArchitectCandidate) string {

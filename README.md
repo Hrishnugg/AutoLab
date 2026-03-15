@@ -30,6 +30,7 @@ The app now supports a built-in background discovery loop. When enabled, it will
 - sync active experiment runs back into the database
 - publish reports for completed experiments
 - rebuild the global manifest when new reports land
+- embed new paper/report text into retrieval memory
 
 Relevant env vars:
 
@@ -40,6 +41,8 @@ Relevant env vars:
 - `ARCHITECT_RUN_LIMIT`
 - `ENGINEER_DISPATCH_LIMIT`
 - `ENGINEER_SYNC_LIMIT`
+- `MEMORY_EMBED_LIMIT`
+- `DEFAULT_ANALYSIS_PROVIDER`
 - `DEFAULT_COMPUTE_PROVIDER`
 
 ### Adminer
@@ -71,6 +74,7 @@ The local Compose stack includes Adminer for database inspection.
 - `GET /api/v1/proposal-reviews`
 - `GET /api/v1/experiments`
 - `GET /api/v1/discovery`
+- `GET /api/v1/memory/search`
 - `GET /api/v1/manifests/current`
 - `POST /api/v1/admin/ingest/arxiv`
 - `POST /api/v1/admin/scout/run`
@@ -80,6 +84,7 @@ The local Compose stack includes Adminer for database inspection.
 - `POST /api/v1/admin/engineer/sync`
 - `POST /api/v1/admin/chronicler/run`
 - `POST /api/v1/admin/manifests/rebuild`
+- `POST /api/v1/admin/memory/embed`
 - `POST /api/v1/admin/proposals/{id}/approve`
 - `POST /api/v1/admin/research-items/{id}/hydrate-full-text`
 
@@ -103,3 +108,13 @@ Scout discovery is now split conceptually:
 - `POST /api/v1/admin/chronicler/run` converts succeeded experiments into published reports and report artifacts
 - `POST /api/v1/admin/manifests/rebuild` rebuilds the current global manifest from reports and discovery entries
 - `GET /api/v1/discovery` shows the discovery board stream, including Engineer results
+- `POST /api/v1/admin/memory/embed` chunks and embeds stored paper/report text into `memory_chunks`
+- `GET /api/v1/memory/search?q=...` retrieves semantically similar paper chunks plus matching reports
+
+The planning layer now uses a provider-backed structured-analysis interface:
+
+- Scout uses the configured analysis provider to score papers with canonical URL, PDF artifact, and full-text snippet context
+- Architect uses the same provider contract to draft thread/proposal content
+- Reviewer uses the provider contract to generate proposal-review judgments
+
+The default local provider is `mock`, which keeps the system deterministic while preserving the interface needed for real document-capable model providers later.

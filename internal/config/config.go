@@ -10,26 +10,28 @@ import (
 )
 
 type Config struct {
-	AppEnv                 string
-	HTTPAddr               string
-	DatabaseURL            string
-	LogLevelValue          string
-	ShutdownTimeout        time.Duration
-	EnableBackgroundJobs   bool
-	DiscoveryInterval      time.Duration
-	DiscoveryRunOnStartup  bool
-	ScoutRunLimit          int
-	ArchitectRunLimit      int
-	EngineerDispatchLimit  int
-	EngineerSyncLimit      int
-	DefaultComputeProvider string
-	ArxivAPIURL            string
-	ArxivCategories        []string
-	ArxivMaxResults        int
-	ArxivHTTPTimeout       time.Duration
-	PDFHTTPTimeout         time.Duration
-	PDFMaxBytes            int64
-	ArtifactsDir           string
+	AppEnv                  string
+	HTTPAddr                string
+	DatabaseURL             string
+	LogLevelValue           string
+	ShutdownTimeout         time.Duration
+	EnableBackgroundJobs    bool
+	DiscoveryInterval       time.Duration
+	DiscoveryRunOnStartup   bool
+	ScoutRunLimit           int
+	ArchitectRunLimit       int
+	EngineerDispatchLimit   int
+	EngineerSyncLimit       int
+	MemoryEmbedLimit        int
+	DefaultAnalysisProvider string
+	DefaultComputeProvider  string
+	ArxivAPIURL             string
+	ArxivCategories         []string
+	ArxivMaxResults         int
+	ArxivHTTPTimeout        time.Duration
+	PDFHTTPTimeout          time.Duration
+	PDFMaxBytes             int64
+	ArtifactsDir            string
 }
 
 func Load() (Config, error) {
@@ -63,6 +65,11 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	memoryEmbedLimit, err := parsePositiveInt("MEMORY_EMBED_LIMIT", 50)
+	if err != nil {
+		return Config{}, err
+	}
+
 	arxivHTTPTimeout, err := time.ParseDuration(envOrDefault("ARXIV_HTTP_TIMEOUT", "20s"))
 	if err != nil {
 		return Config{}, fmt.Errorf("parse ARXIV_HTTP_TIMEOUT: %w", err)
@@ -84,26 +91,28 @@ func Load() (Config, error) {
 	}
 
 	return Config{
-		AppEnv:                 envOrDefault("APP_ENV", "development"),
-		HTTPAddr:               envOrDefault("HTTP_ADDR", ":8080"),
-		DatabaseURL:            strings.TrimSpace(os.Getenv("DATABASE_URL")),
-		LogLevelValue:          envOrDefault("LOG_LEVEL", "info"),
-		ShutdownTimeout:        shutdownTimeout,
-		EnableBackgroundJobs:   parseBool("ENABLE_BACKGROUND_JOBS", true),
-		DiscoveryInterval:      discoveryInterval,
-		DiscoveryRunOnStartup:  parseBool("DISCOVERY_RUN_ON_STARTUP", true),
-		ScoutRunLimit:          scoutRunLimit,
-		ArchitectRunLimit:      architectRunLimit,
-		EngineerDispatchLimit:  engineerDispatchLimit,
-		EngineerSyncLimit:      engineerSyncLimit,
-		DefaultComputeProvider: envOrDefault("DEFAULT_COMPUTE_PROVIDER", "mock"),
-		ArxivAPIURL:            envOrDefault("ARXIV_API_URL", "https://export.arxiv.org/api/query"),
-		ArxivCategories:        parseCSV(envOrDefault("ARXIV_CATEGORIES", "cs.AI,cs.LG,cs.CL,stat.ML")),
-		ArxivMaxResults:        arxivMaxResults,
-		ArxivHTTPTimeout:       arxivHTTPTimeout,
-		PDFHTTPTimeout:         pdfHTTPTimeout,
-		PDFMaxBytes:            pdfMaxBytes,
-		ArtifactsDir:           envOrDefault("ARTIFACTS_DIR", ".data/artifacts"),
+		AppEnv:                  envOrDefault("APP_ENV", "development"),
+		HTTPAddr:                envOrDefault("HTTP_ADDR", ":8080"),
+		DatabaseURL:             strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		LogLevelValue:           envOrDefault("LOG_LEVEL", "info"),
+		ShutdownTimeout:         shutdownTimeout,
+		EnableBackgroundJobs:    parseBool("ENABLE_BACKGROUND_JOBS", true),
+		DiscoveryInterval:       discoveryInterval,
+		DiscoveryRunOnStartup:   parseBool("DISCOVERY_RUN_ON_STARTUP", true),
+		ScoutRunLimit:           scoutRunLimit,
+		ArchitectRunLimit:       architectRunLimit,
+		EngineerDispatchLimit:   engineerDispatchLimit,
+		EngineerSyncLimit:       engineerSyncLimit,
+		MemoryEmbedLimit:        memoryEmbedLimit,
+		DefaultAnalysisProvider: envOrDefault("DEFAULT_ANALYSIS_PROVIDER", "mock"),
+		DefaultComputeProvider:  envOrDefault("DEFAULT_COMPUTE_PROVIDER", "mock"),
+		ArxivAPIURL:             envOrDefault("ARXIV_API_URL", "https://export.arxiv.org/api/query"),
+		ArxivCategories:         parseCSV(envOrDefault("ARXIV_CATEGORIES", "cs.AI,cs.LG,cs.CL,stat.ML")),
+		ArxivMaxResults:         arxivMaxResults,
+		ArxivHTTPTimeout:        arxivHTTPTimeout,
+		PDFHTTPTimeout:          pdfHTTPTimeout,
+		PDFMaxBytes:             pdfMaxBytes,
+		ArtifactsDir:            envOrDefault("ARTIFACTS_DIR", ".data/artifacts"),
 	}, nil
 }
 

@@ -21,6 +21,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/fulltext"
 	"github.com/Hrishnugg/AutoLab/internal/ingest"
 	"github.com/Hrishnugg/AutoLab/internal/manifests"
+	"github.com/Hrishnugg/AutoLab/internal/memory"
 	"github.com/Hrishnugg/AutoLab/internal/research"
 	"github.com/Hrishnugg/AutoLab/internal/reviewer"
 	"github.com/Hrishnugg/AutoLab/internal/scout"
@@ -42,6 +43,8 @@ type Handler struct {
 	engineerSync     engineer.Syncer
 	chronicler       chronicler.Runner
 	manifestRebuild  manifests.Rebuilder
+	memoryEmbed      memory.Embedder
+	memorySearch     memory.Searcher
 }
 
 func NewHandler(
@@ -58,6 +61,8 @@ func NewHandler(
 	engineerSyncer engineer.Syncer,
 	chroniclerRunner chronicler.Runner,
 	manifestRebuilder manifests.Rebuilder,
+	memoryEmbedder memory.Embedder,
+	memorySearcher memory.Searcher,
 ) *Handler {
 	return &Handler{
 		logger:           logger,
@@ -73,6 +78,8 @@ func NewHandler(
 		engineerSync:     engineerSyncer,
 		chronicler:       chroniclerRunner,
 		manifestRebuild:  manifestRebuilder,
+		memoryEmbed:      memoryEmbedder,
+		memorySearch:     memorySearcher,
 	}
 }
 
@@ -463,6 +470,32 @@ func (h *Handler) ListDiscoveryEntries(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *Handler) SearchMemory(w http.ResponseWriter, r *http.Request) {
+	if h.memorySearch == nil {
+		notImplemented(w, "memory search")
+		return
+	}
+
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	if query == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "missing_query",
+		})
+		return
+	}
+
+	result, err := h.memorySearch.Search(r.Context(), memory.SearchRequest{
+		Query: query,
+		Limit: parseLimit(r),
+	})
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, result)
+}
+
 func (h *Handler) CurrentManifest(w http.ResponseWriter, r *http.Request) {
 	if !h.requireDB(w) {
 		return
@@ -788,6 +821,34 @@ func (h *Handler) RebuildManifest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, err := h.manifestRebuild.Rebuild(r.Context(), request)
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, result)
+}
+
+func (h *Handler) RunMemoryEmbedding(w http.ResponseWriter, r *http.Request) {
+	if h.memoryEmbed == nil {
+		notImplemented(w, "memory embedding")
+		return
+	}
+
+	var request memory.RunRequest
+	if r.Body != nil {
+		defer r.Body.Close()
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "invalid_json",
+			})
+			return
+		}
+	}
+
+	result, err := h.memoryEmbed.Run(r.Context(), request)
 	if err != nil {
 		h.serverError(w, err)
 		return

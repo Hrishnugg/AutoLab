@@ -1,6 +1,7 @@
 package scout
 
 import (
+	"context"
 	"testing"
 
 	"github.com/Hrishnugg/AutoLab/internal/research"
@@ -22,7 +23,7 @@ func TestMatchProfile(t *testing.T) {
 func TestEvaluateCandidateReturnsTasteScore(t *testing.T) {
 	service := NewService(nil, nil)
 
-	finding, score, err := service.evaluateCandidate(research.ScoutCandidate{
+	finding, score, err := service.evaluateCandidate(context.Background(), research.ScoutCandidate{
 		ID:             "item-1",
 		Source:         "arxiv",
 		Title:          "A new multimodal accessibility agent",

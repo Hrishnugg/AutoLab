@@ -11,6 +11,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/engineer"
 	"github.com/Hrishnugg/AutoLab/internal/ingest"
 	"github.com/Hrishnugg/AutoLab/internal/manifests"
+	"github.com/Hrishnugg/AutoLab/internal/memory"
 	"github.com/Hrishnugg/AutoLab/internal/scout"
 )
 
@@ -23,12 +24,14 @@ type DiscoveryLoop struct {
 	engineerSync          engineer.Syncer
 	chronicler            chronicler.Runner
 	manifestRebuild       manifests.Rebuilder
+	memoryEmbed           memory.Embedder
 	interval              time.Duration
 	runOnStartup          bool
 	scoutLimit            int
 	architectLimit        int
 	engineerDispatchLimit int
 	engineerSyncLimit     int
+	memoryEmbedLimit      int
 }
 
 func NewDiscoveryLoop(
@@ -40,12 +43,14 @@ func NewDiscoveryLoop(
 	engineerSyncer engineer.Syncer,
 	chroniclerRunner chronicler.Runner,
 	manifestRebuilder manifests.Rebuilder,
+	memoryEmbedder memory.Embedder,
 	interval time.Duration,
 	runOnStartup bool,
 	scoutLimit int,
 	architectLimit int,
 	engineerDispatchLimit int,
 	engineerSyncLimit int,
+	memoryEmbedLimit int,
 ) *DiscoveryLoop {
 	return &DiscoveryLoop{
 		logger:                logger,
@@ -56,17 +61,19 @@ func NewDiscoveryLoop(
 		engineerSync:          engineerSyncer,
 		chronicler:            chroniclerRunner,
 		manifestRebuild:       manifestRebuilder,
+		memoryEmbed:           memoryEmbedder,
 		interval:              interval,
 		runOnStartup:          runOnStartup,
 		scoutLimit:            scoutLimit,
 		architectLimit:        architectLimit,
 		engineerDispatchLimit: engineerDispatchLimit,
 		engineerSyncLimit:     engineerSyncLimit,
+		memoryEmbedLimit:      memoryEmbedLimit,
 	}
 }
 
 func (d *DiscoveryLoop) Run(ctx context.Context) {
-	if d.arxivSyncer == nil || d.scoutRunner == nil || d.architect == nil || d.engineerDispatch == nil || d.engineerSync == nil || d.chronicler == nil || d.manifestRebuild == nil || d.interval <= 0 {
+	if d.arxivSyncer == nil || d.scoutRunner == nil || d.architect == nil || d.engineerDispatch == nil || d.engineerSync == nil || d.chronicler == nil || d.manifestRebuild == nil || d.memoryEmbed == nil || d.interval <= 0 {
 		d.logger.Warn(
 			"background discovery loop disabled",
 			"has_arxiv_syncer", d.arxivSyncer != nil,
@@ -76,6 +83,7 @@ func (d *DiscoveryLoop) Run(ctx context.Context) {
 			"has_engineer_syncer", d.engineerSync != nil,
 			"has_chronicler_runner", d.chronicler != nil,
 			"has_manifest_rebuilder", d.manifestRebuild != nil,
+			"has_memory_embedder", d.memoryEmbed != nil,
 			"interval", d.interval.String(),
 		)
 		return
@@ -156,6 +164,12 @@ func (d *DiscoveryLoop) runCycle(ctx context.Context) error {
 		manifestPublished = manifestResult.Published
 	}
 
+	memoryResult, err := d.memoryEmbed.Run(ctx, memory.RunRequest{Limit: d.memoryEmbedLimit})
+	if err != nil {
+		d.logger.Error("discovery cycle memory embedding failed", "error", err)
+		return fmt.Errorf("memory embedding: %w", err)
+	}
+
 	d.logger.Info(
 		"completed discovery cycle",
 		"fetched", syncResult.Fetched,
@@ -168,6 +182,7 @@ func (d *DiscoveryLoop) runCycle(ctx context.Context) error {
 		"engineer_synced", engineerSyncResult.Processed,
 		"reports_published", chroniclerResult.Published,
 		"manifest_published", manifestPublished,
+		"memory_embedded_documents", memoryResult.EmbeddedDocuments,
 	)
 
 	return nil
