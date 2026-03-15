@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Hrishnugg/AutoLab/internal/architect"
+	"github.com/Hrishnugg/AutoLab/internal/engineer"
 	"github.com/Hrishnugg/AutoLab/internal/fulltext"
 	"github.com/Hrishnugg/AutoLab/internal/ingest"
 	"github.com/Hrishnugg/AutoLab/internal/research"
@@ -26,15 +27,17 @@ import (
 type ReadyChecker func(context.Context) error
 
 type Handler struct {
-	logger     *slog.Logger
-	readyCheck ReadyChecker
-	db         *pgxpool.Pool
-	arxivSync  ingest.ArxivSyncer
-	fullText   fulltext.Hydrator
-	research   *research.Store
-	scout      scout.Runner
-	architect  architect.Runner
-	reviewer   reviewer.Runner
+	logger           *slog.Logger
+	readyCheck       ReadyChecker
+	db               *pgxpool.Pool
+	arxivSync        ingest.ArxivSyncer
+	fullText         fulltext.Hydrator
+	research         *research.Store
+	scout            scout.Runner
+	architect        architect.Runner
+	reviewer         reviewer.Runner
+	engineerDispatch engineer.Dispatcher
+	engineerSync     engineer.Syncer
 }
 
 func NewHandler(
@@ -47,17 +50,21 @@ func NewHandler(
 	scoutRunner scout.Runner,
 	architectRunner architect.Runner,
 	reviewerRunner reviewer.Runner,
+	engineerDispatcher engineer.Dispatcher,
+	engineerSyncer engineer.Syncer,
 ) *Handler {
 	return &Handler{
-		logger:     logger,
-		readyCheck: readyCheck,
-		db:         db,
-		arxivSync:  arxivSync,
-		fullText:   fullTextHydrator,
-		research:   researchStore,
-		scout:      scoutRunner,
-		architect:  architectRunner,
-		reviewer:   reviewerRunner,
+		logger:           logger,
+		readyCheck:       readyCheck,
+		db:               db,
+		arxivSync:        arxivSync,
+		fullText:         fullTextHydrator,
+		research:         researchStore,
+		scout:            scoutRunner,
+		architect:        architectRunner,
+		reviewer:         reviewerRunner,
+		engineerDispatch: engineerDispatcher,
+		engineerSync:     engineerSyncer,
 	}
 }
 
@@ -352,12 +359,21 @@ func (h *Handler) ListExperiments(w http.ResponseWriter, r *http.Request) {
 
 	rows, err := h.db.Query(r.Context(), `
 		SELECT
-			id::text,
-			proposal_id::text,
-			name,
-			status,
-			updated_at
+			experiments.id::text,
+			experiments.proposal_id::text,
+			experiments.name,
+			experiments.status,
+			COALESCE(latest_run.provider_name, '') AS provider_name,
+			COALESCE(latest_run.status, '') AS latest_run_status,
+			experiments.updated_at
 		FROM experiments
+		LEFT JOIN LATERAL (
+			SELECT provider_name, status
+			FROM experiment_runs er
+			WHERE er.experiment_id = experiments.id
+			ORDER BY er.updated_at DESC
+			LIMIT 1
+		) latest_run ON TRUE
 		ORDER BY updated_at DESC
 		LIMIT $1
 	`, parseLimit(r))
@@ -368,11 +384,13 @@ func (h *Handler) ListExperiments(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 
 	type experiment struct {
-		ID         string    `json:"id"`
-		ProposalID string    `json:"proposal_id"`
-		Name       string    `json:"name"`
-		Status     string    `json:"status"`
-		UpdatedAt  time.Time `json:"updated_at"`
+		ID              string    `json:"id"`
+		ProposalID      string    `json:"proposal_id"`
+		Name            string    `json:"name"`
+		Status          string    `json:"status"`
+		ProviderName    string    `json:"provider_name"`
+		LatestRunStatus string    `json:"latest_run_status"`
+		UpdatedAt       time.Time `json:"updated_at"`
 	}
 
 	items := make([]experiment, 0)
@@ -383,6 +401,8 @@ func (h *Handler) ListExperiments(w http.ResponseWriter, r *http.Request) {
 			&item.ProposalID,
 			&item.Name,
 			&item.Status,
+			&item.ProviderName,
+			&item.LatestRunStatus,
 			&item.UpdatedAt,
 		); err != nil {
 			h.serverError(w, err)
@@ -392,6 +412,23 @@ func (h *Handler) ListExperiments(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := rows.Err(); err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items,
+	})
+}
+
+func (h *Handler) ListDiscoveryEntries(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "discovery entries")
+		return
+	}
+
+	items, err := h.research.ListDiscoveryEntries(r.Context(), parseLimit(r))
+	if err != nil {
 		h.serverError(w, err)
 		return
 	}
@@ -614,6 +651,62 @@ func (h *Handler) RunReview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, err := h.reviewer.Run(r.Context(), request)
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, result)
+}
+
+func (h *Handler) RunEngineerDispatch(w http.ResponseWriter, r *http.Request) {
+	if h.engineerDispatch == nil {
+		notImplemented(w, "engineer dispatch")
+		return
+	}
+
+	var request engineer.DispatchRequest
+	if r.Body != nil {
+		defer r.Body.Close()
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "invalid_json",
+			})
+			return
+		}
+	}
+
+	result, err := h.engineerDispatch.Dispatch(r.Context(), request)
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, result)
+}
+
+func (h *Handler) RunEngineerSync(w http.ResponseWriter, r *http.Request) {
+	if h.engineerSync == nil {
+		notImplemented(w, "engineer sync")
+		return
+	}
+
+	var request engineer.SyncRequest
+	if r.Body != nil {
+		defer r.Body.Close()
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "invalid_json",
+			})
+			return
+		}
+	}
+
+	result, err := h.engineerSync.Sync(r.Context(), request)
 	if err != nil {
 		h.serverError(w, err)
 		return

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Hrishnugg/AutoLab/internal/architect"
+	"github.com/Hrishnugg/AutoLab/internal/engineer"
 	"github.com/Hrishnugg/AutoLab/internal/ingest"
 	"github.com/Hrishnugg/AutoLab/internal/scout"
 )
@@ -15,16 +16,22 @@ func TestDiscoveryLoopRunCycle(t *testing.T) {
 	arxiv := &fakeArxivSyncer{}
 	scoutRunner := &fakeScoutRunner{}
 	architectRunner := &fakeArchitectRunner{}
+	engineerDispatcher := &fakeEngineerDispatcher{}
+	engineerSyncer := &fakeEngineerSyncer{}
 
 	loop := NewDiscoveryLoop(
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 		arxiv,
 		scoutRunner,
 		architectRunner,
+		engineerDispatcher,
+		engineerSyncer,
 		0,
 		false,
 		10,
 		5,
+		3,
+		7,
 	)
 
 	if err := loop.RunCycle(context.Background()); err != nil {
@@ -39,6 +46,12 @@ func TestDiscoveryLoopRunCycle(t *testing.T) {
 	}
 	if architectRunner.calls != 1 {
 		t.Fatalf("expected architect runner to be called once, got %d", architectRunner.calls)
+	}
+	if engineerDispatcher.calls != 1 {
+		t.Fatalf("expected engineer dispatcher to be called once, got %d", engineerDispatcher.calls)
+	}
+	if engineerSyncer.calls != 1 {
+		t.Fatalf("expected engineer syncer to be called once, got %d", engineerSyncer.calls)
 	}
 }
 
@@ -67,4 +80,22 @@ type fakeArchitectRunner struct {
 func (f *fakeArchitectRunner) Run(context.Context, architect.RunRequest) (architect.RunResult, error) {
 	f.calls++
 	return architect.RunResult{Processed: 1, Proposed: 1}, nil
+}
+
+type fakeEngineerDispatcher struct {
+	calls int
+}
+
+func (f *fakeEngineerDispatcher) Dispatch(context.Context, engineer.DispatchRequest) (engineer.DispatchResult, error) {
+	f.calls++
+	return engineer.DispatchResult{Processed: 1, Dispatched: 1}, nil
+}
+
+type fakeEngineerSyncer struct {
+	calls int
+}
+
+func (f *fakeEngineerSyncer) Sync(context.Context, engineer.SyncRequest) (engineer.SyncResult, error) {
+	f.calls++
+	return engineer.SyncResult{Processed: 1, Succeeded: 1}, nil
 }

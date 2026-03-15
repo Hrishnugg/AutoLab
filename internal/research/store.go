@@ -196,6 +196,98 @@ type ProposalReview struct {
 	CreatedAt      time.Time `json:"created_at"`
 }
 
+type EngineerDispatchCandidate struct {
+	ProposalID          string
+	ThreadID            string
+	ProposalTitle       string
+	ProposalSummary     string
+	Hypothesis          string
+	ExecutionPlanJSON   json.RawMessage
+	EvaluationPlanJSON  json.RawMessage
+	ComputeEstimateJSON json.RawMessage
+	RiskAssessmentJSON  json.RawMessage
+	ApprovedBy          string
+}
+
+type Experiment struct {
+	ID         string
+	ProposalID string
+	ThreadID   string
+	Name       string
+	Status     string
+}
+
+type ExperimentRun struct {
+	ID            string
+	ExperimentID  string
+	ProviderName  string
+	ProviderRunID string
+	Status        string
+}
+
+type CreateExperimentWithRunParams struct {
+	ProposalID       string
+	ThreadID         string
+	Name             string
+	Objective        string
+	TemplateName     string
+	SpecJSON         json.RawMessage
+	ExperimentStatus string
+	BudgetCents      int64
+	ProviderName     string
+	ProviderRunID    string
+	RunStatus        string
+	CodeRef          string
+	DatasetRefsJSON  json.RawMessage
+	EnvironmentRef   string
+	Seed             int
+	RunConfigJSON    json.RawMessage
+}
+
+type EngineerSyncCandidate struct {
+	ExperimentID   string
+	ExperimentName string
+	ProposalID     string
+	ThreadID       string
+	RunID          string
+	ProviderName   string
+	ProviderRunID  string
+	Status         string
+}
+
+type ApplyExperimentRunSyncParams struct {
+	ExperimentID string
+	RunID        string
+	Status       string
+	MetricsJSON  json.RawMessage
+	CostCents    int64
+	StartedAt    *time.Time
+	FinishedAt   *time.Time
+}
+
+type DiscoveryEntry struct {
+	ID              string    `json:"id"`
+	ThreadID        *string   `json:"thread_id"`
+	ProposalID      *string   `json:"proposal_id"`
+	ExperimentRunID *string   `json:"experiment_run_id"`
+	SourceWorkflow  string    `json:"source_workflow"`
+	EntryType       string    `json:"entry_type"`
+	Title           string    `json:"title"`
+	Body            string    `json:"body"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
+type InsertDiscoveryEntryParams struct {
+	ThreadID        *string
+	ProposalID      *string
+	ExperimentRunID *string
+	SourceWorkflow  string
+	EntryType       string
+	Title           string
+	Body            string
+	PayloadJSON     json.RawMessage
+}
+
 type CreateProposalParams struct {
 	ThreadID             string
 	SourceResearchItemID string
@@ -1128,6 +1220,386 @@ func (s *Store) ListProposalReviews(ctx context.Context, limit int) ([]ProposalR
 	}
 
 	return out, nil
+}
+
+func (s *Store) ListEngineerDispatchCandidates(ctx context.Context, limit int) ([]EngineerDispatchCandidate, error) {
+	if s.db == nil {
+		return nil, fmt.Errorf("database not configured")
+	}
+
+	rows, err := s.db.Query(ctx, `
+		SELECT
+			p.id::text,
+			p.thread_id::text,
+			p.title,
+			p.summary,
+			p.hypothesis,
+			p.execution_plan,
+			p.evaluation_plan,
+			p.compute_estimate,
+			p.risk_assessment,
+			COALESCE(p.approved_by, '') AS approved_by
+		FROM proposals p
+		WHERE p.status = 'approved'
+		  AND NOT EXISTS (
+			SELECT 1
+			FROM experiments e
+			WHERE e.proposal_id = p.id
+		  )
+		ORDER BY p.updated_at DESC
+		LIMIT $1
+	`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list engineer dispatch candidates: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]EngineerDispatchCandidate, 0)
+	for rows.Next() {
+		var candidate EngineerDispatchCandidate
+		if err := rows.Scan(
+			&candidate.ProposalID,
+			&candidate.ThreadID,
+			&candidate.ProposalTitle,
+			&candidate.ProposalSummary,
+			&candidate.Hypothesis,
+			&candidate.ExecutionPlanJSON,
+			&candidate.EvaluationPlanJSON,
+			&candidate.ComputeEstimateJSON,
+			&candidate.RiskAssessmentJSON,
+			&candidate.ApprovedBy,
+		); err != nil {
+			return nil, fmt.Errorf("scan engineer dispatch candidate: %w", err)
+		}
+		out = append(out, candidate)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate engineer dispatch candidates: %w", err)
+	}
+
+	return out, nil
+}
+
+func (s *Store) CreateExperimentWithRun(ctx context.Context, params CreateExperimentWithRunParams) (Experiment, ExperimentRun, bool, error) {
+	if s.db == nil {
+		return Experiment{}, ExperimentRun{}, false, fmt.Errorf("database not configured")
+	}
+
+	var experiment Experiment
+	var run ExperimentRun
+	created := false
+
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `
+			SELECT
+				id::text,
+				proposal_id::text,
+				thread_id::text,
+				name,
+				status
+			FROM experiments
+			WHERE proposal_id = $1::uuid
+			ORDER BY updated_at DESC
+			LIMIT 1
+		`, params.ProposalID).Scan(
+			&experiment.ID,
+			&experiment.ProposalID,
+			&experiment.ThreadID,
+			&experiment.Name,
+			&experiment.Status,
+		)
+		switch {
+		case err == nil:
+			return nil
+		case !errors.Is(err, pgx.ErrNoRows):
+			return fmt.Errorf("lookup existing experiment: %w", err)
+		}
+
+		err = tx.QueryRow(ctx, `
+			INSERT INTO experiments (
+				proposal_id,
+				thread_id,
+				name,
+				objective,
+				template_name,
+				spec,
+				status,
+				budget_cents
+			) VALUES (
+				$1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8
+			)
+			RETURNING id::text, proposal_id::text, thread_id::text, name, status
+		`,
+			params.ProposalID,
+			params.ThreadID,
+			params.Name,
+			params.Objective,
+			params.TemplateName,
+			params.SpecJSON,
+			params.ExperimentStatus,
+			params.BudgetCents,
+		).Scan(
+			&experiment.ID,
+			&experiment.ProposalID,
+			&experiment.ThreadID,
+			&experiment.Name,
+			&experiment.Status,
+		)
+		if err != nil {
+			return fmt.Errorf("insert experiment: %w", err)
+		}
+
+		err = tx.QueryRow(ctx, `
+			INSERT INTO experiment_runs (
+				experiment_id,
+				provider_name,
+				provider_run_id,
+				status,
+				code_ref,
+				dataset_refs,
+				environment_ref,
+				seed,
+				config
+			) VALUES (
+				$1::uuid, $2, $3, $4, $5, $6, $7, $8, $9
+			)
+			RETURNING id::text, experiment_id::text, provider_name, COALESCE(provider_run_id, ''), status
+		`,
+			experiment.ID,
+			params.ProviderName,
+			nullableString(params.ProviderRunID),
+			params.RunStatus,
+			params.CodeRef,
+			params.DatasetRefsJSON,
+			params.EnvironmentRef,
+			params.Seed,
+			params.RunConfigJSON,
+		).Scan(
+			&run.ID,
+			&run.ExperimentID,
+			&run.ProviderName,
+			&run.ProviderRunID,
+			&run.Status,
+		)
+		if err != nil {
+			return fmt.Errorf("insert experiment run: %w", err)
+		}
+
+		if _, err := tx.Exec(ctx, `
+			UPDATE proposals
+			SET status = 'scheduled',
+				updated_at = NOW()
+			WHERE id = $1::uuid
+			  AND status = 'approved'
+		`, params.ProposalID); err != nil {
+			return fmt.Errorf("update proposal status: %w", err)
+		}
+
+		created = true
+		return nil
+	})
+	if err != nil {
+		return Experiment{}, ExperimentRun{}, false, err
+	}
+
+	return experiment, run, created, nil
+}
+
+func (s *Store) ListEngineerSyncCandidates(ctx context.Context, limit int) ([]EngineerSyncCandidate, error) {
+	if s.db == nil {
+		return nil, fmt.Errorf("database not configured")
+	}
+
+	rows, err := s.db.Query(ctx, `
+		SELECT
+			e.id::text,
+			e.name,
+			e.proposal_id::text,
+			e.thread_id::text,
+			er.id::text,
+			er.provider_name,
+			COALESCE(er.provider_run_id, ''),
+			er.status
+		FROM experiment_runs er
+		JOIN experiments e ON e.id = er.experiment_id
+		WHERE er.status IN ('queued', 'starting', 'running')
+		ORDER BY er.updated_at ASC
+		LIMIT $1
+	`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list engineer sync candidates: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]EngineerSyncCandidate, 0)
+	for rows.Next() {
+		var candidate EngineerSyncCandidate
+		if err := rows.Scan(
+			&candidate.ExperimentID,
+			&candidate.ExperimentName,
+			&candidate.ProposalID,
+			&candidate.ThreadID,
+			&candidate.RunID,
+			&candidate.ProviderName,
+			&candidate.ProviderRunID,
+			&candidate.Status,
+		); err != nil {
+			return nil, fmt.Errorf("scan engineer sync candidate: %w", err)
+		}
+		out = append(out, candidate)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate engineer sync candidates: %w", err)
+	}
+
+	return out, nil
+}
+
+func (s *Store) ApplyExperimentRunSync(ctx context.Context, params ApplyExperimentRunSyncParams) error {
+	if s.db == nil {
+		return fmt.Errorf("database not configured")
+	}
+
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			UPDATE experiment_runs
+			SET status = $2,
+				metrics = $3,
+				cost_cents = $4,
+				started_at = COALESCE($5, started_at),
+				finished_at = $6,
+				updated_at = NOW()
+			WHERE id = $1::uuid
+		`, params.RunID, params.Status, params.MetricsJSON, params.CostCents, params.StartedAt, params.FinishedAt); err != nil {
+			return fmt.Errorf("update experiment run: %w", err)
+		}
+
+		experimentStatus := params.Status
+		switch params.Status {
+		case "starting", "running":
+			experimentStatus = "running"
+		case "timed_out":
+			experimentStatus = "failed"
+		}
+
+		if _, err := tx.Exec(ctx, `
+			UPDATE experiments
+			SET status = $2,
+				updated_at = NOW()
+			WHERE id = $1::uuid
+		`, params.ExperimentID, experimentStatus); err != nil {
+			return fmt.Errorf("update experiment status: %w", err)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func (s *Store) InsertDiscoveryEntry(ctx context.Context, params InsertDiscoveryEntryParams) error {
+	if s.db == nil {
+		return fmt.Errorf("database not configured")
+	}
+
+	_, err := s.db.Exec(ctx, `
+		INSERT INTO discovery_entries (
+			thread_id,
+			proposal_id,
+			experiment_run_id,
+			source_workflow,
+			entry_type,
+			title,
+			body,
+			payload
+		) VALUES (
+			$1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8
+		)
+	`,
+		nullableStringPtr(params.ThreadID),
+		nullableStringPtr(params.ProposalID),
+		nullableStringPtr(params.ExperimentRunID),
+		params.SourceWorkflow,
+		params.EntryType,
+		params.Title,
+		params.Body,
+		params.PayloadJSON,
+	)
+	if err != nil {
+		return fmt.Errorf("insert discovery entry: %w", err)
+	}
+
+	return nil
+}
+
+func (s *Store) ListDiscoveryEntries(ctx context.Context, limit int) ([]DiscoveryEntry, error) {
+	if s.db == nil {
+		return nil, fmt.Errorf("database not configured")
+	}
+
+	rows, err := s.db.Query(ctx, `
+		SELECT
+			id::text,
+			CASE WHEN thread_id IS NULL THEN NULL ELSE thread_id::text END,
+			CASE WHEN proposal_id IS NULL THEN NULL ELSE proposal_id::text END,
+			CASE WHEN experiment_run_id IS NULL THEN NULL ELSE experiment_run_id::text END,
+			source_workflow,
+			entry_type,
+			title,
+			body,
+			created_at
+		FROM discovery_entries
+		ORDER BY created_at DESC
+		LIMIT $1
+	`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list discovery entries: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]DiscoveryEntry, 0)
+	for rows.Next() {
+		var entry DiscoveryEntry
+		if err := rows.Scan(
+			&entry.ID,
+			&entry.ThreadID,
+			&entry.ProposalID,
+			&entry.ExperimentRunID,
+			&entry.SourceWorkflow,
+			&entry.EntryType,
+			&entry.Title,
+			&entry.Body,
+			&entry.CreatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan discovery entry: %w", err)
+		}
+		out = append(out, entry)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate discovery entries: %w", err)
+	}
+
+	return out, nil
+}
+
+func nullableString(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
+}
+
+func nullableStringPtr(value *string) any {
+	if value == nil || *value == "" {
+		return nil
+	}
+	return *value
 }
 
 func (s *Store) upsertResearchItem(ctx context.Context, tx pgx.Tx, params UpsertResearchItemParams) (string, error) {

@@ -16,6 +16,7 @@ The repository currently has:
 - first-pass `taste_scores`
 - Architect draft proposal generation with thread creation/reuse
 - reviewer pass with proposal reviews and manual approval endpoint
+- Engineer dispatch/sync with experiments, experiment runs, eval-log artifacts, and discovery entries
 - internal read APIs for inbox, scout findings, proposals, experiments, and manifests
 
 ## V1 Goal
@@ -34,15 +35,15 @@ V1 is complete when the system can run a usable internal research loop:
 
 ### In Progress
 
-- Engineer dispatch to Modal
+- Chronicler reports and manifest generation
 - moving from heuristic Scout/Architect/Reviewer logic toward model-backed agents
 
 ### Next Up
 
-1. add background discovery loop for source ingestion + Scout execution
-2. replace heuristic Scout profiles with model-backed Scout workers
+1. replace heuristic Scout profiles with model-backed Scout workers
+2. replace heuristic Architect/Reviewer logic with model-backed agents
 3. implement Engineer dispatch to Modal
-4. implement experiment status syncing, cost tracking, and artifacts
+4. harden experiment templates, richer sync, and cost accounting
 5. implement Chronicler reports and manifest rebuilds
 6. populate `memory_chunks` and retrieval
 7. build internal dashboard views for inbox, findings, proposals, runs, and manifests
@@ -70,7 +71,7 @@ V1 is complete when the system can run a usable internal research loop:
 ### Execution
 
 - experiment templates
-- Engineer dispatch and sync
+- Modal provider integration
 - run logs and cost accounting
 - kill/pause controls
 
@@ -147,7 +148,7 @@ The fastest path remains:
 
 1. finish autonomous discovery loop
 2. build approval flow
-3. build Engineer execution
+3. harden Engineer execution
 4. build Chronicler + manifest
 5. then add Council/taste maturity
 6. then add safe self-improvement

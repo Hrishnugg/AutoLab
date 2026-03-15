@@ -26,6 +26,8 @@ The app now supports a built-in background discovery loop. When enabled, it will
 - ingest new papers into the inbox
 - immediately run Scout triage over newly ingested items
 - generate draft Architect proposals for items Scout escalates
+- dispatch approved proposals into Engineer runs
+- sync active experiment runs back into the database
 
 Relevant env vars:
 
@@ -34,6 +36,9 @@ Relevant env vars:
 - `DISCOVERY_RUN_ON_STARTUP`
 - `SCOUT_RUN_LIMIT`
 - `ARCHITECT_RUN_LIMIT`
+- `ENGINEER_DISPATCH_LIMIT`
+- `ENGINEER_SYNC_LIMIT`
+- `DEFAULT_COMPUTE_PROVIDER`
 
 ### Adminer
 
@@ -62,11 +67,14 @@ The local Compose stack includes Adminer for database inspection.
 - `GET /api/v1/proposals`
 - `GET /api/v1/proposal-reviews`
 - `GET /api/v1/experiments`
+- `GET /api/v1/discovery`
 - `GET /api/v1/manifests/current`
 - `POST /api/v1/admin/ingest/arxiv`
 - `POST /api/v1/admin/scout/run`
 - `POST /api/v1/admin/architect/run`
 - `POST /api/v1/admin/review/run`
+- `POST /api/v1/admin/engineer/dispatch`
+- `POST /api/v1/admin/engineer/sync`
 - `POST /api/v1/admin/proposals/{id}/approve`
 - `POST /api/v1/admin/research-items/{id}/hydrate-full-text`
 
@@ -85,3 +93,6 @@ Scout discovery is now split conceptually:
 - `POST /api/v1/admin/architect/run` converts `scout_recommendation='propose'` items into draft proposals and seed threads
 - `POST /api/v1/admin/review/run` adds council-lite heuristic reviews and moves draft proposals to `under_review`
 - `POST /api/v1/admin/proposals/{id}/approve` performs the first manual approval step and marks a proposal `approved`
+- `POST /api/v1/admin/engineer/dispatch` creates experiments plus provider-backed run records from approved proposals
+- `POST /api/v1/admin/engineer/sync` syncs active runs into metrics, eval-log artifacts, and discovery entries
+- `GET /api/v1/discovery` shows the discovery board stream, including Engineer results

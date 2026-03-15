@@ -16,11 +16,13 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/api"
 	"github.com/Hrishnugg/AutoLab/internal/automation"
 	"github.com/Hrishnugg/AutoLab/internal/config"
+	"github.com/Hrishnugg/AutoLab/internal/engineer"
 	"github.com/Hrishnugg/AutoLab/internal/fulltext"
 	"github.com/Hrishnugg/AutoLab/internal/httpserver"
 	"github.com/Hrishnugg/AutoLab/internal/ingest"
 	"github.com/Hrishnugg/AutoLab/internal/ingest/arxiv"
 	"github.com/Hrishnugg/AutoLab/internal/postgres"
+	"github.com/Hrishnugg/AutoLab/internal/providers"
 	"github.com/Hrishnugg/AutoLab/internal/research"
 	"github.com/Hrishnugg/AutoLab/internal/reviewer"
 	"github.com/Hrishnugg/AutoLab/internal/scout"
@@ -47,10 +49,15 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	var scoutRunner scout.Runner
 	var architectRunner architect.Runner
 	var reviewerRunner reviewer.Runner
+	var engineerDispatcher engineer.Dispatcher
+	var engineerSyncer engineer.Syncer
 	backgroundJobs := make([]func(context.Context), 0)
 	if db != nil {
 		researchStore = research.NewStore(db)
 		artifactStore := storage.NewLocalStore(cfg.ArtifactsDir)
+		providerRegistry := providers.NewRegistry(
+			providers.NewMockProvider(),
+		)
 		arxivClient := arxiv.NewClient(cfg.ArxivAPIURL, cfg.ArxivHTTPTimeout)
 		arxivSyncer = ingest.NewService(
 			logger,
@@ -69,16 +76,23 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		scoutRunner = scout.NewService(logger, researchStore)
 		architectRunner = architect.NewService(logger, researchStore)
 		reviewerRunner = reviewer.NewService(logger, researchStore)
+		engineerService := engineer.NewService(logger, researchStore, providerRegistry, artifactStore, cfg.DefaultComputeProvider)
+		engineerDispatcher = engineerService
+		engineerSyncer = engineerService
 		if cfg.EnableBackgroundJobs {
 			discoveryLoop := automation.NewDiscoveryLoop(
 				logger,
 				arxivSyncer,
 				scoutRunner,
 				architectRunner,
+				engineerDispatcher,
+				engineerSyncer,
 				cfg.DiscoveryInterval,
 				cfg.DiscoveryRunOnStartup,
 				cfg.ScoutRunLimit,
 				cfg.ArchitectRunLimit,
+				cfg.EngineerDispatchLimit,
+				cfg.EngineerSyncLimit,
 			)
 			backgroundJobs = append(backgroundJobs, discoveryLoop.Run)
 		}
@@ -86,7 +100,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 
 	handler := api.NewHandler(logger, func(ctx context.Context) error {
 		return postgres.Ready(ctx, db)
-	}, db, arxivSyncer, fullTextHydrator, researchStore, scoutRunner, architectRunner, reviewerRunner)
+	}, db, arxivSyncer, fullTextHydrator, researchStore, scoutRunner, architectRunner, reviewerRunner, engineerDispatcher, engineerSyncer)
 
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
