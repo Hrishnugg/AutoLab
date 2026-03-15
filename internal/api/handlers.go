@@ -16,9 +16,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Hrishnugg/AutoLab/internal/architect"
+	"github.com/Hrishnugg/AutoLab/internal/chronicler"
 	"github.com/Hrishnugg/AutoLab/internal/engineer"
 	"github.com/Hrishnugg/AutoLab/internal/fulltext"
 	"github.com/Hrishnugg/AutoLab/internal/ingest"
+	"github.com/Hrishnugg/AutoLab/internal/manifests"
 	"github.com/Hrishnugg/AutoLab/internal/research"
 	"github.com/Hrishnugg/AutoLab/internal/reviewer"
 	"github.com/Hrishnugg/AutoLab/internal/scout"
@@ -38,6 +40,8 @@ type Handler struct {
 	reviewer         reviewer.Runner
 	engineerDispatch engineer.Dispatcher
 	engineerSync     engineer.Syncer
+	chronicler       chronicler.Runner
+	manifestRebuild  manifests.Rebuilder
 }
 
 func NewHandler(
@@ -52,6 +56,8 @@ func NewHandler(
 	reviewerRunner reviewer.Runner,
 	engineerDispatcher engineer.Dispatcher,
 	engineerSyncer engineer.Syncer,
+	chroniclerRunner chronicler.Runner,
+	manifestRebuilder manifests.Rebuilder,
 ) *Handler {
 	return &Handler{
 		logger:           logger,
@@ -65,6 +71,8 @@ func NewHandler(
 		reviewer:         reviewerRunner,
 		engineerDispatch: engineerDispatcher,
 		engineerSync:     engineerSyncer,
+		chronicler:       chroniclerRunner,
+		manifestRebuild:  manifestRebuilder,
 	}
 }
 
@@ -343,6 +351,23 @@ func (h *Handler) ListProposals(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := rows.Err(); err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items,
+	})
+}
+
+func (h *Handler) ListReports(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "reports")
+		return
+	}
+
+	items, err := h.research.ListReports(r.Context(), parseLimit(r))
+	if err != nil {
 		h.serverError(w, err)
 		return
 	}
@@ -707,6 +732,62 @@ func (h *Handler) RunEngineerSync(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, err := h.engineerSync.Sync(r.Context(), request)
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, result)
+}
+
+func (h *Handler) RunChronicler(w http.ResponseWriter, r *http.Request) {
+	if h.chronicler == nil {
+		notImplemented(w, "chronicler")
+		return
+	}
+
+	var request chronicler.RunRequest
+	if r.Body != nil {
+		defer r.Body.Close()
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "invalid_json",
+			})
+			return
+		}
+	}
+
+	result, err := h.chronicler.Run(r.Context(), request)
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, result)
+}
+
+func (h *Handler) RebuildManifest(w http.ResponseWriter, r *http.Request) {
+	if h.manifestRebuild == nil {
+		notImplemented(w, "manifest rebuild")
+		return
+	}
+
+	var request manifests.RebuildRequest
+	if r.Body != nil {
+		defer r.Body.Close()
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "invalid_json",
+			})
+			return
+		}
+	}
+
+	result, err := h.manifestRebuild.Rebuild(r.Context(), request)
 	if err != nil {
 		h.serverError(w, err)
 		return

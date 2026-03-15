@@ -1,0 +1,331 @@
+package chronicler
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/Hrishnugg/AutoLab/internal/research"
+	"github.com/Hrishnugg/AutoLab/internal/storage"
+)
+
+type Runner interface {
+	Run(context.Context, RunRequest) (RunResult, error)
+}
+
+type RunRequest struct {
+	Limit int `json:"limit"`
+}
+
+type RunResult struct {
+	Processed       int      `json:"processed"`
+	Published       int      `json:"published"`
+	ExistingReports int      `json:"existing_reports"`
+	ReportIDs       []string `json:"report_ids"`
+}
+
+type Service struct {
+	logger   *slog.Logger
+	research *research.Store
+	storage  *storage.LocalStore
+}
+
+func NewService(logger *slog.Logger, researchStore *research.Store, artifactStore *storage.LocalStore) *Service {
+	return &Service{
+		logger:   logger,
+		research: researchStore,
+		storage:  artifactStore,
+	}
+}
+
+func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
+	if s.research == nil {
+		return RunResult{}, fmt.Errorf("chronicler service not configured")
+	}
+
+	limit := req.Limit
+	if limit <= 0 {
+		limit = 10
+	}
+
+	candidates, err := s.research.ListChroniclerCandidates(ctx, limit)
+	if err != nil {
+		return RunResult{}, err
+	}
+
+	result := RunResult{
+		Processed: len(candidates),
+		ReportIDs: make([]string, 0, len(candidates)),
+	}
+
+	for _, candidate := range candidates {
+		reportJSON, markdown, summary, conclusionsJSON, openQuestionsJSON, err := s.buildReportArtifacts(candidate)
+		if err != nil {
+			return RunResult{}, err
+		}
+
+		markdownURI, mdChecksum, mdSize, err := s.saveArtifact(ctx, fmt.Sprintf("reports/%s/report.md", candidate.ExperimentID), []byte(markdown))
+		if err != nil {
+			return RunResult{}, err
+		}
+		reportJSONURI, jsonChecksum, jsonSize, err := s.saveArtifact(ctx, fmt.Sprintf("reports/%s/report.json", candidate.ExperimentID), reportJSON)
+		if err != nil {
+			return RunResult{}, err
+		}
+
+		proposalID := candidate.ProposalID
+		experimentID := candidate.ExperimentID
+		report, created, err := s.research.CreateReport(ctx, research.CreateReportParams{
+			ThreadID:          candidate.ThreadID,
+			ProposalID:        &proposalID,
+			ExperimentID:      &experimentID,
+			Title:             reportTitle(candidate),
+			Summary:           summary,
+			ConclusionsJSON:   conclusionsJSON,
+			OpenQuestionsJSON: openQuestionsJSON,
+			StorageURI:        markdownURI,
+			Status:            "published",
+		})
+		if err != nil {
+			return RunResult{}, err
+		}
+		if !created {
+			result.ExistingReports++
+			continue
+		}
+
+		if err := s.attachReportArtifacts(ctx, report.ID, candidate, markdownURI, mdChecksum, mdSize, reportJSONURI, jsonChecksum, jsonSize); err != nil {
+			return RunResult{}, err
+		}
+
+		if err := s.insertDiscoveryEntry(ctx, report.ID, candidate, summary); err != nil {
+			return RunResult{}, err
+		}
+
+		result.Published++
+		result.ReportIDs = append(result.ReportIDs, report.ID)
+	}
+
+	return result, nil
+}
+
+func (s *Service) buildReportArtifacts(candidate research.ChroniclerCandidate) ([]byte, string, string, json.RawMessage, json.RawMessage, error) {
+	metrics := parseObject(candidate.MetricsJSON)
+	metricKeys := make([]string, 0, len(metrics))
+	for key := range metrics {
+		metricKeys = append(metricKeys, key)
+	}
+	sort.Strings(metricKeys)
+
+	primaryMetricText := "No metrics were captured."
+	if len(metricKeys) > 0 {
+		pairs := make([]string, 0, len(metricKeys))
+		for _, key := range metricKeys {
+			pairs = append(pairs, fmt.Sprintf("%s=%v", key, metrics[key]))
+		}
+		primaryMetricText = strings.Join(pairs, ", ")
+	}
+
+	summary := fmt.Sprintf(
+		"%s completed successfully on provider %s. The run cost %d cents and produced metrics: %s.",
+		candidate.ExperimentName,
+		candidate.ProviderName,
+		candidate.CostCents,
+		primaryMetricText,
+	)
+
+	conclusionsJSON, err := json.Marshal(map[string]any{
+		"provider":        candidate.ProviderName,
+		"provider_run_id": candidate.ProviderRunID,
+		"run_id":          candidate.RunID,
+		"cost_cents":      candidate.CostCents,
+		"metrics":         metrics,
+		"status":          "succeeded",
+	})
+	if err != nil {
+		return nil, "", "", nil, nil, fmt.Errorf("marshal report conclusions: %w", err)
+	}
+
+	openQuestions := []string{
+		"How closely do these results match the original paper's reported setup?",
+		"Which ablation or extension should be scheduled next for this thread?",
+	}
+	openQuestionsJSON, err := json.Marshal(openQuestions)
+	if err != nil {
+		return nil, "", "", nil, nil, fmt.Errorf("marshal report open questions: %w", err)
+	}
+
+	reportPayload, err := json.MarshalIndent(map[string]any{
+		"experiment_id":    candidate.ExperimentID,
+		"proposal_id":      candidate.ProposalID,
+		"thread_id":        candidate.ThreadID,
+		"title":            reportTitle(candidate),
+		"summary":          summary,
+		"proposal_title":   candidate.ProposalTitle,
+		"proposal_summary": candidate.ProposalSummary,
+		"hypothesis":       candidate.Hypothesis,
+		"metrics":          metrics,
+		"cost_cents":       candidate.CostCents,
+		"provider_name":    candidate.ProviderName,
+		"provider_run_id":  candidate.ProviderRunID,
+		"generated_at":     time.Now().UTC().Format(time.RFC3339),
+	}, "", "  ")
+	if err != nil {
+		return nil, "", "", nil, nil, fmt.Errorf("marshal report payload: %w", err)
+	}
+
+	markdown := fmt.Sprintf(`# %s
+
+## Summary
+
+%s
+
+## Experiment
+
+- Experiment ID: %s
+- Proposal ID: %s
+- Thread ID: %s
+- Provider: %s
+- Provider Run ID: %s
+- Cost (cents): %d
+
+## Metrics
+
+%s
+
+## Hypothesis
+
+%s
+
+## Open Questions
+
+- %s
+- %s
+`,
+		reportTitle(candidate),
+		summary,
+		candidate.ExperimentID,
+		candidate.ProposalID,
+		candidate.ThreadID,
+		candidate.ProviderName,
+		candidate.ProviderRunID,
+		candidate.CostCents,
+		renderMetricBullets(metricKeys, metrics),
+		candidate.Hypothesis,
+		openQuestions[0],
+		openQuestions[1],
+	)
+
+	return reportPayload, markdown, summary, conclusionsJSON, openQuestionsJSON, nil
+}
+
+func (s *Service) saveArtifact(ctx context.Context, relativePath string, data []byte) (string, string, int64, error) {
+	if s.storage == nil {
+		return "", "", 0, fmt.Errorf("artifact storage not configured")
+	}
+
+	storageURI, err := s.storage.Save(ctx, relativePath, data)
+	if err != nil {
+		return "", "", 0, err
+	}
+
+	sum := sha256.Sum256(data)
+	return storageURI, hex.EncodeToString(sum[:]), int64(len(data)), nil
+}
+
+func (s *Service) attachReportArtifacts(ctx context.Context, reportID string, candidate research.ChroniclerCandidate, markdownURI, mdChecksum string, mdSize int64, reportJSONURI, jsonChecksum string, jsonSize int64) error {
+	metadataJSON, err := json.Marshal(map[string]any{
+		"experiment_id": candidate.ExperimentID,
+		"proposal_id":   candidate.ProposalID,
+		"thread_id":     candidate.ThreadID,
+	})
+	if err != nil {
+		return fmt.Errorf("marshal report artifact metadata: %w", err)
+	}
+
+	if err := s.research.UpsertArtifact(ctx, research.UpsertArtifactParams{
+		OwnerKind:    "report",
+		OwnerID:      reportID,
+		ArtifactKind: "report_md",
+		StorageURI:   markdownURI,
+		ContentType:  "text/markdown",
+		Checksum:     mdChecksum,
+		SizeBytes:    mdSize,
+		MetadataJSON: metadataJSON,
+	}); err != nil {
+		return err
+	}
+
+	if err := s.research.UpsertArtifact(ctx, research.UpsertArtifactParams{
+		OwnerKind:    "report",
+		OwnerID:      reportID,
+		ArtifactKind: "report_json",
+		StorageURI:   reportJSONURI,
+		ContentType:  "application/json",
+		Checksum:     jsonChecksum,
+		SizeBytes:    jsonSize,
+		MetadataJSON: metadataJSON,
+	}); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func (s *Service) insertDiscoveryEntry(ctx context.Context, reportID string, candidate research.ChroniclerCandidate, summary string) error {
+	threadID := candidate.ThreadID
+	proposalID := candidate.ProposalID
+	payloadJSON, err := json.Marshal(map[string]any{
+		"report_id":       reportID,
+		"experiment_id":   candidate.ExperimentID,
+		"provider_name":   candidate.ProviderName,
+		"provider_run_id": candidate.ProviderRunID,
+	})
+	if err != nil {
+		return fmt.Errorf("marshal chronicler discovery payload: %w", err)
+	}
+
+	return s.research.InsertDiscoveryEntry(ctx, research.InsertDiscoveryEntryParams{
+		ThreadID:       &threadID,
+		ProposalID:     &proposalID,
+		SourceWorkflow: "chronicler",
+		EntryType:      "insight",
+		Title:          fmt.Sprintf("Published report for %s", candidate.ExperimentName),
+		Body:           summary,
+		PayloadJSON:    payloadJSON,
+	})
+}
+
+func reportTitle(candidate research.ChroniclerCandidate) string {
+	return fmt.Sprintf("Report: %s", candidate.ExperimentName)
+}
+
+func renderMetricBullets(keys []string, metrics map[string]any) string {
+	if len(keys) == 0 {
+		return "- No metrics recorded"
+	}
+
+	lines := make([]string, 0, len(keys))
+	for _, key := range keys {
+		lines = append(lines, fmt.Sprintf("- %s: %v", key, metrics[key]))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func parseObject(data json.RawMessage) map[string]any {
+	if len(data) == 0 {
+		return map[string]any{}
+	}
+
+	var out map[string]any
+	if err := json.Unmarshal(data, &out); err != nil {
+		return map[string]any{}
+	}
+	return out
+}

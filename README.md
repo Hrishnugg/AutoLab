@@ -28,6 +28,8 @@ The app now supports a built-in background discovery loop. When enabled, it will
 - generate draft Architect proposals for items Scout escalates
 - dispatch approved proposals into Engineer runs
 - sync active experiment runs back into the database
+- publish reports for completed experiments
+- rebuild the global manifest when new reports land
 
 Relevant env vars:
 
@@ -65,6 +67,7 @@ The local Compose stack includes Adminer for database inspection.
 - `GET /api/v1/scout/findings`
 - `GET /api/v1/threads`
 - `GET /api/v1/proposals`
+- `GET /api/v1/reports`
 - `GET /api/v1/proposal-reviews`
 - `GET /api/v1/experiments`
 - `GET /api/v1/discovery`
@@ -75,6 +78,8 @@ The local Compose stack includes Adminer for database inspection.
 - `POST /api/v1/admin/review/run`
 - `POST /api/v1/admin/engineer/dispatch`
 - `POST /api/v1/admin/engineer/sync`
+- `POST /api/v1/admin/chronicler/run`
+- `POST /api/v1/admin/manifests/rebuild`
 - `POST /api/v1/admin/proposals/{id}/approve`
 - `POST /api/v1/admin/research-items/{id}/hydrate-full-text`
 
@@ -95,4 +100,6 @@ Scout discovery is now split conceptually:
 - `POST /api/v1/admin/proposals/{id}/approve` performs the first manual approval step and marks a proposal `approved`
 - `POST /api/v1/admin/engineer/dispatch` creates experiments plus provider-backed run records from approved proposals
 - `POST /api/v1/admin/engineer/sync` syncs active runs into metrics, eval-log artifacts, and discovery entries
+- `POST /api/v1/admin/chronicler/run` converts succeeded experiments into published reports and report artifacts
+- `POST /api/v1/admin/manifests/rebuild` rebuilds the current global manifest from reports and discovery entries
 - `GET /api/v1/discovery` shows the discovery board stream, including Engineer results

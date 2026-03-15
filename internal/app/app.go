@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Hrishnugg/AutoLab/internal/architect"
+	"github.com/Hrishnugg/AutoLab/internal/chronicler"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Hrishnugg/AutoLab/internal/api"
@@ -21,6 +22,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/httpserver"
 	"github.com/Hrishnugg/AutoLab/internal/ingest"
 	"github.com/Hrishnugg/AutoLab/internal/ingest/arxiv"
+	"github.com/Hrishnugg/AutoLab/internal/manifests"
 	"github.com/Hrishnugg/AutoLab/internal/postgres"
 	"github.com/Hrishnugg/AutoLab/internal/providers"
 	"github.com/Hrishnugg/AutoLab/internal/research"
@@ -51,6 +53,8 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	var reviewerRunner reviewer.Runner
 	var engineerDispatcher engineer.Dispatcher
 	var engineerSyncer engineer.Syncer
+	var chroniclerRunner chronicler.Runner
+	var manifestRebuilder manifests.Rebuilder
 	backgroundJobs := make([]func(context.Context), 0)
 	if db != nil {
 		researchStore = research.NewStore(db)
@@ -79,6 +83,8 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		engineerService := engineer.NewService(logger, researchStore, providerRegistry, artifactStore, cfg.DefaultComputeProvider)
 		engineerDispatcher = engineerService
 		engineerSyncer = engineerService
+		chroniclerRunner = chronicler.NewService(logger, researchStore, artifactStore)
+		manifestRebuilder = manifests.NewService(logger, researchStore, artifactStore)
 		if cfg.EnableBackgroundJobs {
 			discoveryLoop := automation.NewDiscoveryLoop(
 				logger,
@@ -87,6 +93,8 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 				architectRunner,
 				engineerDispatcher,
 				engineerSyncer,
+				chroniclerRunner,
+				manifestRebuilder,
 				cfg.DiscoveryInterval,
 				cfg.DiscoveryRunOnStartup,
 				cfg.ScoutRunLimit,
@@ -100,7 +108,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 
 	handler := api.NewHandler(logger, func(ctx context.Context) error {
 		return postgres.Ready(ctx, db)
-	}, db, arxivSyncer, fullTextHydrator, researchStore, scoutRunner, architectRunner, reviewerRunner, engineerDispatcher, engineerSyncer)
+	}, db, arxivSyncer, fullTextHydrator, researchStore, scoutRunner, architectRunner, reviewerRunner, engineerDispatcher, engineerSyncer, chroniclerRunner, manifestRebuilder)
 
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,

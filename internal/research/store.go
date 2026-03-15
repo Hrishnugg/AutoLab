@@ -277,6 +277,74 @@ type DiscoveryEntry struct {
 	CreatedAt       time.Time `json:"created_at"`
 }
 
+type ChroniclerCandidate struct {
+	ExperimentID    string
+	ThreadID        string
+	ProposalID      string
+	ExperimentName  string
+	ProposalTitle   string
+	ProposalSummary string
+	Hypothesis      string
+	RunID           string
+	ProviderName    string
+	ProviderRunID   string
+	MetricsJSON     json.RawMessage
+	CostCents       int64
+}
+
+type Report struct {
+	ID           string    `json:"id"`
+	ThreadID     string    `json:"thread_id"`
+	ProposalID   *string   `json:"proposal_id"`
+	ExperimentID *string   `json:"experiment_id"`
+	Title        string    `json:"title"`
+	Summary      string    `json:"summary"`
+	Status       string    `json:"status"`
+	StorageURI   string    `json:"storage_uri"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+type CreateReportParams struct {
+	ThreadID          string
+	ProposalID        *string
+	ExperimentID      *string
+	Title             string
+	Summary           string
+	ConclusionsJSON   json.RawMessage
+	OpenQuestionsJSON json.RawMessage
+	StorageURI        string
+	Status            string
+}
+
+type Manifest struct {
+	ID         string    `json:"id"`
+	Scope      string    `json:"scope"`
+	ThreadID   *string   `json:"thread_id"`
+	Version    int       `json:"version"`
+	Status     string    `json:"status"`
+	Summary    string    `json:"summary"`
+	StorageURI string    `json:"storage_uri"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+type CreateManifestParams struct {
+	Scope          string
+	ThreadID       *string
+	Version        int
+	Status         string
+	Summary        string
+	StorageURI     string
+	SourceRefsJSON json.RawMessage
+	MetadataJSON   json.RawMessage
+}
+
+type ThreadSummary struct {
+	ID    string
+	Slug  string
+	Title string
+}
+
 type InsertDiscoveryEntryParams struct {
 	ThreadID        *string
 	ProposalID      *string
@@ -1586,6 +1654,421 @@ func (s *Store) ListDiscoveryEntries(ctx context.Context, limit int) ([]Discover
 	}
 
 	return out, nil
+}
+
+func (s *Store) ListChroniclerCandidates(ctx context.Context, limit int) ([]ChroniclerCandidate, error) {
+	if s.db == nil {
+		return nil, fmt.Errorf("database not configured")
+	}
+
+	rows, err := s.db.Query(ctx, `
+		SELECT
+			e.id::text,
+			e.thread_id::text,
+			e.proposal_id::text,
+			e.name,
+			COALESCE(p.title, '') AS proposal_title,
+			COALESCE(p.summary, '') AS proposal_summary,
+			COALESCE(p.hypothesis, '') AS hypothesis,
+			er.id::text,
+			er.provider_name,
+			COALESCE(er.provider_run_id, ''),
+			er.metrics,
+			er.cost_cents
+		FROM experiments e
+		JOIN LATERAL (
+			SELECT id, provider_name, provider_run_id, metrics, cost_cents
+			FROM experiment_runs er
+			WHERE er.experiment_id = e.id
+			  AND er.status = 'succeeded'
+			ORDER BY er.updated_at DESC
+			LIMIT 1
+		) er ON TRUE
+		LEFT JOIN proposals p ON p.id = e.proposal_id
+		WHERE e.status = 'succeeded'
+		  AND NOT EXISTS (
+			SELECT 1
+			FROM reports r
+			WHERE r.experiment_id = e.id
+			  AND r.status IN ('draft', 'published')
+		  )
+		ORDER BY e.updated_at ASC
+		LIMIT $1
+	`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list chronicler candidates: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]ChroniclerCandidate, 0)
+	for rows.Next() {
+		var candidate ChroniclerCandidate
+		if err := rows.Scan(
+			&candidate.ExperimentID,
+			&candidate.ThreadID,
+			&candidate.ProposalID,
+			&candidate.ExperimentName,
+			&candidate.ProposalTitle,
+			&candidate.ProposalSummary,
+			&candidate.Hypothesis,
+			&candidate.RunID,
+			&candidate.ProviderName,
+			&candidate.ProviderRunID,
+			&candidate.MetricsJSON,
+			&candidate.CostCents,
+		); err != nil {
+			return nil, fmt.Errorf("scan chronicler candidate: %w", err)
+		}
+		out = append(out, candidate)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate chronicler candidates: %w", err)
+	}
+
+	return out, nil
+}
+
+func (s *Store) CreateReport(ctx context.Context, params CreateReportParams) (Report, bool, error) {
+	if s.db == nil {
+		return Report{}, false, fmt.Errorf("database not configured")
+	}
+
+	var report Report
+	created := false
+
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if params.ExperimentID != nil && *params.ExperimentID != "" {
+			err := tx.QueryRow(ctx, `
+				SELECT
+					id::text,
+					thread_id::text,
+					CASE WHEN proposal_id IS NULL THEN NULL ELSE proposal_id::text END,
+					CASE WHEN experiment_id IS NULL THEN NULL ELSE experiment_id::text END,
+					title,
+					summary,
+					status,
+					storage_uri,
+					created_at,
+					updated_at
+				FROM reports
+				WHERE experiment_id = $1::uuid
+				  AND status IN ('draft', 'published')
+				ORDER BY updated_at DESC
+				LIMIT 1
+			`, *params.ExperimentID).Scan(
+				&report.ID,
+				&report.ThreadID,
+				&report.ProposalID,
+				&report.ExperimentID,
+				&report.Title,
+				&report.Summary,
+				&report.Status,
+				&report.StorageURI,
+				&report.CreatedAt,
+				&report.UpdatedAt,
+			)
+			switch {
+			case err == nil:
+				return nil
+			case !errors.Is(err, pgx.ErrNoRows):
+				return fmt.Errorf("lookup existing report: %w", err)
+			}
+		}
+
+		err := tx.QueryRow(ctx, `
+			INSERT INTO reports (
+				thread_id,
+				proposal_id,
+				experiment_id,
+				title,
+				summary,
+				conclusions,
+				open_questions,
+				storage_uri,
+				status
+			) VALUES (
+				$1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9
+			)
+			RETURNING
+				id::text,
+				thread_id::text,
+				CASE WHEN proposal_id IS NULL THEN NULL ELSE proposal_id::text END,
+				CASE WHEN experiment_id IS NULL THEN NULL ELSE experiment_id::text END,
+				title,
+				summary,
+				status,
+				storage_uri,
+				created_at,
+				updated_at
+		`,
+			params.ThreadID,
+			nullableStringPtr(params.ProposalID),
+			nullableStringPtr(params.ExperimentID),
+			params.Title,
+			params.Summary,
+			params.ConclusionsJSON,
+			params.OpenQuestionsJSON,
+			params.StorageURI,
+			params.Status,
+		).Scan(
+			&report.ID,
+			&report.ThreadID,
+			&report.ProposalID,
+			&report.ExperimentID,
+			&report.Title,
+			&report.Summary,
+			&report.Status,
+			&report.StorageURI,
+			&report.CreatedAt,
+			&report.UpdatedAt,
+		)
+		if err != nil {
+			return fmt.Errorf("insert report: %w", err)
+		}
+
+		created = true
+		return nil
+	})
+	if err != nil {
+		return Report{}, false, err
+	}
+
+	return report, created, nil
+}
+
+func (s *Store) ListReports(ctx context.Context, limit int) ([]Report, error) {
+	if s.db == nil {
+		return nil, fmt.Errorf("database not configured")
+	}
+
+	rows, err := s.db.Query(ctx, `
+		SELECT
+			id::text,
+			thread_id::text,
+			CASE WHEN proposal_id IS NULL THEN NULL ELSE proposal_id::text END,
+			CASE WHEN experiment_id IS NULL THEN NULL ELSE experiment_id::text END,
+			title,
+			summary,
+			status,
+			storage_uri,
+			created_at,
+			updated_at
+		FROM reports
+		ORDER BY updated_at DESC
+		LIMIT $1
+	`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list reports: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]Report, 0)
+	for rows.Next() {
+		var report Report
+		if err := rows.Scan(
+			&report.ID,
+			&report.ThreadID,
+			&report.ProposalID,
+			&report.ExperimentID,
+			&report.Title,
+			&report.Summary,
+			&report.Status,
+			&report.StorageURI,
+			&report.CreatedAt,
+			&report.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan report: %w", err)
+		}
+		out = append(out, report)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate reports: %w", err)
+	}
+
+	return out, nil
+}
+
+func (s *Store) ListPublishedReports(ctx context.Context, limit int) ([]Report, error) {
+	if s.db == nil {
+		return nil, fmt.Errorf("database not configured")
+	}
+
+	rows, err := s.db.Query(ctx, `
+		SELECT
+			id::text,
+			thread_id::text,
+			CASE WHEN proposal_id IS NULL THEN NULL ELSE proposal_id::text END,
+			CASE WHEN experiment_id IS NULL THEN NULL ELSE experiment_id::text END,
+			title,
+			summary,
+			status,
+			storage_uri,
+			created_at,
+			updated_at
+		FROM reports
+		WHERE status = 'published'
+		ORDER BY updated_at DESC
+		LIMIT $1
+	`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list published reports: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]Report, 0)
+	for rows.Next() {
+		var report Report
+		if err := rows.Scan(
+			&report.ID,
+			&report.ThreadID,
+			&report.ProposalID,
+			&report.ExperimentID,
+			&report.Title,
+			&report.Summary,
+			&report.Status,
+			&report.StorageURI,
+			&report.CreatedAt,
+			&report.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan published report: %w", err)
+		}
+		out = append(out, report)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate published reports: %w", err)
+	}
+
+	return out, nil
+}
+
+func (s *Store) ListActiveThreads(ctx context.Context, limit int) ([]ThreadSummary, error) {
+	if s.db == nil {
+		return nil, fmt.Errorf("database not configured")
+	}
+
+	rows, err := s.db.Query(ctx, `
+		SELECT
+			id::text,
+			slug,
+			title
+		FROM research_threads
+		WHERE status IN ('active', 'paused', 'stalled')
+		ORDER BY updated_at DESC
+		LIMIT $1
+	`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list active threads: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]ThreadSummary, 0)
+	for rows.Next() {
+		var thread ThreadSummary
+		if err := rows.Scan(&thread.ID, &thread.Slug, &thread.Title); err != nil {
+			return nil, fmt.Errorf("scan thread summary: %w", err)
+		}
+		out = append(out, thread)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate active threads: %w", err)
+	}
+
+	return out, nil
+}
+
+func (s *Store) NextManifestVersion(ctx context.Context, scope string, threadID *string) (int, error) {
+	if s.db == nil {
+		return 0, fmt.Errorf("database not configured")
+	}
+
+	var nextVersion int
+	err := s.db.QueryRow(ctx, `
+		SELECT COALESCE(MAX(version), 0) + 1
+		FROM manifests
+		WHERE scope = $1
+		  AND thread_id IS NOT DISTINCT FROM $2::uuid
+	`, scope, nullableStringPtr(threadID)).Scan(&nextVersion)
+	if err != nil {
+		return 0, fmt.Errorf("next manifest version: %w", err)
+	}
+
+	return nextVersion, nil
+}
+
+func (s *Store) CreateManifest(ctx context.Context, params CreateManifestParams) (Manifest, error) {
+	if s.db == nil {
+		return Manifest{}, fmt.Errorf("database not configured")
+	}
+
+	var manifest Manifest
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `
+			INSERT INTO manifests (
+				thread_id,
+				scope,
+				version,
+				status,
+				summary,
+				storage_uri,
+				source_refs,
+				metadata
+			) VALUES (
+				$1::uuid, $2, $3, $4, $5, $6, $7, $8
+			)
+			RETURNING
+				id::text,
+				scope,
+				CASE WHEN thread_id IS NULL THEN NULL ELSE thread_id::text END,
+				version,
+				status,
+				summary,
+				storage_uri,
+				created_at
+		`,
+			nullableStringPtr(params.ThreadID),
+			params.Scope,
+			params.Version,
+			params.Status,
+			params.Summary,
+			params.StorageURI,
+			params.SourceRefsJSON,
+			params.MetadataJSON,
+		).Scan(
+			&manifest.ID,
+			&manifest.Scope,
+			&manifest.ThreadID,
+			&manifest.Version,
+			&manifest.Status,
+			&manifest.Summary,
+			&manifest.StorageURI,
+			&manifest.CreatedAt,
+		)
+		if err != nil {
+			return fmt.Errorf("insert manifest: %w", err)
+		}
+
+		if params.Scope == "thread" && params.ThreadID != nil && *params.ThreadID != "" {
+			if _, err := tx.Exec(ctx, `
+				UPDATE research_threads
+				SET current_manifest_id = $2::uuid,
+					updated_at = NOW()
+				WHERE id = $1::uuid
+			`, *params.ThreadID, manifest.ID); err != nil {
+				return fmt.Errorf("update thread current manifest: %w", err)
+			}
+		}
+
+		return nil
+	})
+	if err != nil {
+		return Manifest{}, err
+	}
+
+	return manifest, nil
 }
 
 func nullableString(value string) any {

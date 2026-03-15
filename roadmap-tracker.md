@@ -17,6 +17,7 @@ The repository currently has:
 - Architect draft proposal generation with thread creation/reuse
 - reviewer pass with proposal reviews and manual approval endpoint
 - Engineer dispatch/sync with experiments, experiment runs, eval-log artifacts, and discovery entries
+- Chronicler report generation plus global manifest rebuild
 - internal read APIs for inbox, scout findings, proposals, experiments, and manifests
 
 ## V1 Goal
@@ -35,7 +36,7 @@ V1 is complete when the system can run a usable internal research loop:
 
 ### In Progress
 
-- Chronicler reports and manifest generation
+- memory chunking and retrieval
 - moving from heuristic Scout/Architect/Reviewer logic toward model-backed agents
 
 ### Next Up
@@ -44,9 +45,8 @@ V1 is complete when the system can run a usable internal research loop:
 2. replace heuristic Architect/Reviewer logic with model-backed agents
 3. implement Engineer dispatch to Modal
 4. harden experiment templates, richer sync, and cost accounting
-5. implement Chronicler reports and manifest rebuilds
-6. populate `memory_chunks` and retrieval
-7. build internal dashboard views for inbox, findings, proposals, runs, and manifests
+5. populate `memory_chunks` and retrieval
+6. build internal dashboard views for inbox, findings, proposals, runs, and manifests
 
 ## Remaining Work For V1
 
@@ -83,7 +83,6 @@ V1 is complete when the system can run a usable internal research loop:
 
 ### Reporting
 
-- Chronicler report generation
 - weekly digests
 - thread summaries
 
@@ -149,6 +148,6 @@ The fastest path remains:
 1. finish autonomous discovery loop
 2. build approval flow
 3. harden Engineer execution
-4. build Chronicler + manifest
+4. build retrieval + richer memory
 5. then add Council/taste maturity
 6. then add safe self-improvement

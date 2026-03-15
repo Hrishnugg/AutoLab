@@ -7,8 +7,10 @@ import (
 	"testing"
 
 	"github.com/Hrishnugg/AutoLab/internal/architect"
+	"github.com/Hrishnugg/AutoLab/internal/chronicler"
 	"github.com/Hrishnugg/AutoLab/internal/engineer"
 	"github.com/Hrishnugg/AutoLab/internal/ingest"
+	"github.com/Hrishnugg/AutoLab/internal/manifests"
 	"github.com/Hrishnugg/AutoLab/internal/scout"
 )
 
@@ -18,6 +20,8 @@ func TestDiscoveryLoopRunCycle(t *testing.T) {
 	architectRunner := &fakeArchitectRunner{}
 	engineerDispatcher := &fakeEngineerDispatcher{}
 	engineerSyncer := &fakeEngineerSyncer{}
+	chroniclerRunner := &fakeChroniclerRunner{}
+	manifestRebuilder := &fakeManifestRebuilder{}
 
 	loop := NewDiscoveryLoop(
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -26,6 +30,8 @@ func TestDiscoveryLoopRunCycle(t *testing.T) {
 		architectRunner,
 		engineerDispatcher,
 		engineerSyncer,
+		chroniclerRunner,
+		manifestRebuilder,
 		0,
 		false,
 		10,
@@ -52,6 +58,12 @@ func TestDiscoveryLoopRunCycle(t *testing.T) {
 	}
 	if engineerSyncer.calls != 1 {
 		t.Fatalf("expected engineer syncer to be called once, got %d", engineerSyncer.calls)
+	}
+	if chroniclerRunner.calls != 1 {
+		t.Fatalf("expected chronicler runner to be called once, got %d", chroniclerRunner.calls)
+	}
+	if manifestRebuilder.calls != 1 {
+		t.Fatalf("expected manifest rebuilder to be called once, got %d", manifestRebuilder.calls)
 	}
 }
 
@@ -98,4 +110,22 @@ type fakeEngineerSyncer struct {
 func (f *fakeEngineerSyncer) Sync(context.Context, engineer.SyncRequest) (engineer.SyncResult, error) {
 	f.calls++
 	return engineer.SyncResult{Processed: 1, Succeeded: 1}, nil
+}
+
+type fakeChroniclerRunner struct {
+	calls int
+}
+
+func (f *fakeChroniclerRunner) Run(context.Context, chronicler.RunRequest) (chronicler.RunResult, error) {
+	f.calls++
+	return chronicler.RunResult{Processed: 1, Published: 1}, nil
+}
+
+type fakeManifestRebuilder struct {
+	calls int
+}
+
+func (f *fakeManifestRebuilder) Rebuild(context.Context, manifests.RebuildRequest) (manifests.RebuildResult, error) {
+	f.calls++
+	return manifests.RebuildResult{Published: true}, nil
 }

@@ -7,8 +7,10 @@ import (
 	"time"
 
 	"github.com/Hrishnugg/AutoLab/internal/architect"
+	"github.com/Hrishnugg/AutoLab/internal/chronicler"
 	"github.com/Hrishnugg/AutoLab/internal/engineer"
 	"github.com/Hrishnugg/AutoLab/internal/ingest"
+	"github.com/Hrishnugg/AutoLab/internal/manifests"
 	"github.com/Hrishnugg/AutoLab/internal/scout"
 )
 
@@ -19,6 +21,8 @@ type DiscoveryLoop struct {
 	architect             architect.Runner
 	engineerDispatch      engineer.Dispatcher
 	engineerSync          engineer.Syncer
+	chronicler            chronicler.Runner
+	manifestRebuild       manifests.Rebuilder
 	interval              time.Duration
 	runOnStartup          bool
 	scoutLimit            int
@@ -34,6 +38,8 @@ func NewDiscoveryLoop(
 	architectRunner architect.Runner,
 	engineerDispatcher engineer.Dispatcher,
 	engineerSyncer engineer.Syncer,
+	chroniclerRunner chronicler.Runner,
+	manifestRebuilder manifests.Rebuilder,
 	interval time.Duration,
 	runOnStartup bool,
 	scoutLimit int,
@@ -48,6 +54,8 @@ func NewDiscoveryLoop(
 		architect:             architectRunner,
 		engineerDispatch:      engineerDispatcher,
 		engineerSync:          engineerSyncer,
+		chronicler:            chroniclerRunner,
+		manifestRebuild:       manifestRebuilder,
 		interval:              interval,
 		runOnStartup:          runOnStartup,
 		scoutLimit:            scoutLimit,
@@ -58,7 +66,7 @@ func NewDiscoveryLoop(
 }
 
 func (d *DiscoveryLoop) Run(ctx context.Context) {
-	if d.arxivSyncer == nil || d.scoutRunner == nil || d.architect == nil || d.engineerDispatch == nil || d.engineerSync == nil || d.interval <= 0 {
+	if d.arxivSyncer == nil || d.scoutRunner == nil || d.architect == nil || d.engineerDispatch == nil || d.engineerSync == nil || d.chronicler == nil || d.manifestRebuild == nil || d.interval <= 0 {
 		d.logger.Warn(
 			"background discovery loop disabled",
 			"has_arxiv_syncer", d.arxivSyncer != nil,
@@ -66,6 +74,8 @@ func (d *DiscoveryLoop) Run(ctx context.Context) {
 			"has_architect_runner", d.architect != nil,
 			"has_engineer_dispatcher", d.engineerDispatch != nil,
 			"has_engineer_syncer", d.engineerSync != nil,
+			"has_chronicler_runner", d.chronicler != nil,
+			"has_manifest_rebuilder", d.manifestRebuild != nil,
 			"interval", d.interval.String(),
 		)
 		return
@@ -130,6 +140,22 @@ func (d *DiscoveryLoop) runCycle(ctx context.Context) error {
 		return fmt.Errorf("engineer sync: %w", err)
 	}
 
+	chroniclerResult, err := d.chronicler.Run(ctx, chronicler.RunRequest{Limit: d.engineerSyncLimit})
+	if err != nil {
+		d.logger.Error("discovery cycle chronicler run failed", "error", err)
+		return fmt.Errorf("chronicler run: %w", err)
+	}
+
+	manifestPublished := false
+	if chroniclerResult.Published > 0 {
+		manifestResult, err := d.manifestRebuild.Rebuild(ctx, manifests.RebuildRequest{Scope: "global"})
+		if err != nil {
+			d.logger.Error("discovery cycle manifest rebuild failed", "error", err)
+			return fmt.Errorf("manifest rebuild: %w", err)
+		}
+		manifestPublished = manifestResult.Published
+	}
+
 	d.logger.Info(
 		"completed discovery cycle",
 		"fetched", syncResult.Fetched,
@@ -140,6 +166,8 @@ func (d *DiscoveryLoop) runCycle(ctx context.Context) error {
 		"architect_proposed", architectResult.Proposed,
 		"engineer_dispatched", engineerDispatchResult.Dispatched,
 		"engineer_synced", engineerSyncResult.Processed,
+		"reports_published", chroniclerResult.Published,
+		"manifest_published", manifestPublished,
 	)
 
 	return nil
