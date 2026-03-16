@@ -22,6 +22,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/ingest"
 	"github.com/Hrishnugg/AutoLab/internal/manifests"
 	"github.com/Hrishnugg/AutoLab/internal/memory"
+	"github.com/Hrishnugg/AutoLab/internal/providers"
 	"github.com/Hrishnugg/AutoLab/internal/research"
 	"github.com/Hrishnugg/AutoLab/internal/reviewer"
 	"github.com/Hrishnugg/AutoLab/internal/scout"
@@ -41,6 +42,8 @@ type Handler struct {
 	reviewer         reviewer.Runner
 	engineerDispatch engineer.Dispatcher
 	engineerSync     engineer.Syncer
+	engineerRead     engineer.Reader
+	engineerControl  engineer.Controller
 	chronicler       chronicler.Runner
 	manifestRebuild  manifests.Rebuilder
 	memoryEmbed      memory.Embedder
@@ -59,6 +62,8 @@ func NewHandler(
 	reviewerRunner reviewer.Runner,
 	engineerDispatcher engineer.Dispatcher,
 	engineerSyncer engineer.Syncer,
+	engineerReader engineer.Reader,
+	engineerController engineer.Controller,
 	chroniclerRunner chronicler.Runner,
 	manifestRebuilder manifests.Rebuilder,
 	memoryEmbedder memory.Embedder,
@@ -76,6 +81,8 @@ func NewHandler(
 		reviewer:         reviewerRunner,
 		engineerDispatch: engineerDispatcher,
 		engineerSync:     engineerSyncer,
+		engineerRead:     engineerReader,
+		engineerControl:  engineerController,
 		chronicler:       chroniclerRunner,
 		manifestRebuild:  manifestRebuilder,
 		memoryEmbed:      memoryEmbedder,
@@ -450,6 +457,152 @@ func (h *Handler) ListExperiments(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items": items,
+	})
+}
+
+func (h *Handler) GetExperiment(w http.ResponseWriter, r *http.Request) {
+	if h.engineerRead == nil {
+		notImplemented(w, "experiment detail")
+		return
+	}
+
+	experimentID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if experimentID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_experiment_id"})
+		return
+	}
+
+	detail, err := h.engineerRead.GetExperiment(r.Context(), experimentID)
+	if err != nil {
+		if errors.Is(err, research.ErrExperimentNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "experiment_not_found"})
+			return
+		}
+		h.serverError(w, err)
+		return
+	}
+
+	type run struct {
+		ID               string          `json:"id"`
+		ParentRunID      *string         `json:"parent_run_id"`
+		ProviderName     string          `json:"provider_name"`
+		ProviderRunID    string          `json:"provider_run_id"`
+		Status           string          `json:"status"`
+		CodeRef          string          `json:"code_ref"`
+		EnvironmentRef   string          `json:"environment_ref"`
+		WorkspaceURI     string          `json:"workspace_uri"`
+		FailureSummary   string          `json:"failure_summary"`
+		CostCents        int64           `json:"cost_cents"`
+		Seed             int             `json:"seed"`
+		Metrics          json.RawMessage `json:"metrics"`
+		ProviderMetadata json.RawMessage `json:"provider_metadata"`
+		StartedAt        *time.Time      `json:"started_at"`
+		FinishedAt       *time.Time      `json:"finished_at"`
+		CreatedAt        time.Time       `json:"created_at"`
+		UpdatedAt        time.Time       `json:"updated_at"`
+	}
+
+	runs := make([]run, 0, len(detail.Runs))
+	for _, item := range detail.Runs {
+		runs = append(runs, run{
+			ID:               item.ID,
+			ParentRunID:      item.ParentRunID,
+			ProviderName:     item.ProviderName,
+			ProviderRunID:    item.ProviderRunID,
+			Status:           item.Status,
+			CodeRef:          item.CodeRef,
+			EnvironmentRef:   item.EnvironmentRef,
+			WorkspaceURI:     item.WorkspaceURI,
+			FailureSummary:   item.FailureSummary,
+			CostCents:        item.CostCents,
+			Seed:             item.Seed,
+			Metrics:          item.MetricsJSON,
+			ProviderMetadata: item.ProviderMetadata,
+			StartedAt:        item.StartedAt,
+			FinishedAt:       item.FinishedAt,
+			CreatedAt:        item.CreatedAt,
+			UpdatedAt:        item.UpdatedAt,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"experiment": map[string]any{
+			"id":            detail.Experiment.ID,
+			"proposal_id":   detail.Experiment.ProposalID,
+			"thread_id":     detail.Experiment.ThreadID,
+			"name":          detail.Experiment.Name,
+			"objective":     detail.Experiment.Objective,
+			"template_name": detail.Experiment.TemplateName,
+			"status":        detail.Experiment.Status,
+			"budget_cents":  detail.Experiment.BudgetCents,
+			"runs":          runs,
+		},
+	})
+}
+
+func (h *Handler) CancelExperiment(w http.ResponseWriter, r *http.Request) {
+	if h.engineerControl == nil {
+		notImplemented(w, "experiment cancel")
+		return
+	}
+
+	experimentID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if experimentID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_experiment_id"})
+		return
+	}
+
+	if err := h.engineerControl.Cancel(r.Context(), experimentID); err != nil {
+		if errors.Is(err, research.ErrExperimentNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "experiment_not_found"})
+			return
+		}
+		if strings.Contains(err.Error(), "no active run found") {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "no_active_run"})
+			return
+		}
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"status":        "cancelled",
+		"experiment_id": experimentID,
+	})
+}
+
+func (h *Handler) PauseExperiment(w http.ResponseWriter, r *http.Request) {
+	if h.engineerControl == nil {
+		notImplemented(w, "experiment pause")
+		return
+	}
+
+	experimentID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if experimentID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_experiment_id"})
+		return
+	}
+
+	if err := h.engineerControl.Pause(r.Context(), experimentID); err != nil {
+		if errors.Is(err, research.ErrExperimentNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "experiment_not_found"})
+			return
+		}
+		if errors.Is(err, providers.ErrPauseUnsupported) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "pause_unsupported"})
+			return
+		}
+		if strings.Contains(err.Error(), "no active run found") {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "no_active_run"})
+			return
+		}
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"status":        "pause_requested",
+		"experiment_id": experimentID,
 	})
 }
 

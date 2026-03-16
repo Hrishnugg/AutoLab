@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Hrishnugg/AutoLab/internal/llmtrace"
 	"github.com/Hrishnugg/AutoLab/internal/providers"
 	"github.com/Hrishnugg/AutoLab/internal/research"
 )
@@ -182,6 +183,10 @@ func (s *Service) evaluateCandidateWithProvider(ctx context.Context, candidate r
 	})
 	if err != nil {
 		return research.UpsertScoutFindingParams{}, research.UpsertTasteScoreParams{}, fmt.Errorf("analyze research item: %w", err)
+	}
+
+	if _, err := llmtrace.Persist(ctx, s.research, scoutPromptVersionParams(), assessment.Call); err != nil {
+		return research.UpsertScoutFindingParams{}, research.UpsertTasteScoreParams{}, fmt.Errorf("persist scout llm trace: %w", err)
 	}
 
 	signalsJSON, err := json.Marshal(assessment.Signals)
@@ -406,6 +411,39 @@ func providerDocument(uri, kind, contentType, label string) *providers.DocumentA
 		URI:         uri,
 		ContentType: contentType,
 		Label:       label,
+	}
+}
+
+func scoutPromptVersionParams() research.EnsurePromptVersionParams {
+	outputSchemaJSON, _ := json.Marshal(map[string]any{
+		"type": "scout_assessment",
+		"fields": []string{
+			"scout_key",
+			"scout_label",
+			"recommendation",
+			"rationale",
+			"relevance_score",
+			"novelty_score",
+			"urgency_score",
+			"bridging_score",
+			"tractability_score",
+			"impact_score",
+			"community_score",
+			"strategic_fit_score",
+			"final_score",
+			"confidence",
+			"signals",
+			"explanation",
+		},
+	})
+
+	return research.EnsurePromptVersionParams{
+		Name:             "scout-analysis",
+		Role:             "scout",
+		Version:          "v1",
+		Template:         "Score a research item for novelty, tractability, impact, and strategic fit. Return structured scout assessment JSON.",
+		OutputSchemaJSON: outputSchemaJSON,
+		Status:           "active",
 	}
 }
 

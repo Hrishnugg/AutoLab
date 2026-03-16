@@ -10,28 +10,44 @@ import (
 )
 
 type Config struct {
-	AppEnv                  string
-	HTTPAddr                string
-	DatabaseURL             string
-	LogLevelValue           string
-	ShutdownTimeout         time.Duration
-	EnableBackgroundJobs    bool
-	DiscoveryInterval       time.Duration
-	DiscoveryRunOnStartup   bool
-	ScoutRunLimit           int
-	ArchitectRunLimit       int
-	EngineerDispatchLimit   int
-	EngineerSyncLimit       int
-	MemoryEmbedLimit        int
-	DefaultAnalysisProvider string
-	DefaultComputeProvider  string
-	ArxivAPIURL             string
-	ArxivCategories         []string
-	ArxivMaxResults         int
-	ArxivHTTPTimeout        time.Duration
-	PDFHTTPTimeout          time.Duration
-	PDFMaxBytes             int64
-	ArtifactsDir            string
+	AppEnv                       string
+	HTTPAddr                     string
+	DatabaseURL                  string
+	LogLevelValue                string
+	ShutdownTimeout              time.Duration
+	EnableBackgroundJobs         bool
+	DiscoveryInterval            time.Duration
+	DiscoveryRunOnStartup        bool
+	ScoutRunLimit                int
+	ArchitectRunLimit            int
+	EngineerDispatchLimit        int
+	EngineerSyncLimit            int
+	MemoryEmbedLimit             int
+	DefaultAnalysisProvider      string
+	DefaultComputeProvider       string
+	OpenAIAPIKey                 string
+	OpenAIAPIBaseURL             string
+	OpenAIAnalysisModel          string
+	OpenAIAnalysisTimeout        time.Duration
+	ModalTokenID                 string
+	ModalTokenSecret             string
+	ModalEnvironment             string
+	ModalAppName                 string
+	ModalBaseImage               string
+	ModalCPU                     float64
+	ModalMemoryMiB               int
+	ArxivAPIURL                  string
+	ArxivCategories              []string
+	ArxivMaxResults              int
+	ArxivHTTPTimeout             time.Duration
+	PDFHTTPTimeout               time.Duration
+	PDFMaxBytes                  int64
+	ArtifactsDir                 string
+	WorkspacesDir                string
+	LocalPythonBin               string
+	LocalExecTimeout             time.Duration
+	LocalPromotionMaxRuntime     time.Duration
+	LocalPromotionMaxBudgetCents int64
 }
 
 func Load() (Config, error) {
@@ -85,34 +101,80 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("parse PDF_HTTP_TIMEOUT: %w", err)
 	}
 
+	openAIAnalysisTimeout, err := time.ParseDuration(envOrDefault("OPENAI_ANALYSIS_TIMEOUT", "90s"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse OPENAI_ANALYSIS_TIMEOUT: %w", err)
+	}
+
+	localExecTimeout, err := time.ParseDuration(envOrDefault("LOCAL_EXEC_TIMEOUT", "45m"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse LOCAL_EXEC_TIMEOUT: %w", err)
+	}
+
+	localPromotionMaxRuntime, err := time.ParseDuration(envOrDefault("LOCAL_PROMOTION_MAX_RUNTIME", "30m"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse LOCAL_PROMOTION_MAX_RUNTIME: %w", err)
+	}
+
 	pdfMaxBytes, err := parsePositiveInt64("PDF_MAX_BYTES", 50*1024*1024)
 	if err != nil {
 		return Config{}, err
 	}
 
+	localPromotionMaxBudgetCents, err := parsePositiveInt64("LOCAL_PROMOTION_MAX_BUDGET_CENTS", 2500)
+	if err != nil {
+		return Config{}, err
+	}
+
+	modalMemoryMiB, err := parsePositiveInt("MODAL_MEMORY_MIB", 4096)
+	if err != nil {
+		return Config{}, err
+	}
+
+	modalCPU, err := parsePositiveFloat64("MODAL_CPU", 2)
+	if err != nil {
+		return Config{}, err
+	}
+
 	return Config{
-		AppEnv:                  envOrDefault("APP_ENV", "development"),
-		HTTPAddr:                envOrDefault("HTTP_ADDR", ":8080"),
-		DatabaseURL:             strings.TrimSpace(os.Getenv("DATABASE_URL")),
-		LogLevelValue:           envOrDefault("LOG_LEVEL", "info"),
-		ShutdownTimeout:         shutdownTimeout,
-		EnableBackgroundJobs:    parseBool("ENABLE_BACKGROUND_JOBS", true),
-		DiscoveryInterval:       discoveryInterval,
-		DiscoveryRunOnStartup:   parseBool("DISCOVERY_RUN_ON_STARTUP", true),
-		ScoutRunLimit:           scoutRunLimit,
-		ArchitectRunLimit:       architectRunLimit,
-		EngineerDispatchLimit:   engineerDispatchLimit,
-		EngineerSyncLimit:       engineerSyncLimit,
-		MemoryEmbedLimit:        memoryEmbedLimit,
-		DefaultAnalysisProvider: envOrDefault("DEFAULT_ANALYSIS_PROVIDER", "mock"),
-		DefaultComputeProvider:  envOrDefault("DEFAULT_COMPUTE_PROVIDER", "mock"),
-		ArxivAPIURL:             envOrDefault("ARXIV_API_URL", "https://export.arxiv.org/api/query"),
-		ArxivCategories:         parseCSV(envOrDefault("ARXIV_CATEGORIES", "cs.AI,cs.LG,cs.CL,stat.ML")),
-		ArxivMaxResults:         arxivMaxResults,
-		ArxivHTTPTimeout:        arxivHTTPTimeout,
-		PDFHTTPTimeout:          pdfHTTPTimeout,
-		PDFMaxBytes:             pdfMaxBytes,
-		ArtifactsDir:            envOrDefault("ARTIFACTS_DIR", ".data/artifacts"),
+		AppEnv:                       envOrDefault("APP_ENV", "development"),
+		HTTPAddr:                     envOrDefault("HTTP_ADDR", ":8080"),
+		DatabaseURL:                  strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		LogLevelValue:                envOrDefault("LOG_LEVEL", "info"),
+		ShutdownTimeout:              shutdownTimeout,
+		EnableBackgroundJobs:         parseBool("ENABLE_BACKGROUND_JOBS", true),
+		DiscoveryInterval:            discoveryInterval,
+		DiscoveryRunOnStartup:        parseBool("DISCOVERY_RUN_ON_STARTUP", true),
+		ScoutRunLimit:                scoutRunLimit,
+		ArchitectRunLimit:            architectRunLimit,
+		EngineerDispatchLimit:        engineerDispatchLimit,
+		EngineerSyncLimit:            engineerSyncLimit,
+		MemoryEmbedLimit:             memoryEmbedLimit,
+		DefaultAnalysisProvider:      envOrDefault("DEFAULT_ANALYSIS_PROVIDER", "mock"),
+		DefaultComputeProvider:       envOrDefault("DEFAULT_COMPUTE_PROVIDER", "mock"),
+		OpenAIAPIKey:                 strings.TrimSpace(os.Getenv("OPENAI_API_KEY")),
+		OpenAIAPIBaseURL:             envOrDefault("OPENAI_API_BASE_URL", "https://api.openai.com/v1"),
+		OpenAIAnalysisModel:          envOrDefault("OPENAI_ANALYSIS_MODEL", "gpt-4o-mini"),
+		OpenAIAnalysisTimeout:        openAIAnalysisTimeout,
+		ModalTokenID:                 strings.TrimSpace(os.Getenv("MODAL_TOKEN_ID")),
+		ModalTokenSecret:             strings.TrimSpace(os.Getenv("MODAL_TOKEN_SECRET")),
+		ModalEnvironment:             strings.TrimSpace(os.Getenv("MODAL_ENVIRONMENT")),
+		ModalAppName:                 envOrDefault("MODAL_APP_NAME", "autolab-engineer"),
+		ModalBaseImage:               envOrDefault("MODAL_BASE_IMAGE", "python:3.11-slim"),
+		ModalCPU:                     modalCPU,
+		ModalMemoryMiB:               modalMemoryMiB,
+		ArxivAPIURL:                  envOrDefault("ARXIV_API_URL", "https://export.arxiv.org/api/query"),
+		ArxivCategories:              parseCSV(envOrDefault("ARXIV_CATEGORIES", "cs.AI,cs.LG,cs.CL,stat.ML")),
+		ArxivMaxResults:              arxivMaxResults,
+		ArxivHTTPTimeout:             arxivHTTPTimeout,
+		PDFHTTPTimeout:               pdfHTTPTimeout,
+		PDFMaxBytes:                  pdfMaxBytes,
+		ArtifactsDir:                 envOrDefault("ARTIFACTS_DIR", ".data/artifacts"),
+		WorkspacesDir:                envOrDefault("WORKSPACES_DIR", ".data/workspaces"),
+		LocalPythonBin:               envOrDefault("LOCAL_PYTHON_BIN", "python3"),
+		LocalExecTimeout:             localExecTimeout,
+		LocalPromotionMaxRuntime:     localPromotionMaxRuntime,
+		LocalPromotionMaxBudgetCents: localPromotionMaxBudgetCents,
 	}, nil
 }
 
@@ -175,6 +237,23 @@ func parsePositiveInt64(key string, fallback int64) (int64, error) {
 	}
 
 	parsed, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("parse %s: %w", key, err)
+	}
+	if parsed <= 0 {
+		return 0, fmt.Errorf("%s must be positive", key)
+	}
+
+	return parsed, nil
+}
+
+func parsePositiveFloat64(key string, fallback float64) (float64, error) {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return fallback, nil
+	}
+
+	parsed, err := strconv.ParseFloat(value, 64)
 	if err != nil {
 		return 0, fmt.Errorf("parse %s: %w", key, err)
 	}

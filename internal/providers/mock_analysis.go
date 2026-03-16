@@ -158,6 +158,17 @@ func (p *MockAnalysisProvider) AnalyzeResearchItem(_ context.Context, req ScoutA
 			"recommendation": recommendation,
 			"rationale":      rationale,
 		},
+		Call: &AnalysisCall{
+			ModelProvider:    p.Name(),
+			ModelName:        "mock-analysis-v1",
+			InputTokens:      0,
+			OutputTokens:     0,
+			LatencyMs:        0,
+			RequestPayload:   map[string]any{"title": req.Title, "source": req.Source},
+			ResponsePayload:  map[string]any{"recommendation": recommendation, "final_score": finalScore},
+			StructuredOutput: map[string]any{"recommendation": recommendation, "scout_key": profile.Key, "final_score": finalScore},
+			Status:           "succeeded",
+		},
 	}, nil
 }
 
@@ -212,6 +223,14 @@ func (p *MockAnalysisProvider) DraftProposal(_ context.Context, req ProposalDraf
 		ExpectedRuntime: expectedRuntime,
 		GPUClass:        recommendedGPUClassFromText(req.Title + "\n" + req.Summary),
 		Risks:           riskList,
+		Call: &AnalysisCall{
+			ModelProvider:    p.Name(),
+			ModelName:        "mock-analysis-v1",
+			RequestPayload:   map[string]any{"title": req.Title, "scout_key": req.ScoutKey},
+			ResponsePayload:  map[string]any{"proposal_title": truncateWithEllipsis(fmt.Sprintf("Reproduce and extend: %s", strings.TrimSpace(req.Title)), 96)},
+			StructuredOutput: map[string]any{"proposal_title": truncateWithEllipsis(fmt.Sprintf("Reproduce and extend: %s", strings.TrimSpace(req.Title)), 96), "compute_tier": computeTier},
+			Status:           "succeeded",
+		},
 	}, nil
 }
 
@@ -289,6 +308,14 @@ func (p *MockAnalysisProvider) ReviewProposal(_ context.Context, req ProposalRev
 		Reasoning: map[string]any{
 			"summary":  summary,
 			"provider": p.Name(),
+		},
+		Call: &AnalysisCall{
+			ModelProvider:    p.Name(),
+			ModelName:        "mock-analysis-v1",
+			RequestPayload:   map[string]any{"proposal_title": req.ProposalTitle, "primary_axis": req.PrimaryAxis},
+			ResponsePayload:  map[string]any{"recommendation": recommendation, "axis_score": axisScore},
+			StructuredOutput: map[string]any{"recommendation": recommendation, "axis_score": axisScore},
+			Status:           "succeeded",
 		},
 	}, nil
 }

@@ -18,11 +18,22 @@ func (p *MockProvider) Name() string {
 	return "mock"
 }
 
-func (p *MockProvider) LaunchRun(_ context.Context, spec RunSpec) (ProviderRun, error) {
-	hash := sha1.Sum([]byte(spec.ExperimentID + ":" + spec.ProposalID + ":" + spec.TemplateName))
+func (p *MockProvider) Capabilities() ProviderCapabilities {
+	return ProviderCapabilities{
+		SupportsLocalWorkspaces: true,
+		SupportsRemoteExecution: true,
+	}
+}
+
+func (p *MockProvider) LaunchRun(_ context.Context, spec MaterializedRunSpec) (ProviderRun, error) {
+	hash := sha1.Sum([]byte(spec.RunID + ":" + spec.ExperimentID + ":" + spec.ProposalID + ":" + spec.TemplateName))
 	return ProviderRun{
 		ProviderRunID: "mock-" + hex.EncodeToString(hash[:6]),
 		Status:        "running",
+		Metadata: map[string]any{
+			"provider":       p.Name(),
+			"workspace_path": spec.WorkspacePath,
+		},
 	}, nil
 }
 
@@ -56,11 +67,18 @@ func (p *MockProvider) GetRun(_ context.Context, providerRunID string) (Provider
 			"notes":           "Mock provider completed the run successfully.",
 		},
 		Summary: "Mock provider completed the experiment successfully with synthetic metrics.",
+		ProviderMetadata: map[string]any{
+			"provider": p.Name(),
+		},
 	}, nil
 }
 
 func (p *MockProvider) CancelRun(_ context.Context, _ string) error {
 	return nil
+}
+
+func (p *MockProvider) PauseRun(_ context.Context, _ string) error {
+	return ErrPauseUnsupported
 }
 
 func deterministicSeed(value string) int {

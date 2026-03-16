@@ -1,0 +1,21 @@
+{
+  "name": "paper_reproduction_v1",
+  "version": "0.1.0",
+  "entrypoint": "main.py",
+  "requirements_file": "requirements.txt",
+  "default_timeout": "45m",
+  "default_budget_cents": 2500,
+  "expected_metrics": [
+    "primary_metric",
+    "validation_loss",
+    "reproduction_gap"
+  ],
+  "expected_artifacts": [
+    "run_summary.json",
+    "metrics.json",
+    "artifacts_manifest.json",
+    "eval_log.json"
+  ],
+  "supports_local": true,
+  "supports_modal": true
+}

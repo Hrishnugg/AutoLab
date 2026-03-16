@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/Hrishnugg/AutoLab/internal/llmtrace"
 	"github.com/Hrishnugg/AutoLab/internal/providers"
 	"github.com/Hrishnugg/AutoLab/internal/research"
 )
@@ -157,6 +158,10 @@ func (s *Service) buildDraft(ctx context.Context, candidate research.ArchitectCa
 	})
 	if err != nil {
 		return providers.ProposalDraft{}, fmt.Errorf("draft proposal: %w", err)
+	}
+
+	if _, err := llmtrace.Persist(ctx, s.research, architectPromptVersionParams(), draft.Call); err != nil {
+		return providers.ProposalDraft{}, fmt.Errorf("persist architect llm trace: %w", err)
 	}
 
 	return draft, nil
@@ -433,6 +438,38 @@ func analysisDocument(uri, kind, contentType, label string) *providers.DocumentA
 		URI:         uri,
 		ContentType: contentType,
 		Label:       label,
+	}
+}
+
+func architectPromptVersionParams() research.EnsurePromptVersionParams {
+	outputSchemaJSON, _ := json.Marshal(map[string]any{
+		"type": "proposal_draft",
+		"fields": []string{
+			"thread_title",
+			"thread_goal",
+			"proposal_title",
+			"proposal_summary",
+			"hypothesis",
+			"execution_phases",
+			"inputs",
+			"baselines",
+			"evaluation_axes",
+			"deliverables",
+			"success_criteria",
+			"compute_tier",
+			"expected_runtime",
+			"gpu_class",
+			"risks",
+		},
+	})
+
+	return research.EnsurePromptVersionParams{
+		Name:             "architect-proposal-draft",
+		Role:             "architect",
+		Version:          "v1",
+		Template:         "Draft a concrete internal proposal from a promising paper and return structured proposal JSON.",
+		OutputSchemaJSON: outputSchemaJSON,
+		Status:           "active",
 	}
 }
 

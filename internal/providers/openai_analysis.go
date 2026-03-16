@@ -1,0 +1,641 @@
+package providers
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type OpenAIAnalysisProvider struct {
+	apiKey     string
+	baseURL    string
+	model      string
+	httpClient *http.Client
+}
+
+func NewOpenAIAnalysisProvider(apiKey, baseURL, model string, timeout time.Duration) *OpenAIAnalysisProvider {
+	baseURL = strings.TrimSpace(baseURL)
+	if baseURL == "" {
+		baseURL = "https://api.openai.com/v1"
+	}
+	model = strings.TrimSpace(model)
+	if model == "" {
+		model = "gpt-4o-mini"
+	}
+
+	return &OpenAIAnalysisProvider{
+		apiKey:  strings.TrimSpace(apiKey),
+		baseURL: strings.TrimRight(baseURL, "/"),
+		model:   model,
+		httpClient: &http.Client{
+			Timeout: timeout,
+		},
+	}
+}
+
+func (p *OpenAIAnalysisProvider) Name() string {
+	return "openai"
+}
+
+func (p *OpenAIAnalysisProvider) AnalyzeResearchItem(ctx context.Context, req ScoutAnalysisRequest) (ScoutAssessment, error) {
+	var output struct {
+		ScoutKey          string         `json:"scout_key"`
+		ScoutLabel        string         `json:"scout_label"`
+		Recommendation    string         `json:"recommendation"`
+		Rationale         string         `json:"rationale"`
+		RelevanceScore    float64        `json:"relevance_score"`
+		NoveltyScore      float64        `json:"novelty_score"`
+		UrgencyScore      float64        `json:"urgency_score"`
+		BridgingScore     float64        `json:"bridging_score"`
+		TractabilityScore float64        `json:"tractability_score"`
+		ImpactScore       float64        `json:"impact_score"`
+		CommunityScore    float64        `json:"community_score"`
+		StrategicFitScore float64        `json:"strategic_fit_score"`
+		FinalScore        float64        `json:"final_score"`
+		Confidence        float64        `json:"confidence"`
+		Signals           map[string]any `json:"signals"`
+		Explanation       map[string]any `json:"explanation"`
+	}
+
+	call, err := p.runStructuredJSON(ctx, openAIAnalysisRequest{
+		Instructions: scoutPromptInstructions(),
+		UserText:     buildScoutInput(req),
+		Attachment:   req.PDF,
+		SchemaName:   "scout_assessment",
+		Schema:       scoutStructuredSchema(),
+	}, &output)
+	if err != nil {
+		return ScoutAssessment{}, err
+	}
+
+	return ScoutAssessment{
+		ScoutKey:          output.ScoutKey,
+		ScoutLabel:        output.ScoutLabel,
+		Recommendation:    output.Recommendation,
+		Rationale:         output.Rationale,
+		RelevanceScore:    output.RelevanceScore,
+		NoveltyScore:      output.NoveltyScore,
+		UrgencyScore:      output.UrgencyScore,
+		BridgingScore:     output.BridgingScore,
+		TractabilityScore: output.TractabilityScore,
+		ImpactScore:       output.ImpactScore,
+		CommunityScore:    output.CommunityScore,
+		StrategicFitScore: output.StrategicFitScore,
+		FinalScore:        output.FinalScore,
+		Confidence:        output.Confidence,
+		Signals:           output.Signals,
+		Explanation:       output.Explanation,
+		Call:              call,
+	}, nil
+}
+
+func (p *OpenAIAnalysisProvider) DraftProposal(ctx context.Context, req ProposalDraftRequest) (ProposalDraft, error) {
+	var output struct {
+		ThreadTitle     string          `json:"thread_title"`
+		ThreadGoal      string          `json:"thread_goal"`
+		ProposalTitle   string          `json:"proposal_title"`
+		ProposalSummary string          `json:"proposal_summary"`
+		Hypothesis      string          `json:"hypothesis"`
+		ExecutionPhases []ProposalPhase `json:"execution_phases"`
+		Inputs          []string        `json:"inputs"`
+		Baselines       []BaselineRef   `json:"baselines"`
+		EvaluationAxes  []string        `json:"evaluation_axes"`
+		Deliverables    []string        `json:"deliverables"`
+		SuccessCriteria []string        `json:"success_criteria"`
+		ComputeTier     string          `json:"compute_tier"`
+		ExpectedRuntime string          `json:"expected_runtime"`
+		GPUClass        string          `json:"gpu_class"`
+		Risks           []string        `json:"risks"`
+	}
+
+	call, err := p.runStructuredJSON(ctx, openAIAnalysisRequest{
+		Instructions: architectPromptInstructions(),
+		UserText:     buildArchitectInput(req),
+		Attachment:   req.PDF,
+		SchemaName:   "proposal_draft",
+		Schema:       proposalDraftStructuredSchema(),
+	}, &output)
+	if err != nil {
+		return ProposalDraft{}, err
+	}
+
+	return ProposalDraft{
+		ThreadTitle:     output.ThreadTitle,
+		ThreadGoal:      output.ThreadGoal,
+		ProposalTitle:   output.ProposalTitle,
+		ProposalSummary: output.ProposalSummary,
+		Hypothesis:      output.Hypothesis,
+		ExecutionPhases: output.ExecutionPhases,
+		Inputs:          output.Inputs,
+		Baselines:       output.Baselines,
+		EvaluationAxes:  output.EvaluationAxes,
+		Deliverables:    output.Deliverables,
+		SuccessCriteria: output.SuccessCriteria,
+		ComputeTier:     output.ComputeTier,
+		ExpectedRuntime: output.ExpectedRuntime,
+		GPUClass:        output.GPUClass,
+		Risks:           output.Risks,
+		Call:            call,
+	}, nil
+}
+
+func (p *OpenAIAnalysisProvider) ReviewProposal(ctx context.Context, req ProposalReviewRequest) (ProposalReviewResult, error) {
+	var output struct {
+		Recommendation    string         `json:"recommendation"`
+		AxisScore         float64        `json:"axis_score"`
+		Summary           string         `json:"summary"`
+		Checks            []string       `json:"checks"`
+		DisagreementFlags map[string]any `json:"disagreement_flags"`
+		Scores            map[string]any `json:"scores"`
+		Reasoning         map[string]any `json:"reasoning"`
+	}
+
+	call, err := p.runStructuredJSON(ctx, openAIAnalysisRequest{
+		Instructions: reviewerPromptInstructions(),
+		UserText:     buildReviewerInput(req),
+		Attachment:   req.PDF,
+		SchemaName:   "proposal_review",
+		Schema:       proposalReviewStructuredSchema(),
+	}, &output)
+	if err != nil {
+		return ProposalReviewResult{}, err
+	}
+
+	return ProposalReviewResult{
+		Recommendation:    output.Recommendation,
+		AxisScore:         output.AxisScore,
+		Summary:           output.Summary,
+		Checks:            output.Checks,
+		DisagreementFlags: output.DisagreementFlags,
+		Scores:            output.Scores,
+		Reasoning:         output.Reasoning,
+		Call:              call,
+	}, nil
+}
+
+type openAIAnalysisRequest struct {
+	Instructions string
+	UserText     string
+	Attachment   *DocumentAttachment
+	SchemaName   string
+	Schema       map[string]any
+}
+
+func (p *OpenAIAnalysisProvider) runStructuredJSON(ctx context.Context, req openAIAnalysisRequest, output any) (*AnalysisCall, error) {
+	if strings.TrimSpace(p.apiKey) == "" {
+		return nil, fmt.Errorf("openai api key not configured")
+	}
+
+	content := []map[string]any{
+		{
+			"type": "input_text",
+			"text": req.UserText,
+		},
+	}
+
+	if req.Attachment != nil && strings.TrimSpace(req.Attachment.URI) != "" {
+		filePart, err := buildInputFile(req.Attachment)
+		if err != nil {
+			return nil, err
+		}
+		content = append([]map[string]any{filePart}, content...)
+	}
+
+	body := map[string]any{
+		"model":        p.model,
+		"store":        false,
+		"instructions": req.Instructions,
+		"input": []map[string]any{
+			{
+				"role":    "user",
+				"content": content,
+			},
+		},
+		"text": map[string]any{
+			"format": map[string]any{
+				"type":   "json_schema",
+				"name":   req.SchemaName,
+				"strict": true,
+				"schema": req.Schema,
+			},
+		},
+	}
+
+	requestBytes, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("marshal openai request: %w", err)
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL+"/responses", bytes.NewReader(requestBytes))
+	if err != nil {
+		return nil, fmt.Errorf("build openai request: %w", err)
+	}
+	httpReq.Header.Set("Authorization", "Bearer "+p.apiKey)
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	started := time.Now()
+	resp, err := p.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("openai request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	responseBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read openai response: %w", err)
+	}
+
+	var responsePayload map[string]any
+	if len(responseBytes) > 0 {
+		if err := json.Unmarshal(responseBytes, &responsePayload); err != nil {
+			return nil, fmt.Errorf("decode openai response: %w", err)
+		}
+	} else {
+		responsePayload = map[string]any{}
+	}
+
+	latencyMS := int(time.Since(started) / time.Millisecond)
+	if headerValue := strings.TrimSpace(resp.Header.Get("openai-processing-ms")); headerValue != "" {
+		if parsed, err := strconv.Atoi(headerValue); err == nil {
+			latencyMS = parsed
+		}
+	}
+
+	call := &AnalysisCall{
+		ModelProvider:   p.Name(),
+		ModelName:       responseModelName(responsePayload, p.model),
+		InputTokens:     extractUsageInt(responsePayload, "input_tokens"),
+		OutputTokens:    extractUsageInt(responsePayload, "output_tokens"),
+		LatencyMs:       latencyMS,
+		RequestPayload:  cloneMap(body),
+		ResponsePayload: responsePayload,
+		Status:          "succeeded",
+	}
+
+	if requestID := strings.TrimSpace(resp.Header.Get("x-request-id")); requestID != "" {
+		call.ResponsePayload["x_request_id"] = requestID
+	}
+
+	if resp.StatusCode >= 300 {
+		call.Status = "failed"
+		call.Error = extractAPIError(responsePayload, resp.Status)
+		return nil, fmt.Errorf("openai responses api error: %s", call.Error)
+	}
+
+	textOutput, err := extractResponseOutputText(responsePayload)
+	if err != nil {
+		call.Status = "failed"
+		call.Error = err.Error()
+		return nil, err
+	}
+
+	if err := json.Unmarshal([]byte(textOutput), output); err != nil {
+		call.Status = "failed"
+		call.Error = fmt.Sprintf("decode structured output: %v", err)
+		return nil, fmt.Errorf("decode structured output: %w", err)
+	}
+
+	structuredBytes, err := json.Marshal(output)
+	if err != nil {
+		call.Status = "failed"
+		call.Error = fmt.Sprintf("marshal structured output: %v", err)
+		return nil, fmt.Errorf("marshal structured output: %w", err)
+	}
+
+	if err := json.Unmarshal(structuredBytes, &call.StructuredOutput); err != nil {
+		call.Status = "failed"
+		call.Error = fmt.Sprintf("decode structured output map: %v", err)
+		return nil, fmt.Errorf("decode structured output map: %w", err)
+	}
+
+	return call, nil
+}
+
+func buildInputFile(attachment *DocumentAttachment) (map[string]any, error) {
+	filePath, err := filePathFromURI(attachment.URI)
+	if err != nil {
+		return nil, err
+	}
+
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		return nil, fmt.Errorf("read attachment file %q: %w", filePath, err)
+	}
+
+	filename := filepath.Base(filePath)
+	contentType := strings.TrimSpace(attachment.ContentType)
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+
+	return map[string]any{
+		"type":      "input_file",
+		"filename":  filename,
+		"file_data": fmt.Sprintf("data:%s;base64,%s", contentType, base64.StdEncoding.EncodeToString(data)),
+	}, nil
+}
+
+func filePathFromURI(rawURI string) (string, error) {
+	parsed, err := url.Parse(rawURI)
+	if err != nil {
+		return "", fmt.Errorf("parse file uri: %w", err)
+	}
+	if parsed.Scheme != "file" {
+		return "", fmt.Errorf("unsupported attachment uri scheme %q", parsed.Scheme)
+	}
+	return parsed.Path, nil
+}
+
+func responseModelName(payload map[string]any, fallback string) string {
+	if value, ok := payload["model"].(string); ok && strings.TrimSpace(value) != "" {
+		return value
+	}
+	return fallback
+}
+
+func extractUsageInt(payload map[string]any, key string) int {
+	usage, ok := payload["usage"].(map[string]any)
+	if !ok {
+		return 0
+	}
+
+	switch value := usage[key].(type) {
+	case float64:
+		return int(value)
+	case int:
+		return value
+	default:
+		return 0
+	}
+}
+
+func extractAPIError(payload map[string]any, fallback string) string {
+	errMap, ok := payload["error"].(map[string]any)
+	if !ok {
+		return fallback
+	}
+	if message, ok := errMap["message"].(string); ok && strings.TrimSpace(message) != "" {
+		return message
+	}
+	return fallback
+}
+
+func extractResponseOutputText(payload map[string]any) (string, error) {
+	if value, ok := payload["output_text"].(string); ok && strings.TrimSpace(value) != "" {
+		return value, nil
+	}
+
+	output, ok := payload["output"].([]any)
+	if !ok {
+		return "", fmt.Errorf("openai response missing output array")
+	}
+
+	for _, rawItem := range output {
+		item, ok := rawItem.(map[string]any)
+		if !ok {
+			continue
+		}
+
+		content, ok := item["content"].([]any)
+		if !ok {
+			continue
+		}
+
+		for _, rawContent := range content {
+			part, ok := rawContent.(map[string]any)
+			if !ok {
+				continue
+			}
+			if partType, _ := part["type"].(string); partType == "refusal" {
+				if refusal, ok := part["refusal"].(string); ok && strings.TrimSpace(refusal) != "" {
+					return "", fmt.Errorf("openai model refusal: %s", refusal)
+				}
+			}
+			if text, ok := part["text"].(string); ok && strings.TrimSpace(text) != "" {
+				return text, nil
+			}
+		}
+	}
+
+	return "", fmt.Errorf("openai response missing output text")
+}
+
+func cloneMap(input map[string]any) map[string]any {
+	data, err := json.Marshal(input)
+	if err != nil {
+		return map[string]any{}
+	}
+	var out map[string]any
+	if err := json.Unmarshal(data, &out); err != nil {
+		return map[string]any{}
+	}
+	return out
+}
+
+func scoutPromptInstructions() string {
+	return "You are Scout, the discovery and taste triage layer for an autonomous AI/ML research lab. Review the provided paper context, use any attached PDF when available, and return JSON that exactly matches the schema. Balance novelty, tractability, impact, and strategic fit. Recommendation must be one of propose, hydrate, watch, or archive."
+}
+
+func architectPromptInstructions() string {
+	return "You are Architect, the planning layer for an autonomous AI/ML research lab. Given a promising paper and its context, draft a concrete internal research proposal and return JSON that exactly matches the schema. Prefer crisp, testable plans over broad speculation."
+}
+
+func reviewerPromptInstructions() string {
+	return "You are a reviewer in a council-lite planning loop for an autonomous AI/ML research lab. Evaluate the provided proposal on the requested axis and return JSON that exactly matches the schema. Use document availability, tractability, novelty, and strategic fit as part of the judgment."
+}
+
+func buildScoutInput(req ScoutAnalysisRequest) string {
+	return fmt.Sprintf(
+		"Research item ID: %s\nSource: %s\nTitle: %s\nSummary: %s\nCanonical URL: %s\nDomain: %s\nTags: %s\nHas PDF artifact: %t\nHas full text: %t\nFull text excerpt:\n%s",
+		req.ResearchItemID,
+		req.Source,
+		req.Title,
+		req.Summary,
+		req.CanonicalURL,
+		req.Domain,
+		strings.Join(req.Tags, ", "),
+		req.HasPDFArtifact,
+		req.HasFullText,
+		truncatePromptText(req.FullTextSnippet, 8000),
+	)
+}
+
+func buildArchitectInput(req ProposalDraftRequest) string {
+	return fmt.Sprintf(
+		"Research item ID: %s\nSource: %s\nTitle: %s\nSummary: %s\nCanonical URL: %s\nDomain: %s\nTags: %s\nScout key: %s\nScout label: %s\nTaste version: %s\nTaste score: %.2f\nTaste confidence: %.2f\nHas PDF artifact: %t\nHas full text: %t\nFull text excerpt:\n%s",
+		req.ResearchItemID,
+		req.Source,
+		req.Title,
+		req.Summary,
+		req.CanonicalURL,
+		req.Domain,
+		strings.Join(req.Tags, ", "),
+		req.ScoutKey,
+		req.ScoutLabel,
+		req.TasteVersion,
+		req.TasteScore,
+		req.TasteConfidence,
+		req.HasPDFArtifact,
+		req.HasFullText,
+		truncatePromptText(req.FullTextSnippet, 8000),
+	)
+}
+
+func buildReviewerInput(req ProposalReviewRequest) string {
+	return fmt.Sprintf(
+		"Proposal ID: %s\nThread ID: %s\nProposal title: %s\nProposal summary: %s\nHypothesis: %s\nProposal status: %s\nSource title: %s\nCanonical URL: %s\nDomain: %s\nScout key: %s\nTaste score: %.2f\nTaste confidence: %.2f\nHas PDF artifact: %t\nHas full text: %t\nReviewer role: %s\nPrimary axis: %s\nFull text excerpt:\n%s",
+		req.ProposalID,
+		req.ThreadID,
+		req.ProposalTitle,
+		req.ProposalSummary,
+		req.Hypothesis,
+		req.Status,
+		req.SourceTitle,
+		req.CanonicalURL,
+		req.Domain,
+		req.ScoutKey,
+		req.TasteScore,
+		req.TasteConfidence,
+		req.HasPDFArtifact,
+		req.HasFullText,
+		req.ReviewerRole,
+		req.PrimaryAxis,
+		truncatePromptText(req.FullTextSnippet, 8000),
+	)
+}
+
+func truncatePromptText(value string, max int) string {
+	value = strings.TrimSpace(value)
+	if len(value) <= max {
+		return value
+	}
+	if max <= 3 {
+		return value[:max]
+	}
+	return value[:max-3] + "..."
+}
+
+func scoutStructuredSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"scout_key":           map[string]any{"type": "string"},
+			"scout_label":         map[string]any{"type": "string"},
+			"recommendation":      map[string]any{"type": "string", "enum": []string{"propose", "hydrate", "watch", "archive"}},
+			"rationale":           map[string]any{"type": "string"},
+			"relevance_score":     scoreSchema(),
+			"novelty_score":       scoreSchema(),
+			"urgency_score":       scoreSchema(),
+			"bridging_score":      scoreSchema(),
+			"tractability_score":  scoreSchema(),
+			"impact_score":        scoreSchema(),
+			"community_score":     scoreSchema(),
+			"strategic_fit_score": scoreSchema(),
+			"final_score":         scoreSchema(),
+			"confidence":          scoreSchema(),
+			"signals":             looseObjectSchema(),
+			"explanation":         looseObjectSchema(),
+		},
+		"required":             []string{"scout_key", "scout_label", "recommendation", "rationale", "relevance_score", "novelty_score", "urgency_score", "bridging_score", "tractability_score", "impact_score", "community_score", "strategic_fit_score", "final_score", "confidence", "signals", "explanation"},
+		"additionalProperties": false,
+	}
+}
+
+func proposalDraftStructuredSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"thread_title":     map[string]any{"type": "string"},
+			"thread_goal":      map[string]any{"type": "string"},
+			"proposal_title":   map[string]any{"type": "string"},
+			"proposal_summary": map[string]any{"type": "string"},
+			"hypothesis":       map[string]any{"type": "string"},
+			"execution_phases": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"name":  map[string]any{"type": "string"},
+						"goal":  map[string]any{"type": "string"},
+						"needs": stringArraySchema(),
+					},
+					"required":             []string{"name", "goal", "needs"},
+					"additionalProperties": false,
+				},
+			},
+			"inputs": stringArraySchema(),
+			"baselines": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"name":   map[string]any{"type": "string"},
+						"source": map[string]any{"type": "string"},
+					},
+					"required":             []string{"name", "source"},
+					"additionalProperties": false,
+				},
+			},
+			"evaluation_axes":  stringArraySchema(),
+			"deliverables":     stringArraySchema(),
+			"success_criteria": stringArraySchema(),
+			"compute_tier":     map[string]any{"type": "string"},
+			"expected_runtime": map[string]any{"type": "string"},
+			"gpu_class":        map[string]any{"type": "string"},
+			"risks":            stringArraySchema(),
+		},
+		"required":             []string{"thread_title", "thread_goal", "proposal_title", "proposal_summary", "hypothesis", "execution_phases", "inputs", "baselines", "evaluation_axes", "deliverables", "success_criteria", "compute_tier", "expected_runtime", "gpu_class", "risks"},
+		"additionalProperties": false,
+	}
+}
+
+func proposalReviewStructuredSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"recommendation":     map[string]any{"type": "string", "enum": []string{"approve", "revise", "reject", "veto"}},
+			"axis_score":         scoreSchema(),
+			"summary":            map[string]any{"type": "string"},
+			"checks":             stringArraySchema(),
+			"disagreement_flags": looseObjectSchema(),
+			"scores":             looseObjectSchema(),
+			"reasoning":          looseObjectSchema(),
+		},
+		"required":             []string{"recommendation", "axis_score", "summary", "checks", "disagreement_flags", "scores", "reasoning"},
+		"additionalProperties": false,
+	}
+}
+
+func scoreSchema() map[string]any {
+	return map[string]any{
+		"type":    "number",
+		"minimum": 0,
+		"maximum": 100,
+	}
+}
+
+func stringArraySchema() map[string]any {
+	return map[string]any{
+		"type": "array",
+		"items": map[string]any{
+			"type": "string",
+		},
+	}
+}
+
+func looseObjectSchema() map[string]any {
+	return map[string]any{
+		"type":                 "object",
+		"additionalProperties": true,
+	}
+}

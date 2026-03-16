@@ -16,6 +16,7 @@ type Store struct {
 }
 
 var ErrResearchItemNotFound = errors.New("research item not found")
+var ErrExperimentNotFound = errors.New("experiment not found")
 
 type ResearchItem struct {
 	ID           string
@@ -31,6 +32,14 @@ type TasteScoreVersion struct {
 	ID     string
 	Name   string
 	Status string
+}
+
+type PromptVersion struct {
+	ID      string
+	Name    string
+	Role    string
+	Version string
+	Status  string
 }
 
 type ScoutCandidate struct {
@@ -218,38 +227,66 @@ type EngineerDispatchCandidate struct {
 }
 
 type Experiment struct {
-	ID         string
-	ProposalID string
-	ThreadID   string
-	Name       string
-	Status     string
+	ID           string
+	ProposalID   string
+	ThreadID     string
+	Name         string
+	Objective    string
+	TemplateName string
+	Status       string
+	BudgetCents  int64
 }
 
 type ExperimentRun struct {
-	ID            string
-	ExperimentID  string
-	ProviderName  string
-	ProviderRunID string
-	Status        string
+	ID             string
+	ExperimentID   string
+	ParentRunID    *string
+	ProviderName   string
+	ProviderRunID  string
+	Status         string
+	WorkspaceURI   string
+	FailureSummary string
 }
 
-type CreateExperimentWithRunParams struct {
-	ProposalID       string
-	ThreadID         string
-	Name             string
-	Objective        string
-	TemplateName     string
-	SpecJSON         json.RawMessage
-	ExperimentStatus string
-	BudgetCents      int64
-	ProviderName     string
-	ProviderRunID    string
-	RunStatus        string
-	CodeRef          string
-	DatasetRefsJSON  json.RawMessage
-	EnvironmentRef   string
-	Seed             int
-	RunConfigJSON    json.RawMessage
+type EnsureExperimentParams struct {
+	ProposalID   string
+	ThreadID     string
+	Name         string
+	Objective    string
+	TemplateName string
+	SpecJSON     json.RawMessage
+	Status       string
+	BudgetCents  int64
+}
+
+type CreateExperimentRunParams struct {
+	ExperimentID         string
+	ParentRunID          *string
+	ProviderName         string
+	ProviderRunID        string
+	RunStatus            string
+	CodeRef              string
+	DatasetRefsJSON      json.RawMessage
+	EnvironmentRef       string
+	Seed                 int
+	RunConfigJSON        json.RawMessage
+	WorkspaceURI         string
+	FailureSummary       string
+	ProviderMetadataJSON json.RawMessage
+}
+
+type UpdateExperimentRunLaunchParams struct {
+	ExperimentID         string
+	RunID                string
+	ProviderRunID        string
+	Status               string
+	CodeRef              string
+	DatasetRefsJSON      json.RawMessage
+	EnvironmentRef       string
+	Seed                 int
+	RunConfigJSON        json.RawMessage
+	WorkspaceURI         string
+	ProviderMetadataJSON json.RawMessage
 }
 
 type EngineerSyncCandidate struct {
@@ -261,16 +298,44 @@ type EngineerSyncCandidate struct {
 	ProviderName   string
 	ProviderRunID  string
 	Status         string
+	WorkspaceURI   string
 }
 
 type ApplyExperimentRunSyncParams struct {
-	ExperimentID string
-	RunID        string
-	Status       string
-	MetricsJSON  json.RawMessage
-	CostCents    int64
-	StartedAt    *time.Time
-	FinishedAt   *time.Time
+	ExperimentID         string
+	RunID                string
+	Status               string
+	MetricsJSON          json.RawMessage
+	CostCents            int64
+	StartedAt            *time.Time
+	FinishedAt           *time.Time
+	FailureSummary       string
+	ProviderMetadataJSON json.RawMessage
+}
+
+type ExperimentRunDetail struct {
+	ID               string
+	ParentRunID      *string
+	ProviderName     string
+	ProviderRunID    string
+	Status           string
+	CodeRef          string
+	EnvironmentRef   string
+	WorkspaceURI     string
+	FailureSummary   string
+	CostCents        int64
+	Seed             int
+	MetricsJSON      json.RawMessage
+	ProviderMetadata json.RawMessage
+	StartedAt        *time.Time
+	FinishedAt       *time.Time
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
+type ExperimentDetail struct {
+	Experiment Experiment
+	Runs       []ExperimentRunDetail
 }
 
 type DiscoveryEntry struct {
@@ -423,6 +488,31 @@ type UpsertProposalReviewParams struct {
 	Recommendation        string
 	ReasoningJSON         json.RawMessage
 	DisagreementFlagsJSON json.RawMessage
+	LLMRunID              *string
+}
+
+type EnsurePromptVersionParams struct {
+	Name             string
+	Role             string
+	Version          string
+	Template         string
+	OutputSchemaJSON json.RawMessage
+	Status           string
+}
+
+type CreateLLMRunParams struct {
+	WorkflowRunID        *string
+	PromptVersionID      *string
+	ModelProvider        string
+	ModelName            string
+	InputTokens          int
+	OutputTokens         int
+	LatencyMS            int
+	RequestPayloadJSON   json.RawMessage
+	ResponsePayloadJSON  json.RawMessage
+	StructuredOutputJSON json.RawMessage
+	Status               string
+	Error                *string
 }
 
 func NewStore(db *pgxpool.Pool) *Store {
@@ -585,6 +675,94 @@ func (s *Store) EnsureTasteScoreVersion(ctx context.Context, name, description s
 	}
 
 	return version, nil
+}
+
+func (s *Store) EnsurePromptVersion(ctx context.Context, params EnsurePromptVersionParams) (PromptVersion, error) {
+	if s.db == nil {
+		return PromptVersion{}, fmt.Errorf("database not configured")
+	}
+
+	status := params.Status
+	if status == "" {
+		status = "active"
+	}
+
+	var version PromptVersion
+	err := s.db.QueryRow(ctx, `
+		INSERT INTO prompt_versions (
+			name,
+			role,
+			version,
+			template,
+			output_schema,
+			status
+		) VALUES (
+			$1, $2, $3, $4, $5, $6
+		)
+		ON CONFLICT (name, version)
+		DO UPDATE SET
+			role = EXCLUDED.role,
+			template = EXCLUDED.template,
+			output_schema = EXCLUDED.output_schema,
+			status = EXCLUDED.status
+		RETURNING id::text, name, role, version, status
+	`, params.Name, params.Role, params.Version, params.Template, params.OutputSchemaJSON, status).Scan(
+		&version.ID,
+		&version.Name,
+		&version.Role,
+		&version.Version,
+		&version.Status,
+	)
+	if err != nil {
+		return PromptVersion{}, fmt.Errorf("ensure prompt version: %w", err)
+	}
+
+	return version, nil
+}
+
+func (s *Store) CreateLLMRun(ctx context.Context, params CreateLLMRunParams) (string, error) {
+	if s.db == nil {
+		return "", fmt.Errorf("database not configured")
+	}
+
+	var llmRunID string
+	err := s.db.QueryRow(ctx, `
+		INSERT INTO llm_runs (
+			workflow_run_id,
+			prompt_version_id,
+			model_provider,
+			model_name,
+			input_tokens,
+			output_tokens,
+			latency_ms,
+			request_payload,
+			response_payload,
+			structured_output,
+			status,
+			error
+		) VALUES (
+			$1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
+		)
+		RETURNING id::text
+	`,
+		nullableStringPtr(params.WorkflowRunID),
+		nullableStringPtr(params.PromptVersionID),
+		params.ModelProvider,
+		params.ModelName,
+		params.InputTokens,
+		params.OutputTokens,
+		params.LatencyMS,
+		params.RequestPayloadJSON,
+		params.ResponsePayloadJSON,
+		params.StructuredOutputJSON,
+		params.Status,
+		nullableStringPtr(params.Error),
+	).Scan(&llmRunID)
+	if err != nil {
+		return "", fmt.Errorf("create llm run: %w", err)
+	}
+
+	return llmRunID, nil
 }
 
 func (s *Store) UpsertTasteScore(ctx context.Context, params UpsertTasteScoreParams) error {
@@ -1275,9 +1453,10 @@ func (s *Store) UpsertProposalReview(ctx context.Context, params UpsertProposalR
 				scores,
 				recommendation,
 				reasoning,
-				disagreement_flags
+				disagreement_flags,
+				llm_run_id
 			) VALUES (
-				$1::uuid, $2, $3, $4, $5, $6, $7, $8, $9
+				$1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10::uuid
 			)
 			ON CONFLICT (proposal_id, reviewer_role, model_provider, model_name)
 			DO UPDATE SET
@@ -1285,7 +1464,8 @@ func (s *Store) UpsertProposalReview(ctx context.Context, params UpsertProposalR
 				scores = EXCLUDED.scores,
 				recommendation = EXCLUDED.recommendation,
 				reasoning = EXCLUDED.reasoning,
-				disagreement_flags = EXCLUDED.disagreement_flags
+				disagreement_flags = EXCLUDED.disagreement_flags,
+				llm_run_id = EXCLUDED.llm_run_id
 			RETURNING proposal_id
 		)
 		UPDATE proposals
@@ -1293,7 +1473,7 @@ func (s *Store) UpsertProposalReview(ctx context.Context, params UpsertProposalR
 			updated_at = NOW()
 		WHERE id IN (SELECT proposal_id FROM upserted)
 		  AND status = 'draft'
-	`, params.ProposalID, params.ReviewerRole, params.ModelProvider, params.ModelName, params.PrimaryAxis, params.ScoresJSON, params.Recommendation, params.ReasoningJSON, params.DisagreementFlagsJSON)
+	`, params.ProposalID, params.ReviewerRole, params.ModelProvider, params.ModelName, params.PrimaryAxis, params.ScoresJSON, params.Recommendation, params.ReasoningJSON, params.DisagreementFlagsJSON, nullableStringPtr(params.LLMRunID))
 	if err != nil {
 		return fmt.Errorf("upsert proposal review: %w", err)
 	}
@@ -1431,13 +1611,12 @@ func (s *Store) ListEngineerDispatchCandidates(ctx context.Context, limit int) (
 	return out, nil
 }
 
-func (s *Store) CreateExperimentWithRun(ctx context.Context, params CreateExperimentWithRunParams) (Experiment, ExperimentRun, bool, error) {
+func (s *Store) EnsureExperiment(ctx context.Context, params EnsureExperimentParams) (Experiment, bool, error) {
 	if s.db == nil {
-		return Experiment{}, ExperimentRun{}, false, fmt.Errorf("database not configured")
+		return Experiment{}, false, fmt.Errorf("database not configured")
 	}
 
 	var experiment Experiment
-	var run ExperimentRun
 	created := false
 
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
@@ -1447,7 +1626,10 @@ func (s *Store) CreateExperimentWithRun(ctx context.Context, params CreateExperi
 				proposal_id::text,
 				thread_id::text,
 				name,
-				status
+				objective,
+				template_name,
+				status,
+				budget_cents
 			FROM experiments
 			WHERE proposal_id = $1::uuid
 			ORDER BY updated_at DESC
@@ -1457,7 +1639,10 @@ func (s *Store) CreateExperimentWithRun(ctx context.Context, params CreateExperi
 			&experiment.ProposalID,
 			&experiment.ThreadID,
 			&experiment.Name,
+			&experiment.Objective,
+			&experiment.TemplateName,
 			&experiment.Status,
+			&experiment.BudgetCents,
 		)
 		switch {
 		case err == nil:
@@ -1479,7 +1664,15 @@ func (s *Store) CreateExperimentWithRun(ctx context.Context, params CreateExperi
 			) VALUES (
 				$1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8
 			)
-			RETURNING id::text, proposal_id::text, thread_id::text, name, status
+			RETURNING
+				id::text,
+				proposal_id::text,
+				thread_id::text,
+				name,
+				objective,
+				template_name,
+				status,
+				budget_cents
 		`,
 			params.ProposalID,
 			params.ThreadID,
@@ -1487,53 +1680,20 @@ func (s *Store) CreateExperimentWithRun(ctx context.Context, params CreateExperi
 			params.Objective,
 			params.TemplateName,
 			params.SpecJSON,
-			params.ExperimentStatus,
+			params.Status,
 			params.BudgetCents,
 		).Scan(
 			&experiment.ID,
 			&experiment.ProposalID,
 			&experiment.ThreadID,
 			&experiment.Name,
+			&experiment.Objective,
+			&experiment.TemplateName,
 			&experiment.Status,
+			&experiment.BudgetCents,
 		)
 		if err != nil {
 			return fmt.Errorf("insert experiment: %w", err)
-		}
-
-		err = tx.QueryRow(ctx, `
-			INSERT INTO experiment_runs (
-				experiment_id,
-				provider_name,
-				provider_run_id,
-				status,
-				code_ref,
-				dataset_refs,
-				environment_ref,
-				seed,
-				config
-			) VALUES (
-				$1::uuid, $2, $3, $4, $5, $6, $7, $8, $9
-			)
-			RETURNING id::text, experiment_id::text, provider_name, COALESCE(provider_run_id, ''), status
-		`,
-			experiment.ID,
-			params.ProviderName,
-			nullableString(params.ProviderRunID),
-			params.RunStatus,
-			params.CodeRef,
-			params.DatasetRefsJSON,
-			params.EnvironmentRef,
-			params.Seed,
-			params.RunConfigJSON,
-		).Scan(
-			&run.ID,
-			&run.ExperimentID,
-			&run.ProviderName,
-			&run.ProviderRunID,
-			&run.Status,
-		)
-		if err != nil {
-			return fmt.Errorf("insert experiment run: %w", err)
 		}
 
 		if _, err := tx.Exec(ctx, `
@@ -1550,10 +1710,128 @@ func (s *Store) CreateExperimentWithRun(ctx context.Context, params CreateExperi
 		return nil
 	})
 	if err != nil {
-		return Experiment{}, ExperimentRun{}, false, err
+		return Experiment{}, false, err
 	}
 
-	return experiment, run, created, nil
+	return experiment, created, nil
+}
+
+func (s *Store) CreateExperimentRun(ctx context.Context, params CreateExperimentRunParams) (ExperimentRun, error) {
+	if s.db == nil {
+		return ExperimentRun{}, fmt.Errorf("database not configured")
+	}
+
+	var run ExperimentRun
+	err := s.db.QueryRow(ctx, `
+		INSERT INTO experiment_runs (
+			experiment_id,
+			parent_run_id,
+			provider_name,
+			provider_run_id,
+			status,
+			code_ref,
+			dataset_refs,
+			environment_ref,
+			seed,
+			config,
+			workspace_uri,
+			failure_summary,
+			provider_metadata
+		) VALUES (
+			$1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
+		)
+		RETURNING
+			id::text,
+			experiment_id::text,
+			CASE WHEN parent_run_id IS NULL THEN NULL ELSE parent_run_id::text END,
+			provider_name,
+			COALESCE(provider_run_id, ''),
+			status,
+			workspace_uri,
+			failure_summary
+	`,
+		params.ExperimentID,
+		nullableStringPtr(params.ParentRunID),
+		params.ProviderName,
+		nullableString(params.ProviderRunID),
+		params.RunStatus,
+		params.CodeRef,
+		params.DatasetRefsJSON,
+		params.EnvironmentRef,
+		params.Seed,
+		params.RunConfigJSON,
+		params.WorkspaceURI,
+		params.FailureSummary,
+		coalesceJSON(params.ProviderMetadataJSON, json.RawMessage(`{}`)),
+	).Scan(
+		&run.ID,
+		&run.ExperimentID,
+		&run.ParentRunID,
+		&run.ProviderName,
+		&run.ProviderRunID,
+		&run.Status,
+		&run.WorkspaceURI,
+		&run.FailureSummary,
+	)
+	if err != nil {
+		return ExperimentRun{}, fmt.Errorf("create experiment run: %w", err)
+	}
+
+	return run, nil
+}
+
+func (s *Store) UpdateExperimentRunLaunch(ctx context.Context, params UpdateExperimentRunLaunchParams) error {
+	if s.db == nil {
+		return fmt.Errorf("database not configured")
+	}
+
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			UPDATE experiment_runs
+			SET provider_run_id = $3,
+				status = $4,
+				code_ref = $5,
+				dataset_refs = $6,
+				environment_ref = $7,
+				seed = $8,
+				config = $9,
+				workspace_uri = $10,
+				provider_metadata = $11,
+				updated_at = NOW()
+			WHERE id = $1::uuid
+			  AND experiment_id = $2::uuid
+		`,
+			params.RunID,
+			params.ExperimentID,
+			nullableString(params.ProviderRunID),
+			params.Status,
+			params.CodeRef,
+			params.DatasetRefsJSON,
+			params.EnvironmentRef,
+			params.Seed,
+			params.RunConfigJSON,
+			params.WorkspaceURI,
+			coalesceJSON(params.ProviderMetadataJSON, json.RawMessage(`{}`)),
+		); err != nil {
+			return fmt.Errorf("update experiment run launch: %w", err)
+		}
+
+		if _, err := tx.Exec(ctx, `
+			UPDATE experiments
+			SET status = $2,
+				updated_at = NOW()
+			WHERE id = $1::uuid
+		`, params.ExperimentID, translateExperimentStatus(params.Status)); err != nil {
+			return fmt.Errorf("update experiment launch status: %w", err)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	return nil
 }
 
 func (s *Store) ListEngineerSyncCandidates(ctx context.Context, limit int) ([]EngineerSyncCandidate, error) {
@@ -1570,7 +1848,8 @@ func (s *Store) ListEngineerSyncCandidates(ctx context.Context, limit int) ([]En
 			er.id::text,
 			er.provider_name,
 			COALESCE(er.provider_run_id, ''),
-			er.status
+			er.status,
+			er.workspace_uri
 		FROM experiment_runs er
 		JOIN experiments e ON e.id = er.experiment_id
 		WHERE er.status IN ('queued', 'starting', 'running')
@@ -1594,6 +1873,7 @@ func (s *Store) ListEngineerSyncCandidates(ctx context.Context, limit int) ([]En
 			&candidate.ProviderName,
 			&candidate.ProviderRunID,
 			&candidate.Status,
+			&candidate.WorkspaceURI,
 		); err != nil {
 			return nil, fmt.Errorf("scan engineer sync candidate: %w", err)
 		}
@@ -1620,18 +1900,21 @@ func (s *Store) ApplyExperimentRunSync(ctx context.Context, params ApplyExperime
 				cost_cents = $4,
 				started_at = COALESCE($5, started_at),
 				finished_at = $6,
+				failure_summary = $7,
+				provider_metadata = $8,
 				updated_at = NOW()
 			WHERE id = $1::uuid
-		`, params.RunID, params.Status, params.MetricsJSON, params.CostCents, params.StartedAt, params.FinishedAt); err != nil {
+		`,
+			params.RunID,
+			params.Status,
+			coalesceJSON(params.MetricsJSON, json.RawMessage(`{}`)),
+			params.CostCents,
+			params.StartedAt,
+			params.FinishedAt,
+			params.FailureSummary,
+			coalesceJSON(params.ProviderMetadataJSON, json.RawMessage(`{}`)),
+		); err != nil {
 			return fmt.Errorf("update experiment run: %w", err)
-		}
-
-		experimentStatus := params.Status
-		switch params.Status {
-		case "starting", "running":
-			experimentStatus = "running"
-		case "timed_out":
-			experimentStatus = "failed"
 		}
 
 		if _, err := tx.Exec(ctx, `
@@ -1639,7 +1922,7 @@ func (s *Store) ApplyExperimentRunSync(ctx context.Context, params ApplyExperime
 			SET status = $2,
 				updated_at = NOW()
 			WHERE id = $1::uuid
-		`, params.ExperimentID, experimentStatus); err != nil {
+		`, params.ExperimentID, translateExperimentStatus(params.Status)); err != nil {
 			return fmt.Errorf("update experiment status: %w", err)
 		}
 
@@ -1650,6 +1933,103 @@ func (s *Store) ApplyExperimentRunSync(ctx context.Context, params ApplyExperime
 	}
 
 	return nil
+}
+
+func (s *Store) GetExperimentDetail(ctx context.Context, experimentID string) (ExperimentDetail, error) {
+	if s.db == nil {
+		return ExperimentDetail{}, fmt.Errorf("database not configured")
+	}
+
+	var detail ExperimentDetail
+	err := s.db.QueryRow(ctx, `
+		SELECT
+			id::text,
+			proposal_id::text,
+			thread_id::text,
+			name,
+			objective,
+			template_name,
+			status,
+			budget_cents
+		FROM experiments
+		WHERE id = $1::uuid
+	`, experimentID).Scan(
+		&detail.Experiment.ID,
+		&detail.Experiment.ProposalID,
+		&detail.Experiment.ThreadID,
+		&detail.Experiment.Name,
+		&detail.Experiment.Objective,
+		&detail.Experiment.TemplateName,
+		&detail.Experiment.Status,
+		&detail.Experiment.BudgetCents,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ExperimentDetail{}, ErrExperimentNotFound
+		}
+		return ExperimentDetail{}, fmt.Errorf("get experiment detail: %w", err)
+	}
+
+	rows, err := s.db.Query(ctx, `
+		SELECT
+			id::text,
+			CASE WHEN parent_run_id IS NULL THEN NULL ELSE parent_run_id::text END,
+			provider_name,
+			COALESCE(provider_run_id, ''),
+			status,
+			code_ref,
+			environment_ref,
+			workspace_uri,
+			failure_summary,
+			cost_cents,
+			seed,
+			metrics,
+			provider_metadata,
+			started_at,
+			finished_at,
+			created_at,
+			updated_at
+		FROM experiment_runs
+		WHERE experiment_id = $1::uuid
+		ORDER BY created_at DESC
+	`, experimentID)
+	if err != nil {
+		return ExperimentDetail{}, fmt.Errorf("query experiment runs: %w", err)
+	}
+	defer rows.Close()
+
+	detail.Runs = make([]ExperimentRunDetail, 0)
+	for rows.Next() {
+		var run ExperimentRunDetail
+		if err := rows.Scan(
+			&run.ID,
+			&run.ParentRunID,
+			&run.ProviderName,
+			&run.ProviderRunID,
+			&run.Status,
+			&run.CodeRef,
+			&run.EnvironmentRef,
+			&run.WorkspaceURI,
+			&run.FailureSummary,
+			&run.CostCents,
+			&run.Seed,
+			&run.MetricsJSON,
+			&run.ProviderMetadata,
+			&run.StartedAt,
+			&run.FinishedAt,
+			&run.CreatedAt,
+			&run.UpdatedAt,
+		); err != nil {
+			return ExperimentDetail{}, fmt.Errorf("scan experiment run detail: %w", err)
+		}
+		detail.Runs = append(detail.Runs, run)
+	}
+
+	if err := rows.Err(); err != nil {
+		return ExperimentDetail{}, fmt.Errorf("iterate experiment runs: %w", err)
+	}
+
+	return detail, nil
 }
 
 func (s *Store) InsertDiscoveryEntry(ctx context.Context, params InsertDiscoveryEntryParams) error {
@@ -2370,6 +2750,30 @@ func nullableStringPtr(value *string) any {
 		return nil
 	}
 	return *value
+}
+
+func coalesceJSON(value json.RawMessage, fallback json.RawMessage) json.RawMessage {
+	if len(value) == 0 {
+		return fallback
+	}
+	return value
+}
+
+func translateExperimentStatus(status string) string {
+	switch status {
+	case "starting", "running":
+		return "running"
+	case "queued":
+		return "queued"
+	case "succeeded":
+		return "succeeded"
+	case "failed", "timed_out":
+		return "failed"
+	case "cancelled":
+		return "cancelled"
+	default:
+		return "queued"
+	}
 }
 
 func (s *Store) upsertResearchItem(ctx context.Context, tx pgx.Tx, params UpsertResearchItemParams) (string, error) {

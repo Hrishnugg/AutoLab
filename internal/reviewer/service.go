@@ -8,6 +8,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/Hrishnugg/AutoLab/internal/llmtrace"
 	"github.com/Hrishnugg/AutoLab/internal/providers"
 	"github.com/Hrishnugg/AutoLab/internal/research"
 )
@@ -155,6 +156,11 @@ func (s *Service) buildReviewWithProvider(ctx context.Context, candidate researc
 		return research.UpsertProposalReviewParams{}, fmt.Errorf("review proposal: %w", err)
 	}
 
+	llmRunID, err := llmtrace.Persist(ctx, s.research, reviewerPromptVersionParams(), review.Call)
+	if err != nil {
+		return research.UpsertProposalReviewParams{}, fmt.Errorf("persist reviewer llm trace: %w", err)
+	}
+
 	scoresJSON, err := json.Marshal(review.Scores)
 	if err != nil {
 		return research.UpsertProposalReviewParams{}, fmt.Errorf("marshal review scores: %w", err)
@@ -180,6 +186,7 @@ func (s *Service) buildReviewWithProvider(ctx context.Context, candidate researc
 		Recommendation:        review.Recommendation,
 		ReasoningJSON:         reasoningJSON,
 		DisagreementFlagsJSON: disagreementJSON,
+		LLMRunID:              llmRunID,
 	}, nil
 }
 
@@ -243,6 +250,30 @@ func reviewDocument(uri, kind, contentType, label string) *providers.DocumentAtt
 		URI:         uri,
 		ContentType: contentType,
 		Label:       label,
+	}
+}
+
+func reviewerPromptVersionParams() research.EnsurePromptVersionParams {
+	outputSchemaJSON, _ := json.Marshal(map[string]any{
+		"type": "proposal_review",
+		"fields": []string{
+			"recommendation",
+			"axis_score",
+			"summary",
+			"checks",
+			"disagreement_flags",
+			"scores",
+			"reasoning",
+		},
+	})
+
+	return research.EnsurePromptVersionParams{
+		Name:             "reviewer-proposal-analysis",
+		Role:             "reviewer",
+		Version:          "v1",
+		Template:         "Review a proposal on a single axis and return structured review JSON.",
+		OutputSchemaJSON: outputSchemaJSON,
+		Status:           "active",
 	}
 }
 

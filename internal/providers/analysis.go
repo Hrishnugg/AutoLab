@@ -43,6 +43,7 @@ type ScoutAssessment struct {
 	Confidence        float64
 	Signals           map[string]any
 	Explanation       map[string]any
+	Call              *AnalysisCall
 }
 
 type ProposalPhase struct {
@@ -91,6 +92,7 @@ type ProposalDraft struct {
 	ExpectedRuntime string
 	GPUClass        string
 	Risks           []string
+	Call            *AnalysisCall
 }
 
 type ProposalReviewRequest struct {
@@ -123,6 +125,20 @@ type ProposalReviewResult struct {
 	DisagreementFlags map[string]any
 	Scores            map[string]any
 	Reasoning         map[string]any
+	Call              *AnalysisCall
+}
+
+type AnalysisCall struct {
+	ModelProvider    string
+	ModelName        string
+	InputTokens      int
+	OutputTokens     int
+	LatencyMs        int
+	RequestPayload   map[string]any
+	ResponsePayload  map[string]any
+	StructuredOutput map[string]any
+	Status           string
+	Error            string
 }
 
 type AnalysisProvider interface {

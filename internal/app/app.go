@@ -54,6 +54,8 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	var reviewerRunner reviewer.Runner
 	var engineerDispatcher engineer.Dispatcher
 	var engineerSyncer engineer.Syncer
+	var engineerReader engineer.Reader
+	var engineerController engineer.Controller
 	var chroniclerRunner chronicler.Runner
 	var manifestRebuilder manifests.Rebuilder
 	var memoryEmbedder memory.Embedder
@@ -62,11 +64,30 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	if db != nil {
 		researchStore = research.NewStore(db)
 		artifactStore := storage.NewLocalStore(cfg.ArtifactsDir)
-		analysisRegistry := providers.NewAnalysisRegistry(
+		analysisProviders := []providers.AnalysisProvider{
 			providers.NewMockAnalysisProvider(),
-		)
+		}
+		if cfg.OpenAIAPIKey != "" {
+			analysisProviders = append(analysisProviders, providers.NewOpenAIAnalysisProvider(
+				cfg.OpenAIAPIKey,
+				cfg.OpenAIAPIBaseURL,
+				cfg.OpenAIAnalysisModel,
+				cfg.OpenAIAnalysisTimeout,
+			))
+		}
+		analysisRegistry := providers.NewAnalysisRegistry(analysisProviders...)
 		providerRegistry := providers.NewRegistry(
 			providers.NewMockProvider(),
+			providers.NewLocalPythonProvider(cfg.LocalPythonBin, cfg.LocalExecTimeout),
+			providers.NewModalProvider(providers.ModalConfig{
+				TokenID:     cfg.ModalTokenID,
+				TokenSecret: cfg.ModalTokenSecret,
+				Environment: cfg.ModalEnvironment,
+				AppName:     cfg.ModalAppName,
+				BaseImage:   cfg.ModalBaseImage,
+				CPU:         cfg.ModalCPU,
+				MemoryMiB:   cfg.ModalMemoryMiB,
+			}),
 		)
 		analysisProvider, err := analysisRegistry.Get(cfg.DefaultAnalysisProvider)
 		if err != nil {
@@ -90,9 +111,19 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		scoutRunner = scout.NewService(logger, researchStore, analysisProvider)
 		architectRunner = architect.NewService(logger, researchStore, analysisProvider)
 		reviewerRunner = reviewer.NewService(logger, researchStore, analysisProvider)
-		engineerService := engineer.NewService(logger, researchStore, providerRegistry, artifactStore, cfg.DefaultComputeProvider)
+		engineerService := engineer.NewService(logger, researchStore, providerRegistry, artifactStore, engineer.ServiceConfig{
+			WorkspacesDir:                cfg.WorkspacesDir,
+			DefaultProvider:              cfg.DefaultComputeProvider,
+			DefaultModalBaseImage:        cfg.ModalBaseImage,
+			DefaultNetworkPolicy:         engineer.NetworkPolicyRestricted,
+			LocalExecTimeout:             cfg.LocalExecTimeout,
+			LocalPromotionMaxRuntime:     cfg.LocalPromotionMaxRuntime,
+			LocalPromotionMaxBudgetCents: cfg.LocalPromotionMaxBudgetCents,
+		})
 		engineerDispatcher = engineerService
 		engineerSyncer = engineerService
+		engineerReader = engineerService
+		engineerController = engineerService
 		chroniclerRunner = chronicler.NewService(logger, researchStore, artifactStore)
 		manifestRebuilder = manifests.NewService(logger, researchStore, artifactStore)
 		memoryService := memory.NewService(researchStore)
@@ -123,7 +154,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 
 	handler := api.NewHandler(logger, func(ctx context.Context) error {
 		return postgres.Ready(ctx, db)
-	}, db, arxivSyncer, fullTextHydrator, researchStore, scoutRunner, architectRunner, reviewerRunner, engineerDispatcher, engineerSyncer, chroniclerRunner, manifestRebuilder, memoryEmbedder, memorySearcher)
+	}, db, arxivSyncer, fullTextHydrator, researchStore, scoutRunner, architectRunner, reviewerRunner, engineerDispatcher, engineerSyncer, engineerReader, engineerController, chroniclerRunner, manifestRebuilder, memoryEmbedder, memorySearcher)
 
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,

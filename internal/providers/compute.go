@@ -2,40 +2,99 @@ package providers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 )
 
-type ComputeProvider interface {
-	Name() string
-	LaunchRun(context.Context, RunSpec) (ProviderRun, error)
-	GetRun(context.Context, string) (ProviderRunStatus, error)
-	CancelRun(context.Context, string) error
+var ErrPauseUnsupported = errors.New("pause unsupported")
+
+type PreflightError struct {
+	Message string
+	Err     error
 }
 
-type RunSpec struct {
-	ExperimentID string
-	ProposalID   string
-	ThreadID     string
-	TemplateName string
-	BudgetCents  int64
-	Spec         map[string]any
+func (e *PreflightError) Error() string {
+	if e == nil {
+		return "preflight failed"
+	}
+	if e.Message != "" && e.Err != nil {
+		return fmt.Sprintf("%s: %v", e.Message, e.Err)
+	}
+	if e.Message != "" {
+		return e.Message
+	}
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return "preflight failed"
+}
+
+func (e *PreflightError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+func IsPreflightError(err error) bool {
+	var target *PreflightError
+	return errors.As(err, &target)
+}
+
+type ProviderCapabilities struct {
+	SupportsPause           bool
+	SupportsLocalWorkspaces bool
+	SupportsRemoteExecution bool
+}
+
+type ComputeProvider interface {
+	Name() string
+	Capabilities() ProviderCapabilities
+	LaunchRun(context.Context, MaterializedRunSpec) (ProviderRun, error)
+	GetRun(context.Context, string) (ProviderRunStatus, error)
+	CancelRun(context.Context, string) error
+	PauseRun(context.Context, string) error
+}
+
+type MaterializedRunSpec struct {
+	RunID           string
+	ExperimentID    string
+	ProposalID      string
+	ThreadID        string
+	TemplateName    string
+	WorkspacePath   string
+	BaseImage       string
+	Command         []string
+	Environment     map[string]string
+	CPU             float64
+	MemoryMiB       int
+	GPU             string
+	Timeout         time.Duration
+	BudgetCents     int64
+	NetworkPolicy   string
+	SecretRefs      []string
+	ExpectedOutputs []string
+	Spec            map[string]any
 }
 
 type ProviderRun struct {
 	ProviderRunID string
 	Status        string
+	Metadata      map[string]any
 }
 
 type ProviderRunStatus struct {
-	ProviderRunID string
-	Status        string
-	Metrics       map[string]any
-	CostCents     int64
-	StartedAt     *time.Time
-	FinishedAt    *time.Time
-	LogPayload    map[string]any
-	Summary       string
+	ProviderRunID    string
+	Status           string
+	Metrics          map[string]any
+	CostCents        int64
+	StartedAt        *time.Time
+	FinishedAt       *time.Time
+	LogPayload       map[string]any
+	Summary          string
+	FailureSummary   string
+	ProviderMetadata map[string]any
 }
 
 type Registry struct {

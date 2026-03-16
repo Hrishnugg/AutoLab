@@ -3,14 +3,14 @@ package engineer
 import (
 	"encoding/json"
 	"testing"
-
-	"github.com/Hrishnugg/AutoLab/internal/research"
+	"time"
 )
 
 func TestEstimateBudgetCents(t *testing.T) {
 	smallJSON, _ := json.Marshal(map[string]any{"tier": "small"})
 	mediumJSON, _ := json.Marshal(map[string]any{"tier": "medium"})
 	largeJSON, _ := json.Marshal(map[string]any{"tier": "large"})
+	explicitJSON, _ := json.Marshal(map[string]any{"budget_cents": 9876})
 
 	if got := estimateBudgetCents(smallJSON); got != 1500 {
 		t.Fatalf("expected 1500, got %d", got)
@@ -21,27 +21,91 @@ func TestEstimateBudgetCents(t *testing.T) {
 	if got := estimateBudgetCents(largeJSON); got != 10000 {
 		t.Fatalf("expected 10000, got %d", got)
 	}
+	if got := estimateBudgetCents(explicitJSON); got != 9876 {
+		t.Fatalf("expected explicit budget, got %d", got)
+	}
 }
 
-func TestBuildRunArtifacts(t *testing.T) {
-	service := NewService(nil, nil, nil, nil, "mock")
-
-	computeEstimateJSON, _ := json.Marshal(map[string]any{"tier": "small"})
-	spec, experimentSpec, runConfig, datasetRefs, budget, err := service.buildRunArtifacts(research.EngineerDispatchCandidate{
-		ProposalID:          "proposal-1",
-		ThreadID:            "thread-1",
-		ProposalTitle:       "Proposal title",
-		ProposalSummary:     "Proposal summary",
-		Hypothesis:          "Hypothesis",
-		ComputeEstimateJSON: computeEstimateJSON,
+func TestValidateRunSpecChoosesLocalForSmallRun(t *testing.T) {
+	result, err := validateRunSpec(RunSpec{
+		TemplateName:  "paper_reproduction_v1",
+		ExecutionMode: ExecutionModeAuto,
+		BaseImage:     "python:3.11-slim",
+		Command:       []string{"python", "template/main.py"},
+		CPU:           2,
+		MemoryMiB:     4096,
+		GPU:           "cpu",
+		Timeout:       "20m",
+		BudgetCents:   1500,
+		NetworkPolicy: NetworkPolicyRestricted,
+	}, TemplateManifest{
+		Name:          "paper_reproduction_v1",
+		SupportsLocal: true,
+		SupportsModal: true,
+	}, ServiceConfig{
+		DefaultModalBaseImage:        "python:3.11-slim",
+		DefaultNetworkPolicy:         NetworkPolicyRestricted,
+		LocalPromotionMaxRuntime:     30 * time.Minute,
+		LocalPromotionMaxBudgetCents: 2500,
 	})
 	if err != nil {
-		t.Fatalf("buildRunArtifacts returned error: %v", err)
+		t.Fatalf("validateRunSpec returned error: %v", err)
 	}
-	if spec.TemplateName == "" || len(experimentSpec) == 0 || len(runConfig) == 0 || len(datasetRefs) == 0 {
-		t.Fatal("expected populated run artifacts")
+	if result.Resolved.ExecutionMode != ExecutionModeLocalPython {
+		t.Fatalf("expected local_python, got %s", result.Resolved.ExecutionMode)
 	}
-	if budget != 1500 {
-		t.Fatalf("expected small budget, got %d", budget)
+}
+
+func TestValidateRunSpecChoosesModalForLargeRun(t *testing.T) {
+	result, err := validateRunSpec(RunSpec{
+		TemplateName:  "paper_reproduction_v1",
+		ExecutionMode: ExecutionModeAuto,
+		BaseImage:     "python:3.11-slim",
+		Command:       []string{"python", "template/main.py"},
+		CPU:           8,
+		MemoryMiB:     16384,
+		GPU:           "A100",
+		Timeout:       "2h",
+		BudgetCents:   10000,
+		NetworkPolicy: NetworkPolicyRestricted,
+	}, TemplateManifest{
+		Name:          "paper_reproduction_v1",
+		SupportsLocal: true,
+		SupportsModal: true,
+	}, ServiceConfig{
+		DefaultModalBaseImage:        "python:3.11-slim",
+		DefaultNetworkPolicy:         NetworkPolicyRestricted,
+		LocalPromotionMaxRuntime:     30 * time.Minute,
+		LocalPromotionMaxBudgetCents: 2500,
+	})
+	if err != nil {
+		t.Fatalf("validateRunSpec returned error: %v", err)
+	}
+	if result.Resolved.ExecutionMode != ExecutionModeModal {
+		t.Fatalf("expected modal, got %s", result.Resolved.ExecutionMode)
+	}
+}
+
+func TestValidateRunSpecRejectsDisallowedBaseImage(t *testing.T) {
+	_, err := validateRunSpec(RunSpec{
+		TemplateName:  "paper_reproduction_v1",
+		ExecutionMode: ExecutionModeModal,
+		BaseImage:     "ubuntu:latest",
+		Command:       []string{"python", "template/main.py"},
+		CPU:           2,
+		MemoryMiB:     4096,
+		Timeout:       "20m",
+		BudgetCents:   1500,
+		NetworkPolicy: NetworkPolicyRestricted,
+	}, TemplateManifest{
+		Name:          "paper_reproduction_v1",
+		SupportsLocal: true,
+		SupportsModal: true,
+	}, ServiceConfig{
+		DefaultModalBaseImage: "python:3.11-slim",
+		DefaultNetworkPolicy:  NetworkPolicyRestricted,
+	})
+	if err == nil {
+		t.Fatal("expected validation error for disallowed base image")
 	}
 }

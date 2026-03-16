@@ -44,6 +44,22 @@ Relevant env vars:
 - `MEMORY_EMBED_LIMIT`
 - `DEFAULT_ANALYSIS_PROVIDER`
 - `DEFAULT_COMPUTE_PROVIDER`
+- `OPENAI_API_KEY`
+- `OPENAI_API_BASE_URL`
+- `OPENAI_ANALYSIS_MODEL`
+- `OPENAI_ANALYSIS_TIMEOUT`
+- `MODAL_TOKEN_ID`
+- `MODAL_TOKEN_SECRET`
+- `MODAL_ENVIRONMENT`
+- `MODAL_APP_NAME`
+- `MODAL_BASE_IMAGE`
+- `MODAL_CPU`
+- `MODAL_MEMORY_MIB`
+- `WORKSPACES_DIR`
+- `LOCAL_PYTHON_BIN`
+- `LOCAL_EXEC_TIMEOUT`
+- `LOCAL_PROMOTION_MAX_RUNTIME`
+- `LOCAL_PROMOTION_MAX_BUDGET_CENTS`
 
 ### Adminer
 
@@ -73,9 +89,12 @@ The local Compose stack includes Adminer for database inspection.
 - `GET /api/v1/reports`
 - `GET /api/v1/proposal-reviews`
 - `GET /api/v1/experiments`
+- `GET /api/v1/experiments/{id}`
 - `GET /api/v1/discovery`
 - `GET /api/v1/memory/search`
 - `GET /api/v1/manifests/current`
+- `POST /api/v1/experiments/{id}/cancel`
+- `POST /api/v1/experiments/{id}/pause`
 - `POST /api/v1/admin/ingest/arxiv`
 - `POST /api/v1/admin/scout/run`
 - `POST /api/v1/admin/architect/run`
@@ -103,8 +122,8 @@ Scout discovery is now split conceptually:
 - `POST /api/v1/admin/architect/run` converts `scout_recommendation='propose'` items into draft proposals and seed threads
 - `POST /api/v1/admin/review/run` adds council-lite heuristic reviews and moves draft proposals to `under_review`
 - `POST /api/v1/admin/proposals/{id}/approve` performs the first manual approval step and marks a proposal `approved`
-- `POST /api/v1/admin/engineer/dispatch` creates experiments plus provider-backed run records from approved proposals
-- `POST /api/v1/admin/engineer/sync` syncs active runs into metrics, eval-log artifacts, and discovery entries
+- `POST /api/v1/admin/engineer/dispatch` now creates the experiment row first, materializes a per-run workspace under `WORKSPACES_DIR`, stores a `workspace_manifest` artifact, and auto-routes the run to `local_python` or `modal`
+- `POST /api/v1/admin/engineer/sync` syncs active runs into metrics, run-summary/stdout/stderr/eval-log artifacts, patch bundles, and discovery entries
 - `POST /api/v1/admin/chronicler/run` converts succeeded experiments into published reports and report artifacts
 - `POST /api/v1/admin/manifests/rebuild` rebuilds the current global manifest from reports and discovery entries
 - `GET /api/v1/discovery` shows the discovery board stream, including Engineer results
@@ -117,4 +136,36 @@ The planning layer now uses a provider-backed structured-analysis interface:
 - Architect uses the same provider contract to draft thread/proposal content
 - Reviewer uses the provider contract to generate proposal-review judgments
 
-The default local provider is `mock`, which keeps the system deterministic while preserving the interface needed for real document-capable model providers later.
+Engineer now uses a two-tier execution model:
+
+- `local_python` for fast workspace execution, smoke tests, and lightweight reproductions
+- `modal` for heavier runs when the compute estimate exceeds local thresholds
+- `mock` remains available for tests
+
+The workspace contract is fixed per run:
+
+- `.data/workspaces/<experiment-id>/<run-id>/manifest.json`
+- `.data/workspaces/<experiment-id>/<run-id>/template/`
+- `.data/workspaces/<experiment-id>/<run-id>/.venv/`
+- `.data/workspaces/<experiment-id>/<run-id>/inputs/`
+- `.data/workspaces/<experiment-id>/<run-id>/outputs/`
+- `.data/workspaces/<experiment-id>/<run-id>/logs/`
+- `.data/workspaces/<experiment-id>/<run-id>/patches/`
+
+Modal is optional in local development. The provider now uses the official SDK/client flow, which reads `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`, `MODAL_ENVIRONMENT`, or `~/.modal.toml`. If Modal auth is not configured, only runs that route to `local_python` will execute successfully.
+
+Engineer dispatch now also uses a strict run-spec validation layer:
+
+- the agent-facing run spec includes execution mode, base image, command, CPU, memory, GPU, timeout, budget, network policy, secrets, mounts, and expected outputs
+- the control plane validates and normalizes that spec before launch
+- both the original run spec and the resolved validated run spec are persisted in experiment config / provider metadata
+- launch always uses the resolved spec, not the raw requested one
+- the shared Modal app remains infrastructure policy; per-run isolation happens at the sandbox level
+
+There is now also a real OpenAI analysis provider behind the same interface. When `DEFAULT_ANALYSIS_PROVIDER=openai` and `OPENAI_API_KEY` is set, Scout/Architect/Reviewer can send structured Responses API requests and attach local `source_pdf` artifacts as Base64 `input_file` parts.
+
+Every provider-backed Scout, Architect, and Reviewer call now persists trace data in:
+
+- `prompt_versions`
+- `llm_runs`
+- `proposal_reviews.llm_run_id` for reviewer decisions
