@@ -37,8 +37,12 @@ func TestOpenAIAnalysisProviderAnalyzeResearchItem(t *testing.T) {
 		if err := json.Unmarshal(body, &payload); err != nil {
 			t.Fatalf("decode request body: %v", err)
 		}
-		if payload["model"] != "gpt-4o-mini" {
+		if payload["model"] != "gpt-5.4" {
 			t.Fatalf("unexpected model %v", payload["model"])
+		}
+		reasoning := payload["reasoning"].(map[string]any)
+		if reasoning["effort"] != "medium" {
+			t.Fatalf("unexpected reasoning effort %v", reasoning["effort"])
 		}
 
 		input := payload["input"].([]any)
@@ -62,7 +66,7 @@ func TestOpenAIAnalysisProviderAnalyzeResearchItem(t *testing.T) {
 		w.Header().Set("openai-processing-ms", "321")
 		_, _ = w.Write([]byte(`{
 			"id":"resp_123",
-			"model":"gpt-4o-mini",
+			"model":"gpt-5.4",
 			"usage":{"input_tokens":111,"output_tokens":27},
 			"output":[
 				{
@@ -79,7 +83,7 @@ func TestOpenAIAnalysisProviderAnalyzeResearchItem(t *testing.T) {
 	}))
 	defer server.Close()
 
-	provider := NewOpenAIAnalysisProvider("test-key", server.URL, "gpt-4o-mini", 5*time.Second)
+	provider := NewOpenAIAnalysisProvider("test-key", server.URL, "gpt-5.4", "medium", 5*time.Second)
 	assessment, err := provider.AnalyzeResearchItem(context.Background(), ScoutAnalysisRequest{
 		ResearchItemID:  "item-1",
 		Source:          "arxiv",
@@ -111,7 +115,7 @@ func TestOpenAIAnalysisProviderAPIError(t *testing.T) {
 	}))
 	defer server.Close()
 
-	provider := NewOpenAIAnalysisProvider("bad-key", server.URL, "gpt-4o-mini", 5*time.Second)
+	provider := NewOpenAIAnalysisProvider("bad-key", server.URL, "gpt-5.4", "none", 5*time.Second)
 	_, err := provider.ReviewProposal(context.Background(), ProposalReviewRequest{
 		ProposalID:    "proposal-1",
 		ProposalTitle: "Proposal",
@@ -119,5 +123,51 @@ func TestOpenAIAnalysisProviderAPIError(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "invalid api key") {
 		t.Fatalf("expected api key error, got %v", err)
+	}
+}
+
+func TestOpenAIAnalysisProviderSkipsReasoningForNonGPT5Models(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatalf("read request body: %v", err)
+		}
+
+		var payload map[string]any
+		if err := json.Unmarshal(body, &payload); err != nil {
+			t.Fatalf("decode request body: %v", err)
+		}
+		if _, ok := payload["reasoning"]; ok {
+			t.Fatal("did not expect reasoning block for non-gpt-5 model")
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"id":"resp_123",
+			"model":"gpt-4o-mini",
+			"usage":{"input_tokens":11,"output_tokens":7},
+			"output":[
+				{
+					"type":"message",
+					"content":[
+						{
+							"type":"output_text",
+							"text":"{\"recommendation\":\"approve\",\"axis_score\":82,\"summary\":\"Looks good.\",\"checks\":[\"ok\"],\"disagreement_flags\":{\"needs_human_check\":false},\"scores\":{\"axis_score\":82},\"reasoning\":{\"provider\":\"openai\"}}"
+						}
+					]
+				}
+			]
+		}`))
+	}))
+	defer server.Close()
+
+	provider := NewOpenAIAnalysisProvider("test-key", server.URL, "gpt-4o-mini", "high", 5*time.Second)
+	_, err := provider.ReviewProposal(context.Background(), ProposalReviewRequest{
+		ProposalID:    "proposal-1",
+		ProposalTitle: "Proposal",
+		PrimaryAxis:   "feasibility",
+	})
+	if err != nil {
+		t.Fatalf("ReviewProposal returned error: %v", err)
 	}
 }

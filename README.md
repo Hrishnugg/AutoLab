@@ -34,6 +34,7 @@ The app now supports a built-in background discovery loop. When enabled, it will
 
 Relevant env vars:
 
+- `HTTP_REQUEST_TIMEOUT`
 - `ENABLE_BACKGROUND_JOBS`
 - `DISCOVERY_INTERVAL`
 - `DISCOVERY_RUN_ON_STARTUP`
@@ -47,6 +48,7 @@ Relevant env vars:
 - `OPENAI_API_KEY`
 - `OPENAI_API_BASE_URL`
 - `OPENAI_ANALYSIS_MODEL`
+- `OPENAI_ANALYSIS_REASONING_EFFORT`
 - `OPENAI_ANALYSIS_TIMEOUT`
 - `MODAL_TOKEN_ID`
 - `MODAL_TOKEN_SECRET`
@@ -88,6 +90,8 @@ The local Compose stack includes Adminer for database inspection.
 - `GET /api/v1/proposals`
 - `GET /api/v1/reports`
 - `GET /api/v1/proposal-reviews`
+- `GET /api/v1/jobs`
+- `GET /api/v1/jobs/{id}`
 - `GET /api/v1/experiments`
 - `GET /api/v1/experiments/{id}`
 - `GET /api/v1/discovery`
@@ -136,6 +140,14 @@ The planning layer now uses a provider-backed structured-analysis interface:
 - Architect uses the same provider contract to draft thread/proposal content
 - Reviewer uses the provider contract to generate proposal-review judgments
 
+Long-running planning endpoints now run asynchronously by default:
+
+- `POST /api/v1/admin/scout/run`
+- `POST /api/v1/admin/architect/run`
+- `POST /api/v1/admin/review/run`
+
+Each returns a job handle immediately. Poll `GET /api/v1/jobs/{id}` for status and result payloads.
+
 Engineer now uses a two-tier execution model:
 
 - `local_python` for fast workspace execution, smoke tests, and lightweight reproductions
@@ -163,6 +175,16 @@ Engineer dispatch now also uses a strict run-spec validation layer:
 - the shared Modal app remains infrastructure policy; per-run isolation happens at the sandbox level
 
 There is now also a real OpenAI analysis provider behind the same interface. When `DEFAULT_ANALYSIS_PROVIDER=openai` and `OPENAI_API_KEY` is set, Scout/Architect/Reviewer can send structured Responses API requests and attach local `source_pdf` artifacts as Base64 `input_file` parts.
+
+The OpenAI path is now aligned with GPT-5.4 by default:
+
+- default analysis model is `gpt-5.4`
+- default reasoning effort is `xhigh`
+- default analysis timeout is `10m`
+- default HTTP request timeout is `15m`, so long-running GPT-5.4 planning calls are not cut off by the router
+- requests use the Responses API with `json_schema` structured outputs
+- PDF attachments are sent as `input_file` parts
+- `OPENAI_ANALYSIS_REASONING_EFFORT` supports `none`, `low`, `medium`, `high`, or `xhigh` for GPT-5-class models
 
 Every provider-backed Scout, Architect, and Reviewer call now persists trace data in:
 

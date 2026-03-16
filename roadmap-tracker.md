@@ -121,6 +121,7 @@ The final system goes beyond V1 into a continuously running autonomous research 
 - disagreement rounds
 - veto logic
 - resource allocator
+- reviewer-to-council escalation triggers for disagreement, risk, cost, or low-confidence proposals
 
 ### Research Engine
 

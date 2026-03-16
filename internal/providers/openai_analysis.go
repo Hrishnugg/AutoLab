@@ -17,26 +17,32 @@ import (
 )
 
 type OpenAIAnalysisProvider struct {
-	apiKey     string
-	baseURL    string
-	model      string
-	httpClient *http.Client
+	apiKey          string
+	baseURL         string
+	model           string
+	reasoningEffort string
+	httpClient      *http.Client
 }
 
-func NewOpenAIAnalysisProvider(apiKey, baseURL, model string, timeout time.Duration) *OpenAIAnalysisProvider {
+func NewOpenAIAnalysisProvider(apiKey, baseURL, model, reasoningEffort string, timeout time.Duration) *OpenAIAnalysisProvider {
 	baseURL = strings.TrimSpace(baseURL)
 	if baseURL == "" {
 		baseURL = "https://api.openai.com/v1"
 	}
 	model = strings.TrimSpace(model)
 	if model == "" {
-		model = "gpt-4o-mini"
+		model = "gpt-5.4"
+	}
+	reasoningEffort = strings.ToLower(strings.TrimSpace(reasoningEffort))
+	if reasoningEffort == "" {
+		reasoningEffort = "xhigh"
 	}
 
 	return &OpenAIAnalysisProvider{
-		apiKey:  strings.TrimSpace(apiKey),
-		baseURL: strings.TrimRight(baseURL, "/"),
-		model:   model,
+		apiKey:          strings.TrimSpace(apiKey),
+		baseURL:         strings.TrimRight(baseURL, "/"),
+		model:           model,
+		reasoningEffort: reasoningEffort,
 		httpClient: &http.Client{
 			Timeout: timeout,
 		},
@@ -73,6 +79,8 @@ func (p *OpenAIAnalysisProvider) AnalyzeResearchItem(ctx context.Context, req Sc
 		Attachment:   req.PDF,
 		SchemaName:   "scout_assessment",
 		Schema:       scoutStructuredSchema(),
+		ReasoningEffort: scoutReasoningEffort(p.model, p.reasoningEffort),
+		MaxOutputTokens: 1500,
 	}, &output)
 	if err != nil {
 		return ScoutAssessment{}, err
@@ -124,6 +132,8 @@ func (p *OpenAIAnalysisProvider) DraftProposal(ctx context.Context, req Proposal
 		Attachment:   req.PDF,
 		SchemaName:   "proposal_draft",
 		Schema:       proposalDraftStructuredSchema(),
+		ReasoningEffort: p.reasoningEffort,
+		MaxOutputTokens: 8000,
 	}, &output)
 	if err != nil {
 		return ProposalDraft{}, err
@@ -166,6 +176,8 @@ func (p *OpenAIAnalysisProvider) ReviewProposal(ctx context.Context, req Proposa
 		Attachment:   req.PDF,
 		SchemaName:   "proposal_review",
 		Schema:       proposalReviewStructuredSchema(),
+		ReasoningEffort: p.reasoningEffort,
+		MaxOutputTokens: 3000,
 	}, &output)
 	if err != nil {
 		return ProposalReviewResult{}, err
@@ -184,11 +196,13 @@ func (p *OpenAIAnalysisProvider) ReviewProposal(ctx context.Context, req Proposa
 }
 
 type openAIAnalysisRequest struct {
-	Instructions string
-	UserText     string
-	Attachment   *DocumentAttachment
-	SchemaName   string
-	Schema       map[string]any
+	Instructions    string
+	UserText        string
+	Attachment      *DocumentAttachment
+	SchemaName      string
+	Schema          map[string]any
+	ReasoningEffort string
+	MaxOutputTokens int
 }
 
 func (p *OpenAIAnalysisProvider) runStructuredJSON(ctx context.Context, req openAIAnalysisRequest, output any) (*AnalysisCall, error) {
@@ -229,6 +243,18 @@ func (p *OpenAIAnalysisProvider) runStructuredJSON(ctx context.Context, req open
 				"schema": req.Schema,
 			},
 		},
+	}
+	if req.MaxOutputTokens > 0 {
+		body["max_output_tokens"] = req.MaxOutputTokens
+	}
+	if supportsOpenAIReasoningEffort(p.model) {
+		effort := strings.ToLower(strings.TrimSpace(req.ReasoningEffort))
+		if effort == "" {
+			effort = p.reasoningEffort
+		}
+		body["reasoning"] = map[string]any{
+			"effort": effort,
+		}
 	}
 
 	requestBytes, err := json.Marshal(body)
@@ -291,6 +317,11 @@ func (p *OpenAIAnalysisProvider) runStructuredJSON(ctx context.Context, req open
 		call.Error = extractAPIError(responsePayload, resp.Status)
 		return nil, fmt.Errorf("openai responses api error: %s", call.Error)
 	}
+	if strings.EqualFold(strings.TrimSpace(stringValue(responsePayload["status"])), "incomplete") {
+		call.Status = "failed"
+		call.Error = "openai response incomplete before structured output was emitted"
+		return nil, fmt.Errorf("%s", call.Error)
+	}
 
 	textOutput, err := extractResponseOutputText(responsePayload)
 	if err != nil {
@@ -319,6 +350,26 @@ func (p *OpenAIAnalysisProvider) runStructuredJSON(ctx context.Context, req open
 	}
 
 	return call, nil
+}
+
+func supportsOpenAIReasoningEffort(model string) bool {
+	model = strings.ToLower(strings.TrimSpace(model))
+	return strings.HasPrefix(model, "gpt-5")
+}
+
+func scoutReasoningEffort(model, fallback string) string {
+	if !supportsOpenAIReasoningEffort(model) {
+		return ""
+	}
+
+	switch strings.ToLower(strings.TrimSpace(fallback)) {
+	case "xhigh", "high":
+		return "medium"
+	case "medium", "low", "none":
+		return strings.ToLower(strings.TrimSpace(fallback))
+	default:
+		return "medium"
+	}
 }
 
 func buildInputFile(attachment *DocumentAttachment) (map[string]any, error) {
@@ -361,6 +412,11 @@ func responseModelName(payload map[string]any, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func stringValue(value any) string {
+	text, _ := value.(string)
+	return text
 }
 
 func extractUsageInt(payload map[string]any, key string) int {
@@ -543,8 +599,8 @@ func scoutStructuredSchema() map[string]any {
 			"strategic_fit_score": scoreSchema(),
 			"final_score":         scoreSchema(),
 			"confidence":          scoreSchema(),
-			"signals":             looseObjectSchema(),
-			"explanation":         looseObjectSchema(),
+			"signals":             scoutSignalsSchema(),
+			"explanation":         scoutExplanationSchema(),
 		},
 		"required":             []string{"scout_key", "scout_label", "recommendation", "rationale", "relevance_score", "novelty_score", "urgency_score", "bridging_score", "tractability_score", "impact_score", "community_score", "strategic_fit_score", "final_score", "confidence", "signals", "explanation"},
 		"additionalProperties": false,
@@ -607,11 +663,82 @@ func proposalReviewStructuredSchema() map[string]any {
 			"axis_score":         scoreSchema(),
 			"summary":            map[string]any{"type": "string"},
 			"checks":             stringArraySchema(),
-			"disagreement_flags": looseObjectSchema(),
-			"scores":             looseObjectSchema(),
-			"reasoning":          looseObjectSchema(),
+			"disagreement_flags": reviewDisagreementSchema(),
+			"scores":             reviewScoresSchema(),
+			"reasoning":          reviewReasoningSchema(),
 		},
 		"required":             []string{"recommendation", "axis_score", "summary", "checks", "disagreement_flags", "scores", "reasoning"},
+		"additionalProperties": false,
+	}
+}
+
+func scoutSignalsSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"novelty":        map[string]any{"type": "string"},
+			"tractability":   map[string]any{"type": "string"},
+			"impact":         map[string]any{"type": "string"},
+			"community":      map[string]any{"type": "string"},
+			"strategic_fit":  map[string]any{"type": "string"},
+			"document_basis": map[string]any{"type": "string"},
+			"notes":          stringArraySchema(),
+		},
+		"required":             []string{"novelty", "tractability", "impact", "community", "strategic_fit", "document_basis", "notes"},
+		"additionalProperties": false,
+	}
+}
+
+func scoutExplanationSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"summary":       map[string]any{"type": "string"},
+			"why_now":       map[string]any{"type": "string"},
+			"biggest_risk":  map[string]any{"type": "string"},
+			"next_best_step": map[string]any{"type": "string"},
+		},
+		"required":             []string{"summary", "why_now", "biggest_risk", "next_best_step"},
+		"additionalProperties": false,
+	}
+}
+
+func reviewDisagreementSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"needs_human_check": map[string]any{"type": "boolean"},
+			"axis":              map[string]any{"type": "string"},
+			"concerns":          stringArraySchema(),
+		},
+		"required":             []string{"needs_human_check", "axis", "concerns"},
+		"additionalProperties": false,
+	}
+}
+
+func reviewScoresSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"axis_score":         scoreSchema(),
+			"taste_score":        scoreSchema(),
+			"taste_confidence":   scoreSchema(),
+			"document_readiness": scoreSchema(),
+		},
+		"required":             []string{"axis_score", "taste_score", "taste_confidence", "document_readiness"},
+		"additionalProperties": false,
+	}
+}
+
+func reviewReasoningSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"summary":    map[string]any{"type": "string"},
+			"main_tradeoff": map[string]any{"type": "string"},
+			"checks":     stringArraySchema(),
+		},
+		"required":             []string{"summary", "main_tradeoff", "checks"},
 		"additionalProperties": false,
 	}
 }

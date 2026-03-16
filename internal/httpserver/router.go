@@ -10,13 +10,16 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/api"
 )
 
-func NewRouter(handler *api.Handler) http.Handler {
+func NewRouter(handler *api.Handler, timeout time.Duration) http.Handler {
 	router := chi.NewRouter()
 
 	router.Use(middleware.RequestID)
 	router.Use(middleware.RealIP)
 	router.Use(middleware.Recoverer)
-	router.Use(middleware.Timeout(60 * time.Second))
+	if timeout <= 0 {
+		timeout = 15 * time.Minute
+	}
+	router.Use(middleware.Timeout(timeout))
 
 	router.Get("/", handler.Index)
 	router.Get("/healthz", handler.Healthz)
@@ -29,6 +32,8 @@ func NewRouter(handler *api.Handler) http.Handler {
 		r.Get("/proposals", handler.ListProposals)
 		r.Get("/reports", handler.ListReports)
 		r.Get("/proposal-reviews", handler.ListProposalReviews)
+		r.Get("/jobs", handler.ListJobs)
+		r.Get("/jobs/{id}", handler.GetJob)
 		r.Get("/experiments", handler.ListExperiments)
 		r.Get("/experiments/{id}", handler.GetExperiment)
 		r.Get("/discovery", handler.ListDiscoveryEntries)

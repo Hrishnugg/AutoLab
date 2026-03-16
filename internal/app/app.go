@@ -22,6 +22,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/httpserver"
 	"github.com/Hrishnugg/AutoLab/internal/ingest"
 	"github.com/Hrishnugg/AutoLab/internal/ingest/arxiv"
+	"github.com/Hrishnugg/AutoLab/internal/jobs"
 	"github.com/Hrishnugg/AutoLab/internal/manifests"
 	"github.com/Hrishnugg/AutoLab/internal/memory"
 	"github.com/Hrishnugg/AutoLab/internal/postgres"
@@ -60,8 +61,10 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	var manifestRebuilder manifests.Rebuilder
 	var memoryEmbedder memory.Embedder
 	var memorySearcher memory.Searcher
+	var jobManager *jobs.Manager
 	backgroundJobs := make([]func(context.Context), 0)
 	if db != nil {
+		jobManager = jobs.NewManager(logger)
 		researchStore = research.NewStore(db)
 		artifactStore := storage.NewLocalStore(cfg.ArtifactsDir)
 		analysisProviders := []providers.AnalysisProvider{
@@ -72,6 +75,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 				cfg.OpenAIAPIKey,
 				cfg.OpenAIAPIBaseURL,
 				cfg.OpenAIAnalysisModel,
+				cfg.OpenAIAnalysisReasoningEffort,
 				cfg.OpenAIAnalysisTimeout,
 			))
 		}
@@ -154,11 +158,11 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 
 	handler := api.NewHandler(logger, func(ctx context.Context) error {
 		return postgres.Ready(ctx, db)
-	}, db, arxivSyncer, fullTextHydrator, researchStore, scoutRunner, architectRunner, reviewerRunner, engineerDispatcher, engineerSyncer, engineerReader, engineerController, chroniclerRunner, manifestRebuilder, memoryEmbedder, memorySearcher)
+	}, db, arxivSyncer, fullTextHydrator, researchStore, scoutRunner, architectRunner, reviewerRunner, engineerDispatcher, engineerSyncer, engineerReader, engineerController, chroniclerRunner, manifestRebuilder, memoryEmbedder, memorySearcher, jobManager)
 
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           httpserver.NewRouter(handler),
+		Handler:           httpserver.NewRouter(handler, cfg.HTTPRequestTimeout),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

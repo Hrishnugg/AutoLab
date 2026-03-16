@@ -12,6 +12,7 @@ import (
 type Config struct {
 	AppEnv                       string
 	HTTPAddr                     string
+	HTTPRequestTimeout           time.Duration
 	DatabaseURL                  string
 	LogLevelValue                string
 	ShutdownTimeout              time.Duration
@@ -28,6 +29,7 @@ type Config struct {
 	OpenAIAPIKey                 string
 	OpenAIAPIBaseURL             string
 	OpenAIAnalysisModel          string
+	OpenAIAnalysisReasoningEffort string
 	OpenAIAnalysisTimeout        time.Duration
 	ModalTokenID                 string
 	ModalTokenSecret             string
@@ -54,6 +56,11 @@ func Load() (Config, error) {
 	shutdownTimeout, err := time.ParseDuration(envOrDefault("SHUTDOWN_TIMEOUT", "10s"))
 	if err != nil {
 		return Config{}, fmt.Errorf("parse SHUTDOWN_TIMEOUT: %w", err)
+	}
+
+	httpRequestTimeout, err := time.ParseDuration(envOrDefault("HTTP_REQUEST_TIMEOUT", "15m"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse HTTP_REQUEST_TIMEOUT: %w", err)
 	}
 
 	discoveryInterval, err := time.ParseDuration(envOrDefault("DISCOVERY_INTERVAL", "30m"))
@@ -101,9 +108,14 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("parse PDF_HTTP_TIMEOUT: %w", err)
 	}
 
-	openAIAnalysisTimeout, err := time.ParseDuration(envOrDefault("OPENAI_ANALYSIS_TIMEOUT", "90s"))
+	openAIAnalysisTimeout, err := time.ParseDuration(envOrDefault("OPENAI_ANALYSIS_TIMEOUT", "10m"))
 	if err != nil {
 		return Config{}, fmt.Errorf("parse OPENAI_ANALYSIS_TIMEOUT: %w", err)
+	}
+
+	openAIAnalysisReasoningEffort, err := parseOpenAIReasoningEffort("OPENAI_ANALYSIS_REASONING_EFFORT", "xhigh")
+	if err != nil {
+		return Config{}, err
 	}
 
 	localExecTimeout, err := time.ParseDuration(envOrDefault("LOCAL_EXEC_TIMEOUT", "45m"))
@@ -139,6 +151,7 @@ func Load() (Config, error) {
 	return Config{
 		AppEnv:                       envOrDefault("APP_ENV", "development"),
 		HTTPAddr:                     envOrDefault("HTTP_ADDR", ":8080"),
+		HTTPRequestTimeout:           httpRequestTimeout,
 		DatabaseURL:                  strings.TrimSpace(os.Getenv("DATABASE_URL")),
 		LogLevelValue:                envOrDefault("LOG_LEVEL", "info"),
 		ShutdownTimeout:              shutdownTimeout,
@@ -154,7 +167,8 @@ func Load() (Config, error) {
 		DefaultComputeProvider:       envOrDefault("DEFAULT_COMPUTE_PROVIDER", "mock"),
 		OpenAIAPIKey:                 strings.TrimSpace(os.Getenv("OPENAI_API_KEY")),
 		OpenAIAPIBaseURL:             envOrDefault("OPENAI_API_BASE_URL", "https://api.openai.com/v1"),
-		OpenAIAnalysisModel:          envOrDefault("OPENAI_ANALYSIS_MODEL", "gpt-4o-mini"),
+		OpenAIAnalysisModel:          envOrDefault("OPENAI_ANALYSIS_MODEL", "gpt-5.4"),
+		OpenAIAnalysisReasoningEffort: openAIAnalysisReasoningEffort,
 		OpenAIAnalysisTimeout:        openAIAnalysisTimeout,
 		ModalTokenID:                 strings.TrimSpace(os.Getenv("MODAL_TOKEN_ID")),
 		ModalTokenSecret:             strings.TrimSpace(os.Getenv("MODAL_TOKEN_SECRET")),
@@ -262,6 +276,20 @@ func parsePositiveFloat64(key string, fallback float64) (float64, error) {
 	}
 
 	return parsed, nil
+}
+
+func parseOpenAIReasoningEffort(key, fallback string) (string, error) {
+	value := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
+	if value == "" {
+		value = fallback
+	}
+
+	switch value {
+	case "none", "low", "medium", "high", "xhigh":
+		return value, nil
+	default:
+		return "", fmt.Errorf("%s must be one of none, low, medium, high, or xhigh", key)
+	}
 }
 
 func parseBool(key string, fallback bool) bool {

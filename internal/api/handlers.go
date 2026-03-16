@@ -20,6 +20,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/engineer"
 	"github.com/Hrishnugg/AutoLab/internal/fulltext"
 	"github.com/Hrishnugg/AutoLab/internal/ingest"
+	"github.com/Hrishnugg/AutoLab/internal/jobs"
 	"github.com/Hrishnugg/AutoLab/internal/manifests"
 	"github.com/Hrishnugg/AutoLab/internal/memory"
 	"github.com/Hrishnugg/AutoLab/internal/providers"
@@ -48,6 +49,7 @@ type Handler struct {
 	manifestRebuild  manifests.Rebuilder
 	memoryEmbed      memory.Embedder
 	memorySearch     memory.Searcher
+	jobs             *jobs.Manager
 }
 
 func NewHandler(
@@ -68,6 +70,7 @@ func NewHandler(
 	manifestRebuilder manifests.Rebuilder,
 	memoryEmbedder memory.Embedder,
 	memorySearcher memory.Searcher,
+	jobManager *jobs.Manager,
 ) *Handler {
 	return &Handler{
 		logger:           logger,
@@ -87,6 +90,7 @@ func NewHandler(
 		manifestRebuild:  manifestRebuilder,
 		memoryEmbed:      memoryEmbedder,
 		memorySearch:     memorySearcher,
+		jobs:             jobManager,
 	}
 }
 
@@ -792,17 +796,19 @@ func (h *Handler) RunScout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var request scout.RunRequest
-	if r.Body != nil {
-		defer r.Body.Close()
-		decoder := json.NewDecoder(r.Body)
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{
-				"error": "invalid_json",
-			})
-			return
-		}
+	request, async, ok := decodeScoutRunRequest(w, r)
+	if !ok {
+		return
+	}
+
+	if async && h.jobs != nil {
+		job := h.jobs.Submit("scout.run", func(ctx context.Context) (any, error) {
+			return h.scout.Run(ctx, request)
+		})
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"job": job,
+		})
+		return
 	}
 
 	result, err := h.scout.Run(r.Context(), request)
@@ -820,17 +826,19 @@ func (h *Handler) RunArchitect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var request architect.RunRequest
-	if r.Body != nil {
-		defer r.Body.Close()
-		decoder := json.NewDecoder(r.Body)
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{
-				"error": "invalid_json",
-			})
-			return
-		}
+	request, async, ok := decodeArchitectRunRequest(w, r)
+	if !ok {
+		return
+	}
+
+	if async && h.jobs != nil {
+		job := h.jobs.Submit("architect.run", func(ctx context.Context) (any, error) {
+			return h.architect.Run(ctx, request)
+		})
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"job": job,
+		})
+		return
 	}
 
 	result, err := h.architect.Run(r.Context(), request)
@@ -848,17 +856,19 @@ func (h *Handler) RunReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var request reviewer.RunRequest
-	if r.Body != nil {
-		defer r.Body.Close()
-		decoder := json.NewDecoder(r.Body)
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{
-				"error": "invalid_json",
-			})
-			return
-		}
+	request, async, ok := decodeReviewRunRequest(w, r)
+	if !ok {
+		return
+	}
+
+	if async && h.jobs != nil {
+		job := h.jobs.Submit("review.run", func(ctx context.Context) (any, error) {
+			return h.reviewer.Run(ctx, request)
+		})
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"job": job,
+		})
+		return
 	}
 
 	result, err := h.reviewer.Run(r.Context(), request)
@@ -1071,6 +1081,117 @@ func (h *Handler) ListScoutFindings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items": items,
 	})
+}
+
+func (h *Handler) ListJobs(w http.ResponseWriter, r *http.Request) {
+	if h.jobs == nil {
+		notImplemented(w, "jobs")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": h.jobs.List(parseLimit(r)),
+	})
+}
+
+func (h *Handler) GetJob(w http.ResponseWriter, r *http.Request) {
+	if h.jobs == nil {
+		notImplemented(w, "jobs")
+		return
+	}
+
+	jobID := chi.URLParam(r, "id")
+	if jobID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "missing_job_id",
+		})
+		return
+	}
+
+	job, ok := h.jobs.Get(jobID)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{
+			"error": "job_not_found",
+		})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"job": job,
+	})
+}
+
+func decodeScoutRunRequest(w http.ResponseWriter, r *http.Request) (scout.RunRequest, bool, bool) {
+	var request struct {
+		Limit int   `json:"limit"`
+		Async *bool `json:"async"`
+	}
+
+	if !decodeJSONBody(w, r, &request) {
+		return scout.RunRequest{}, false, false
+	}
+
+	async := true
+	if request.Async != nil {
+		async = *request.Async
+	}
+
+	return scout.RunRequest{Limit: request.Limit}, async, true
+}
+
+func decodeArchitectRunRequest(w http.ResponseWriter, r *http.Request) (architect.RunRequest, bool, bool) {
+	var request struct {
+		Limit int   `json:"limit"`
+		Async *bool `json:"async"`
+	}
+
+	if !decodeJSONBody(w, r, &request) {
+		return architect.RunRequest{}, false, false
+	}
+
+	async := true
+	if request.Async != nil {
+		async = *request.Async
+	}
+
+	return architect.RunRequest{Limit: request.Limit}, async, true
+}
+
+func decodeReviewRunRequest(w http.ResponseWriter, r *http.Request) (reviewer.RunRequest, bool, bool) {
+	var request struct {
+		Limit int   `json:"limit"`
+		Async *bool `json:"async"`
+	}
+
+	if !decodeJSONBody(w, r, &request) {
+		return reviewer.RunRequest{}, false, false
+	}
+
+	async := true
+	if request.Async != nil {
+		async = *request.Async
+	}
+
+	return reviewer.RunRequest{Limit: request.Limit}, async, true
+}
+
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, target any) bool {
+	if r.Body == nil {
+		return true
+	}
+
+	defer r.Body.Close()
+
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil && !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "invalid_json",
+		})
+		return false
+	}
+
+	return true
 }
 
 func notImplemented(w http.ResponseWriter, resource string) {
