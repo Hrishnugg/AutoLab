@@ -66,3 +66,28 @@ func TestModalProviderShapesLaunchRequest(t *testing.T) {
 		t.Fatalf("expected workspace path in launch request, got %s", client.lastLaunch.WorkspacePath)
 	}
 }
+
+func TestModalProviderNormalizesEquivalentGPUClasses(t *testing.T) {
+	client := &fakeModalClient{}
+	provider := NewModalProviderWithClient(client)
+
+	_, err := provider.LaunchRun(context.Background(), MaterializedRunSpec{
+		RunID:         "run-1",
+		ExperimentID:  "exp-1",
+		ProposalID:    "proposal-1",
+		ThreadID:      "thread-1",
+		TemplateName:  "paper_reproduction_v1",
+		WorkspacePath: "/tmp/workspace",
+		Command:       []string{"python", "template/main.py"},
+		GPU:           "A100_or_equivalent",
+		Timeout:       15 * time.Minute,
+		BudgetCents:   2500,
+	})
+	if err != nil {
+		t.Fatalf("LaunchRun returned error: %v", err)
+	}
+
+	if client.lastLaunch.GPU != "A100" {
+		t.Fatalf("expected modal GPU mapping to A100, got %q", client.lastLaunch.GPU)
+	}
+}

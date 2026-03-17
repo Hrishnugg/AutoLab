@@ -102,7 +102,7 @@ func buildAgentRunSpec(candidate research.EngineerDispatchCandidate, manifest Te
 		EntrypointEnv:   env,
 		CPU:             cpu,
 		MemoryMiB:       memoryMiB,
-		GPU:             strings.TrimSpace(estimate.GPUClass),
+		GPU:             normalizeGPUClass(estimate.GPUClass),
 		Timeout:         timeout.String(),
 		BudgetCents:     estimateBudgetCents(candidate.ComputeEstimateJSON),
 		NetworkPolicy:   networkPolicy,

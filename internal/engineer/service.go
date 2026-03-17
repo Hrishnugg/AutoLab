@@ -304,11 +304,87 @@ func (s *Service) dispatchCandidate(ctx context.Context, candidate research.Engi
 		return "", nil, false, err
 	}
 	if !created {
+		runIDs, relaunched, err := s.retryPendingLaunch(ctx, experiment, candidate, specMap, validation)
+		if err != nil {
+			return "", nil, false, err
+		}
+		if relaunched {
+			return experiment.ID, runIDs, true, nil
+		}
 		return experiment.ID, nil, false, nil
 	}
 
+	run, err := s.createAndLaunchRun(ctx, experiment, nil, candidate, specMap, validation, map[string]any{})
+	if err != nil {
+		if validation.Resolved.ExecutionMode == ExecutionModeLocalPython && providers.IsPreflightError(err) {
+			runIDs, promoteErr := s.promoteLocalPreflightFailure(ctx, experiment, run, candidate, specMap, templateManifest, validation, err)
+			return experiment.ID, runIDs, true, promoteErr
+		}
+		return "", nil, false, fmt.Errorf("launch provider run for proposal %s: %w", candidate.ProposalID, err)
+	}
+
+	return experiment.ID, []string{run.ID}, true, nil
+}
+
+func (s *Service) retryPendingLaunch(
+	ctx context.Context,
+	experiment research.Experiment,
+	candidate research.EngineerDispatchCandidate,
+	specMap map[string]any,
+	validation RunSpecValidationResult,
+) ([]string, bool, error) {
+	detail, err := s.research.GetExperimentDetail(ctx, experiment.ID)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(detail.Runs) == 0 {
+		return nil, false, nil
+	}
+
+	latestRun := detail.Runs[0]
+	if strings.TrimSpace(latestRun.ProviderRunID) != "" || !strings.EqualFold(latestRun.Status, "queued") {
+		return nil, false, nil
+	}
+
+	failureSummary := "Previous launch attempt never recorded a provider_run_id; replacing queued run."
+	providerMetadataJSON, _ := runProviderMetadataJSON(validation, map[string]any{
+		"launch_phase":    "replaced_before_provider_launch",
+		"failure_summary": failureSummary,
+	})
+	if err := s.research.ApplyExperimentRunSync(ctx, research.ApplyExperimentRunSyncParams{
+		ExperimentID:         experiment.ID,
+		RunID:                latestRun.ID,
+		Status:               "failed",
+		MetricsJSON:          json.RawMessage(`{}`),
+		FailureSummary:       failureSummary,
+		ProviderMetadataJSON: providerMetadataJSON,
+		FinishedAt:           timePointer(time.Now().UTC()),
+	}); err != nil {
+		return nil, false, err
+	}
+
+	replacementRun, err := s.createAndLaunchRun(ctx, experiment, &latestRun.ID, candidate, specMap, validation, map[string]any{
+		"launch_reason": "retry_after_missing_provider_run_id",
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("retry launch for proposal %s: %w", candidate.ProposalID, err)
+	}
+
+	return []string{latestRun.ID, replacementRun.ID}, true, nil
+}
+
+func (s *Service) createAndLaunchRun(
+	ctx context.Context,
+	experiment research.Experiment,
+	parentRunID *string,
+	candidate research.EngineerDispatchCandidate,
+	specMap map[string]any,
+	validation RunSpecValidationResult,
+	launchMetadata map[string]any,
+) (research.ExperimentRun, error) {
 	run, err := s.research.CreateExperimentRun(ctx, research.CreateExperimentRunParams{
 		ExperimentID:    experiment.ID,
+		ParentRunID:     parentRunID,
 		ProviderName:    validation.Resolved.ExecutionMode,
 		RunStatus:       "queued",
 		CodeRef:         "",
@@ -319,22 +395,26 @@ func (s *Service) dispatchCandidate(ctx context.Context, candidate research.Engi
 		WorkspaceURI:    "",
 	})
 	if err != nil {
-		return "", nil, false, err
+		return research.ExperimentRun{}, err
 	}
 
 	workspace, err := materializeWorkspace(ctx, s.config, experiment, run, candidate, validation, specMap)
 	if err != nil {
-		return "", nil, false, err
+		return run, err
 	}
 	if err := s.persistWorkspaceManifest(ctx, run.ID, workspace); err != nil {
-		return "", nil, false, err
+		return run, err
 	}
 
-	preLaunchMetadataJSON, err := runProviderMetadataJSON(validation, map[string]any{
+	preLaunchMetadata := map[string]any{
 		"launch_phase": "pre_launch",
-	})
+	}
+	for key, value := range launchMetadata {
+		preLaunchMetadata[key] = value
+	}
+	preLaunchMetadataJSON, err := runProviderMetadataJSON(validation, preLaunchMetadata)
 	if err != nil {
-		return "", nil, false, err
+		return run, err
 	}
 	if err := s.research.UpdateExperimentRunLaunch(ctx, research.UpdateExperimentRunLaunchParams{
 		ExperimentID:         experiment.ID,
@@ -349,28 +429,23 @@ func (s *Service) dispatchCandidate(ctx context.Context, candidate research.Engi
 		WorkspaceURI:         workspace.URI,
 		ProviderMetadataJSON: preLaunchMetadataJSON,
 	}); err != nil {
-		return "", nil, false, err
+		return run, err
 	}
 
 	provider, err := s.providers.Get(validation.Resolved.ExecutionMode)
 	if err != nil {
-		return "", nil, false, err
+		return run, err
 	}
 
 	runSpec := buildProviderRunSpec(experiment.ID, candidate, workspace, validation, specMap)
-
 	providerRun, err := provider.LaunchRun(ctx, runSpec)
 	if err != nil {
-		if validation.Resolved.ExecutionMode == ExecutionModeLocalPython && providers.IsPreflightError(err) {
-			runIDs, promoteErr := s.promoteLocalPreflightFailure(ctx, experiment, run, candidate, specMap, templateManifest, validation, err)
-			return experiment.ID, runIDs, true, promoteErr
-		}
-		return "", nil, false, fmt.Errorf("launch provider run for proposal %s: %w", candidate.ProposalID, err)
+		return run, err
 	}
 
 	providerMetadataJSON, err := runProviderMetadataJSON(validation, providerRun.Metadata)
 	if err != nil {
-		return "", nil, false, fmt.Errorf("marshal provider launch metadata: %w", err)
+		return run, fmt.Errorf("marshal provider launch metadata: %w", err)
 	}
 	if err := s.research.UpdateExperimentRunLaunch(ctx, research.UpdateExperimentRunLaunchParams{
 		ExperimentID:         experiment.ID,
@@ -385,10 +460,10 @@ func (s *Service) dispatchCandidate(ctx context.Context, candidate research.Engi
 		WorkspaceURI:         workspace.URI,
 		ProviderMetadataJSON: providerMetadataJSON,
 	}); err != nil {
-		return "", nil, false, err
+		return run, err
 	}
 
-	return experiment.ID, []string{run.ID}, true, nil
+	return run, nil
 }
 
 func (s *Service) promoteLocalPreflightFailure(

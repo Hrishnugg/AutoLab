@@ -109,3 +109,36 @@ func TestValidateRunSpecRejectsDisallowedBaseImage(t *testing.T) {
 		t.Fatal("expected validation error for disallowed base image")
 	}
 }
+
+func TestValidateRunSpecNormalizesFreeformGPUDescriptions(t *testing.T) {
+	result, err := validateRunSpec(RunSpec{
+		TemplateName:  "paper_reproduction_v1",
+		ExecutionMode: ExecutionModeAuto,
+		BaseImage:     "python:3.11-slim",
+		Command:       []string{"python", "template/main.py"},
+		CPU:           8,
+		MemoryMiB:     16384,
+		GPU:           "4-8x A100 80GB class GPUs plus CPU simulator workers",
+		Timeout:       "2h",
+		BudgetCents:   10000,
+		NetworkPolicy: NetworkPolicyRestricted,
+	}, TemplateManifest{
+		Name:          "paper_reproduction_v1",
+		SupportsLocal: true,
+		SupportsModal: true,
+	}, ServiceConfig{
+		DefaultModalBaseImage:        "python:3.11-slim",
+		DefaultNetworkPolicy:         NetworkPolicyRestricted,
+		LocalPromotionMaxRuntime:     30 * time.Minute,
+		LocalPromotionMaxBudgetCents: 2500,
+	})
+	if err != nil {
+		t.Fatalf("validateRunSpec returned error: %v", err)
+	}
+	if result.Resolved.GPU != "A100_or_equivalent" {
+		t.Fatalf("expected normalized gpu class, got %q", result.Resolved.GPU)
+	}
+	if result.Resolved.ExecutionMode != ExecutionModeModal {
+		t.Fatalf("expected modal execution for normalized gpu, got %q", result.Resolved.ExecutionMode)
+	}
+}

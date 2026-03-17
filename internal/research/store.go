@@ -1576,12 +1576,7 @@ func (s *Store) ListEngineerDispatchCandidates(ctx context.Context, limit int) (
 			p.risk_assessment,
 			COALESCE(p.approved_by, '') AS approved_by
 		FROM proposals p
-		WHERE p.status = 'approved'
-		  AND NOT EXISTS (
-			SELECT 1
-			FROM experiments e
-			WHERE e.proposal_id = p.id
-		  )
+		WHERE p.status IN ('approved', 'scheduled')
 		ORDER BY p.updated_at DESC
 		LIMIT $1
 	`, limit)

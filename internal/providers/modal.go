@@ -112,7 +112,7 @@ func (p *ModalProvider) LaunchRun(ctx context.Context, spec MaterializedRunSpec)
 		Environment:     cloneStringMap(spec.Environment),
 		CPU:             spec.CPU,
 		MemoryMiB:       spec.MemoryMiB,
-		GPU:             spec.GPU,
+		GPU:             modalGPUType(spec.GPU),
 		TimeoutSec:      int(spec.Timeout.Seconds()),
 		BudgetCents:     spec.BudgetCents,
 		NetworkPolicy:   spec.NetworkPolicy,
@@ -129,6 +129,21 @@ func (p *ModalProvider) LaunchRun(ctx context.Context, spec MaterializedRunSpec)
 		Status:        response.Status,
 		Metadata:      response.Metadata,
 	}, nil
+}
+
+func modalGPUType(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "", "cpu":
+		return ""
+	case "t4_or_equivalent":
+		return "T4"
+	case "l40s_or_equivalent":
+		return "L40S"
+	case "a100_or_equivalent":
+		return "A100"
+	default:
+		return strings.TrimSpace(value)
+	}
 }
 
 func (p *ModalProvider) GetRun(ctx context.Context, providerRunID string) (ProviderRunStatus, error) {

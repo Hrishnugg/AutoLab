@@ -33,7 +33,7 @@ func defaultRunPolicy(config ServiceConfig) RunPolicy {
 		MaxMemoryMiB:         32768,
 		MaxTimeout:           12 * time.Hour,
 		MaxBudgetCents:       20000,
-		AllowedGPUClasses:    []string{"", "cpu", "T4", "T4_or_equivalent", "L4", "A10G", "A100"},
+		AllowedGPUClasses:    []string{"", "cpu", "T4", "T4_or_equivalent", "L4", "L40S_or_equivalent", "A10G", "A100", "A100_or_equivalent"},
 		AllowedSecretPrefix:  []string{"autolab_", "openai_", "hf_", "modal_"},
 		DefaultNetworkPolicy: defaultString(config.DefaultNetworkPolicy, NetworkPolicyRestricted),
 	}
@@ -62,6 +62,7 @@ func validateRunSpec(candidateSpec RunSpec, manifest TemplateManifest, config Se
 	if strings.TrimSpace(resolved.Timeout) == "" {
 		resolved.Timeout = manifest.timeout().String()
 	}
+	resolved.GPU = normalizeGPUClass(resolved.GPU)
 
 	executionMode, err := resolveExecutionMode(resolved, manifest, config)
 	if err != nil {
@@ -209,4 +210,29 @@ func defaultString(value, fallback string) string {
 		return fallback
 	}
 	return strings.TrimSpace(value)
+}
+
+func normalizeGPUClass(value string) string {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return ""
+	}
+
+	normalized := strings.ToLower(trimmed)
+	switch {
+	case normalized == "cpu":
+		return "cpu"
+	case strings.Contains(normalized, "t4"):
+		return "T4_or_equivalent"
+	case strings.Contains(normalized, "l40"):
+		return "L40S_or_equivalent"
+	case strings.Contains(normalized, "a10g"):
+		return "A10G"
+	case strings.Contains(normalized, "a100"):
+		return "A100_or_equivalent"
+	case strings.Contains(normalized, "l4"):
+		return "L4"
+	default:
+		return trimmed
+	}
 }
