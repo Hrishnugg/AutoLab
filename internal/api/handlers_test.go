@@ -22,7 +22,7 @@ func TestHealthz(t *testing.T) {
 	handler := NewHandler(
 		testLogger(),
 		nil,
-		nil, nil, nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil, nil,
 		nil, nil, nil, nil,
 		nil, nil, nil, nil, nil,
 	)
@@ -43,7 +43,7 @@ func TestReadyzReturnsServiceUnavailableWhenCheckFails(t *testing.T) {
 		func(context.Context) error {
 			return context.DeadlineExceeded
 		},
-		nil, nil, nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil, nil,
 		nil, nil, nil, nil,
 		nil, nil, nil, nil, nil,
 	)
@@ -89,7 +89,7 @@ func TestGetExperimentReturnsDetail(t *testing.T) {
 	handler := NewHandler(
 		testLogger(),
 		nil,
-		nil, nil, nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil, nil,
 		nil, nil,
 		stubEngineerReader{
 			detail: research.ExperimentDetail{
@@ -134,7 +134,7 @@ func TestPauseExperimentReturnsConflictWhenUnsupported(t *testing.T) {
 	handler := NewHandler(
 		testLogger(),
 		nil,
-		nil, nil, nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil, nil,
 		nil, nil, nil,
 		stubEngineerController{pauseErr: providers.ErrPauseUnsupported},
 		nil, nil, nil, nil, nil,
@@ -170,7 +170,7 @@ func TestRunScoutReturnsAsyncJob(t *testing.T) {
 	handler := NewHandler(
 		testLogger(),
 		nil,
-		nil, nil, nil, nil,
+		nil, nil, nil, nil, nil,
 		stubScoutRunner{result: scout.RunResult{Processed: 1, Triaged: 1}},
 		nil, nil,
 		nil, nil, nil, nil,
@@ -178,7 +178,7 @@ func TestRunScoutReturnsAsyncJob(t *testing.T) {
 		jobManager,
 	)
 
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/admin/scout/run", strings.NewReader(`{"limit":1}`))
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/admin/scout/run", strings.NewReader(`{"limit":1,"async":true}`))
 	recorder := httptest.NewRecorder()
 
 	handler.RunScout(recorder, request)
@@ -212,6 +212,38 @@ func TestRunScoutReturnsAsyncJob(t *testing.T) {
 	}
 }
 
+func TestRunScoutDefaultsToSynchronousExecution(t *testing.T) {
+	handler := NewHandler(
+		testLogger(),
+		nil,
+		nil, nil, nil, nil, nil,
+		stubScoutRunner{result: scout.RunResult{Processed: 1, Triaged: 1}},
+		nil, nil,
+		nil, nil, nil, nil,
+		nil, nil, nil, nil,
+		jobs.NewManager(testLogger()),
+	)
+
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/admin/scout/run", strings.NewReader(`{"limit":1}`))
+	recorder := httptest.NewRecorder()
+
+	handler.RunScout(recorder, request)
+	if recorder.Code != http.StatusAccepted {
+		t.Fatalf("expected status 202, got %d", recorder.Code)
+	}
+
+	var response map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if _, ok := response["job"]; ok {
+		t.Fatalf("expected synchronous response without job handle, got %v", response)
+	}
+	if processed, ok := response["processed"].(float64); !ok || processed != 1 {
+		t.Fatalf("expected processed=1, got %v", response["processed"])
+	}
+}
+
 func TestGetJobReturnsSnapshot(t *testing.T) {
 	jobManager := jobs.NewManager(testLogger())
 	job := jobManager.Submit("scout.run", func(context.Context) (any, error) {
@@ -236,7 +268,7 @@ func TestGetJobReturnsSnapshot(t *testing.T) {
 	handler := NewHandler(
 		testLogger(),
 		nil,
-		nil, nil, nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil, nil,
 		nil, nil, nil, nil,
 		nil, nil, nil, nil,
 		jobManager,
@@ -249,5 +281,64 @@ func TestGetJobReturnsSnapshot(t *testing.T) {
 	handler.GetJob(recorder, request)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d", recorder.Code)
+	}
+}
+
+func TestGetJobReturnsServerErrorWhenPersistentStoreFails(t *testing.T) {
+	jobManager := jobs.NewManager(testLogger(), &research.Store{})
+	handler := NewHandler(
+		testLogger(),
+		nil,
+		nil, nil, nil, nil, nil, nil, nil, nil,
+		nil, nil, nil, nil,
+		nil, nil, nil, nil,
+		jobManager,
+	)
+
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/jobs/job-1", nil)
+	request = request.WithContext(context.WithValue(request.Context(), chi.RouteCtxKey, routeContext("id", "job-1")))
+	recorder := httptest.NewRecorder()
+
+	handler.GetJob(recorder, request)
+	if recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("expected status 500, got %d", recorder.Code)
+	}
+}
+
+func TestListJobsReturnsServerErrorWhenPersistentStoreFails(t *testing.T) {
+	jobManager := jobs.NewManager(testLogger(), &research.Store{})
+	handler := NewHandler(
+		testLogger(),
+		nil,
+		nil, nil, nil, nil, nil, nil, nil, nil,
+		nil, nil, nil, nil,
+		nil, nil, nil, nil,
+		jobManager,
+	)
+
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/jobs", nil)
+	recorder := httptest.NewRecorder()
+
+	handler.ListJobs(recorder, request)
+	if recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("expected status 500, got %d", recorder.Code)
+	}
+}
+
+func TestListExperimentsQueryUsesLatestRunCreationOrdering(t *testing.T) {
+	if !strings.Contains(listExperimentsQuery, "ORDER BY er.created_at DESC, er.updated_at DESC") {
+		t.Fatalf("expected list experiments query to order latest run by created_at, query=%s", listExperimentsQuery)
+	}
+	if !strings.Contains(listExperimentsQuery, "COALESCE(\n\t\t\tCASE latest_run.status") {
+		t.Fatalf("expected list experiments query to derive experiment status from latest run, query=%s", listExperimentsQuery)
+	}
+}
+
+func TestCurrentManifestQueryUsesPublishedGlobalLatestVersion(t *testing.T) {
+	if !strings.Contains(currentManifestQuery, "scope = 'global'") {
+		t.Fatalf("expected current manifest query to scope to global manifests, query=%s", currentManifestQuery)
+	}
+	if !strings.Contains(currentManifestQuery, "ORDER BY version DESC, created_at DESC") {
+		t.Fatalf("expected current manifest query to select latest published version, query=%s", currentManifestQuery)
 	}
 }

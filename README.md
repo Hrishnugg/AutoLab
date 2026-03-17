@@ -23,6 +23,7 @@ The current repo contains:
 The app now supports a built-in background discovery loop. When enabled, it will:
 
 - poll Arxiv on `DISCOVERY_INTERVAL`
+- optionally sync additional paper sources like OpenAlex
 - ingest new papers into the inbox
 - immediately run Scout triage over newly ingested items
 - generate draft Architect proposals for items Scout escalates
@@ -49,6 +50,12 @@ Relevant env vars:
 - `OPENAI_API_BASE_URL`
 - `OPENAI_ANALYSIS_MODEL`
 - `OPENAI_ANALYSIS_REASONING_EFFORT`
+- `OPENAI_SCOUT_REASONING_EFFORT`
+- `OPENAI_ARCHITECT_REASONING_EFFORT`
+- `OPENAI_REVIEWER_REASONING_EFFORT`
+- `OPENAI_SCOUT_MAX_OUTPUT_TOKENS`
+- `OPENAI_ARCHITECT_MAX_OUTPUT_TOKENS`
+- `OPENAI_REVIEWER_MAX_OUTPUT_TOKENS`
 - `OPENAI_ANALYSIS_TIMEOUT`
 - `MODAL_TOKEN_ID`
 - `MODAL_TOKEN_SECRET`
@@ -57,6 +64,11 @@ Relevant env vars:
 - `MODAL_BASE_IMAGE`
 - `MODAL_CPU`
 - `MODAL_MEMORY_MIB`
+- `ENABLE_OPENALEX_DISCOVERY`
+- `OPENALEX_API_URL`
+- `OPENALEX_HTTP_TIMEOUT`
+- `OPENALEX_QUERY`
+- `OPENALEX_MAX_RESULTS`
 - `WORKSPACES_DIR`
 - `LOCAL_PYTHON_BIN`
 - `LOCAL_EXEC_TIMEOUT`
@@ -140,13 +152,13 @@ The planning layer now uses a provider-backed structured-analysis interface:
 - Architect uses the same provider contract to draft thread/proposal content
 - Reviewer uses the provider contract to generate proposal-review judgments
 
-Long-running planning endpoints now run asynchronously by default:
+Long-running planning endpoints support explicit asynchronous execution:
 
 - `POST /api/v1/admin/scout/run`
 - `POST /api/v1/admin/architect/run`
 - `POST /api/v1/admin/review/run`
 
-Each returns a job handle immediately. Poll `GET /api/v1/jobs/{id}` for status and result payloads.
+Send `{"async": true}` to receive a job handle immediately, then poll `GET /api/v1/jobs/{id}` for status and result payloads. Omitting `async` runs the request synchronously.
 
 Engineer now uses a two-tier execution model:
 
@@ -179,15 +191,50 @@ There is now also a real OpenAI analysis provider behind the same interface. Whe
 The OpenAI path is now aligned with GPT-5.4 by default:
 
 - default analysis model is `gpt-5.4`
-- default reasoning effort is `xhigh`
+- role-specific defaults:
+- Scout reasoning effort `medium`
+- Architect reasoning effort `xhigh`
+- Reviewer reasoning effort `xhigh`
+- role-specific max output token defaults:
+- Scout `1500`
+- Architect `8000`
+- Reviewer `3000`
 - default analysis timeout is `10m`
 - default HTTP request timeout is `15m`, so long-running GPT-5.4 planning calls are not cut off by the router
 - requests use the Responses API with `json_schema` structured outputs
 - PDF attachments are sent as `input_file` parts
-- `OPENAI_ANALYSIS_REASONING_EFFORT` supports `none`, `low`, `medium`, `high`, or `xhigh` for GPT-5-class models
+- `OPENAI_*_REASONING_EFFORT` supports `none`, `low`, `medium`, `high`, or `xhigh` for GPT-5-class models
+- `OPENAI_ANALYSIS_REASONING_EFFORT` remains as a legacy default fallback for Architect/Reviewer if per-role values are not set
 
 Every provider-backed Scout, Architect, and Reviewer call now persists trace data in:
 
 - `prompt_versions`
 - `llm_runs`
 - `proposal_reviews.llm_run_id` for reviewer decisions
+
+### Live Smoke Harness
+
+There is now a reproducible live planning smoke harness that exercises the current HTTP surface:
+
+- `healthz`
+- `readyz`
+- Arxiv ingest
+- async Scout, Architect, and Reviewer jobs
+- proposal approval
+- Engineer dispatch/sync
+- Chronicler
+- manifest rebuild/current
+
+Run it with:
+
+```bash
+make smoke-live-planning
+```
+
+Or with overrides:
+
+```bash
+AUTOLAB_BASE_URL=http://localhost:8080 \
+SMOKE_ARGS="--planning-limit 3 --ingest-max-results 3 --verbose" \
+make smoke-live-planning
+```

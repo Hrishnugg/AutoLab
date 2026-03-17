@@ -190,6 +190,8 @@ type ProposalReviewCandidate struct {
 	ProposalSummary      string
 	Hypothesis           string
 	Status               string
+	ComputeEstimateJSON  json.RawMessage
+	RiskAssessmentJSON   json.RawMessage
 	SourceTitle          string
 	CanonicalURL         string
 	Domain               string
@@ -1343,6 +1345,8 @@ func (s *Store) ListProposalReviewCandidates(ctx context.Context, limit int) ([]
 			p.summary,
 			p.hypothesis,
 			p.status,
+			p.compute_estimate,
+			p.risk_assessment,
 			COALESCE(ri.title, '') AS source_title,
 			COALESCE(ri.canonical_url, '') AS canonical_url,
 			COALESCE(ri.domain, '') AS domain,
@@ -1414,6 +1418,8 @@ func (s *Store) ListProposalReviewCandidates(ctx context.Context, limit int) ([]
 			&candidate.ProposalSummary,
 			&candidate.Hypothesis,
 			&candidate.Status,
+			&candidate.ComputeEstimateJSON,
+			&candidate.RiskAssessmentJSON,
 			&candidate.SourceTitle,
 			&candidate.CanonicalURL,
 			&candidate.Domain,
@@ -1816,12 +1822,7 @@ func (s *Store) UpdateExperimentRunLaunch(ctx context.Context, params UpdateExpe
 			return fmt.Errorf("update experiment run launch: %w", err)
 		}
 
-		if _, err := tx.Exec(ctx, `
-			UPDATE experiments
-			SET status = $2,
-				updated_at = NOW()
-			WHERE id = $1::uuid
-		`, params.ExperimentID, translateExperimentStatus(params.Status)); err != nil {
+		if err := syncExperimentStatusToLatestRun(ctx, tx, params.ExperimentID); err != nil {
 			return fmt.Errorf("update experiment launch status: %w", err)
 		}
 
@@ -1904,6 +1905,7 @@ func (s *Store) ApplyExperimentRunSync(ctx context.Context, params ApplyExperime
 				provider_metadata = $8,
 				updated_at = NOW()
 			WHERE id = $1::uuid
+			  AND experiment_id = $9::uuid
 		`,
 			params.RunID,
 			params.Status,
@@ -1913,16 +1915,12 @@ func (s *Store) ApplyExperimentRunSync(ctx context.Context, params ApplyExperime
 			params.FinishedAt,
 			params.FailureSummary,
 			coalesceJSON(params.ProviderMetadataJSON, json.RawMessage(`{}`)),
+			params.ExperimentID,
 		); err != nil {
 			return fmt.Errorf("update experiment run: %w", err)
 		}
 
-		if _, err := tx.Exec(ctx, `
-			UPDATE experiments
-			SET status = $2,
-				updated_at = NOW()
-			WHERE id = $1::uuid
-		`, params.ExperimentID, translateExperimentStatus(params.Status)); err != nil {
+		if err := syncExperimentStatusToLatestRun(ctx, tx, params.ExperimentID); err != nil {
 			return fmt.Errorf("update experiment status: %w", err)
 		}
 
@@ -1941,18 +1939,27 @@ func (s *Store) GetExperimentDetail(ctx context.Context, experimentID string) (E
 	}
 
 	var detail ExperimentDetail
+	var latestRunStatus *string
 	err := s.db.QueryRow(ctx, `
 		SELECT
-			id::text,
-			proposal_id::text,
-			thread_id::text,
-			name,
-			objective,
-			template_name,
-			status,
-			budget_cents
-		FROM experiments
-		WHERE id = $1::uuid
+			e.id::text,
+			e.proposal_id::text,
+			e.thread_id::text,
+			e.name,
+			e.objective,
+			e.template_name,
+			e.status,
+			e.budget_cents,
+			latest_run.status
+		FROM experiments e
+		LEFT JOIN LATERAL (
+			SELECT status
+			FROM experiment_runs er
+			WHERE er.experiment_id = e.id
+			ORDER BY er.created_at DESC, er.updated_at DESC
+			LIMIT 1
+		) latest_run ON TRUE
+		WHERE e.id = $1::uuid
 	`, experimentID).Scan(
 		&detail.Experiment.ID,
 		&detail.Experiment.ProposalID,
@@ -1962,6 +1969,7 @@ func (s *Store) GetExperimentDetail(ctx context.Context, experimentID string) (E
 		&detail.Experiment.TemplateName,
 		&detail.Experiment.Status,
 		&detail.Experiment.BudgetCents,
+		&latestRunStatus,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -1969,6 +1977,7 @@ func (s *Store) GetExperimentDetail(ctx context.Context, experimentID string) (E
 		}
 		return ExperimentDetail{}, fmt.Errorf("get experiment detail: %w", err)
 	}
+	detail.Experiment.Status = effectiveExperimentStatus(detail.Experiment.Status, latestRunStatus)
 
 	rows, err := s.db.Query(ctx, `
 		SELECT
@@ -2750,6 +2759,41 @@ func nullableStringPtr(value *string) any {
 		return nil
 	}
 	return *value
+}
+
+func syncExperimentStatusToLatestRun(ctx context.Context, tx pgx.Tx, experimentID string) error {
+	var latestRunStatus *string
+	if err := tx.QueryRow(ctx, `
+		SELECT status
+		FROM experiment_runs
+		WHERE experiment_id = $1::uuid
+		ORDER BY created_at DESC, updated_at DESC
+		LIMIT 1
+	`, experimentID).Scan(&latestRunStatus); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return fmt.Errorf("lookup latest experiment run status: %w", err)
+	}
+
+	nextStatus := effectiveExperimentStatus("queued", latestRunStatus)
+	if _, err := tx.Exec(ctx, `
+		UPDATE experiments
+		SET status = $2,
+			updated_at = NOW()
+		WHERE id = $1::uuid
+	`, experimentID, nextStatus); err != nil {
+		return fmt.Errorf("update experiment status: %w", err)
+	}
+
+	return nil
+}
+
+func effectiveExperimentStatus(fallback string, latestRunStatus *string) string {
+	if latestRunStatus == nil {
+		return fallback
+	}
+	return translateExperimentStatus(*latestRunStatus)
 }
 
 func coalesceJSON(value json.RawMessage, fallback json.RawMessage) json.RawMessage {

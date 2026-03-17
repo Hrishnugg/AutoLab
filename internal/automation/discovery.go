@@ -8,6 +8,7 @@ import (
 
 	"github.com/Hrishnugg/AutoLab/internal/architect"
 	"github.com/Hrishnugg/AutoLab/internal/chronicler"
+	"github.com/Hrishnugg/AutoLab/internal/discoverysources"
 	"github.com/Hrishnugg/AutoLab/internal/engineer"
 	"github.com/Hrishnugg/AutoLab/internal/ingest"
 	"github.com/Hrishnugg/AutoLab/internal/manifests"
@@ -18,6 +19,7 @@ import (
 type DiscoveryLoop struct {
 	logger                *slog.Logger
 	arxivSyncer           ingest.ArxivSyncer
+	sourceSyncer          discoverysources.DefaultSyncer
 	scoutRunner           scout.Runner
 	architect             architect.Runner
 	engineerDispatch      engineer.Dispatcher
@@ -37,6 +39,7 @@ type DiscoveryLoop struct {
 func NewDiscoveryLoop(
 	logger *slog.Logger,
 	arxivSyncer ingest.ArxivSyncer,
+	sourceSyncer discoverysources.DefaultSyncer,
 	scoutRunner scout.Runner,
 	architectRunner architect.Runner,
 	engineerDispatcher engineer.Dispatcher,
@@ -55,6 +58,7 @@ func NewDiscoveryLoop(
 	return &DiscoveryLoop{
 		logger:                logger,
 		arxivSyncer:           arxivSyncer,
+		sourceSyncer:          sourceSyncer,
 		scoutRunner:           scoutRunner,
 		architect:             architectRunner,
 		engineerDispatch:      engineerDispatcher,
@@ -124,6 +128,20 @@ func (d *DiscoveryLoop) runCycle(ctx context.Context) error {
 		return fmt.Errorf("arxiv sync: %w", err)
 	}
 
+	additionalFetched := 0
+	additionalPersisted := 0
+	if d.sourceSyncer != nil {
+		additionalResults, err := d.sourceSyncer.SyncDefaults(ctx)
+		if err != nil {
+			d.logger.Error("discovery cycle source sync failed", "error", err)
+		} else {
+			for _, result := range additionalResults {
+				additionalFetched += result.Fetched
+				additionalPersisted += result.Persisted
+			}
+		}
+	}
+
 	scoutResult, err := d.scoutRunner.Run(ctx, scout.RunRequest{Limit: d.scoutLimit})
 	if err != nil {
 		d.logger.Error("discovery cycle scout run failed", "error", err)
@@ -174,6 +192,8 @@ func (d *DiscoveryLoop) runCycle(ctx context.Context) error {
 		"completed discovery cycle",
 		"fetched", syncResult.Fetched,
 		"persisted", syncResult.Persisted,
+		"source_fetched", additionalFetched,
+		"source_persisted", additionalPersisted,
 		"scout_processed", scoutResult.Processed,
 		"scout_triaged", scoutResult.Triaged,
 		"architect_processed", architectResult.Processed,

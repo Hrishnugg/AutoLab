@@ -10,46 +10,57 @@ import (
 )
 
 type Config struct {
-	AppEnv                       string
-	HTTPAddr                     string
-	HTTPRequestTimeout           time.Duration
-	DatabaseURL                  string
-	LogLevelValue                string
-	ShutdownTimeout              time.Duration
-	EnableBackgroundJobs         bool
-	DiscoveryInterval            time.Duration
-	DiscoveryRunOnStartup        bool
-	ScoutRunLimit                int
-	ArchitectRunLimit            int
-	EngineerDispatchLimit        int
-	EngineerSyncLimit            int
-	MemoryEmbedLimit             int
-	DefaultAnalysisProvider      string
-	DefaultComputeProvider       string
-	OpenAIAPIKey                 string
-	OpenAIAPIBaseURL             string
-	OpenAIAnalysisModel          string
-	OpenAIAnalysisReasoningEffort string
-	OpenAIAnalysisTimeout        time.Duration
-	ModalTokenID                 string
-	ModalTokenSecret             string
-	ModalEnvironment             string
-	ModalAppName                 string
-	ModalBaseImage               string
-	ModalCPU                     float64
-	ModalMemoryMiB               int
-	ArxivAPIURL                  string
-	ArxivCategories              []string
-	ArxivMaxResults              int
-	ArxivHTTPTimeout             time.Duration
-	PDFHTTPTimeout               time.Duration
-	PDFMaxBytes                  int64
-	ArtifactsDir                 string
-	WorkspacesDir                string
-	LocalPythonBin               string
-	LocalExecTimeout             time.Duration
-	LocalPromotionMaxRuntime     time.Duration
-	LocalPromotionMaxBudgetCents int64
+	AppEnv                         string
+	HTTPAddr                       string
+	HTTPRequestTimeout             time.Duration
+	DatabaseURL                    string
+	LogLevelValue                  string
+	ShutdownTimeout                time.Duration
+	EnableBackgroundJobs           bool
+	DiscoveryInterval              time.Duration
+	DiscoveryRunOnStartup          bool
+	ScoutRunLimit                  int
+	ArchitectRunLimit              int
+	EngineerDispatchLimit          int
+	EngineerSyncLimit              int
+	MemoryEmbedLimit               int
+	DefaultAnalysisProvider        string
+	DefaultComputeProvider         string
+	OpenAIAPIKey                   string
+	OpenAIAPIBaseURL               string
+	OpenAIAnalysisModel            string
+	OpenAIAnalysisReasoningEffort  string
+	OpenAIScoutReasoningEffort     string
+	OpenAIArchitectReasoningEffort string
+	OpenAIReviewerReasoningEffort  string
+	OpenAIScoutMaxOutputTokens     int
+	OpenAIArchitectMaxOutputTokens int
+	OpenAIReviewerMaxOutputTokens  int
+	OpenAIAnalysisTimeout          time.Duration
+	ModalTokenID                   string
+	ModalTokenSecret               string
+	ModalEnvironment               string
+	ModalAppName                   string
+	ModalBaseImage                 string
+	ModalCPU                       float64
+	ModalMemoryMiB                 int
+	EnableOpenAlexDiscovery        bool
+	OpenAlexAPIURL                 string
+	OpenAlexHTTPTimeout            time.Duration
+	OpenAlexQuery                  string
+	OpenAlexMaxResults             int
+	ArxivAPIURL                    string
+	ArxivCategories                []string
+	ArxivMaxResults                int
+	ArxivHTTPTimeout               time.Duration
+	PDFHTTPTimeout                 time.Duration
+	PDFMaxBytes                    int64
+	ArtifactsDir                   string
+	WorkspacesDir                  string
+	LocalPythonBin                 string
+	LocalExecTimeout               time.Duration
+	LocalPromotionMaxRuntime       time.Duration
+	LocalPromotionMaxBudgetCents   int64
 }
 
 func Load() (Config, error) {
@@ -97,8 +108,16 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("parse ARXIV_HTTP_TIMEOUT: %w", err)
 	}
+	openAlexHTTPTimeout, err := time.ParseDuration(envOrDefault("OPENALEX_HTTP_TIMEOUT", "20s"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse OPENALEX_HTTP_TIMEOUT: %w", err)
+	}
 
 	arxivMaxResults, err := parsePositiveInt("ARXIV_MAX_RESULTS", 10)
+	if err != nil {
+		return Config{}, err
+	}
+	openAlexMaxResults, err := parsePositiveInt("OPENALEX_MAX_RESULTS", 10)
 	if err != nil {
 		return Config{}, err
 	}
@@ -114,6 +133,30 @@ func Load() (Config, error) {
 	}
 
 	openAIAnalysisReasoningEffort, err := parseOpenAIReasoningEffort("OPENAI_ANALYSIS_REASONING_EFFORT", "xhigh")
+	if err != nil {
+		return Config{}, err
+	}
+	openAIScoutReasoningEffort, err := parseOpenAIReasoningEffort("OPENAI_SCOUT_REASONING_EFFORT", "medium")
+	if err != nil {
+		return Config{}, err
+	}
+	openAIArchitectReasoningEffort, err := parseOpenAIReasoningEffort("OPENAI_ARCHITECT_REASONING_EFFORT", openAIAnalysisReasoningEffort)
+	if err != nil {
+		return Config{}, err
+	}
+	openAIReviewerReasoningEffort, err := parseOpenAIReasoningEffort("OPENAI_REVIEWER_REASONING_EFFORT", openAIAnalysisReasoningEffort)
+	if err != nil {
+		return Config{}, err
+	}
+	openAIScoutMaxOutputTokens, err := parsePositiveInt("OPENAI_SCOUT_MAX_OUTPUT_TOKENS", 1500)
+	if err != nil {
+		return Config{}, err
+	}
+	openAIArchitectMaxOutputTokens, err := parsePositiveInt("OPENAI_ARCHITECT_MAX_OUTPUT_TOKENS", 8000)
+	if err != nil {
+		return Config{}, err
+	}
+	openAIReviewerMaxOutputTokens, err := parsePositiveInt("OPENAI_REVIEWER_MAX_OUTPUT_TOKENS", 3000)
 	if err != nil {
 		return Config{}, err
 	}
@@ -149,46 +192,57 @@ func Load() (Config, error) {
 	}
 
 	return Config{
-		AppEnv:                       envOrDefault("APP_ENV", "development"),
-		HTTPAddr:                     envOrDefault("HTTP_ADDR", ":8080"),
-		HTTPRequestTimeout:           httpRequestTimeout,
-		DatabaseURL:                  strings.TrimSpace(os.Getenv("DATABASE_URL")),
-		LogLevelValue:                envOrDefault("LOG_LEVEL", "info"),
-		ShutdownTimeout:              shutdownTimeout,
-		EnableBackgroundJobs:         parseBool("ENABLE_BACKGROUND_JOBS", true),
-		DiscoveryInterval:            discoveryInterval,
-		DiscoveryRunOnStartup:        parseBool("DISCOVERY_RUN_ON_STARTUP", true),
-		ScoutRunLimit:                scoutRunLimit,
-		ArchitectRunLimit:            architectRunLimit,
-		EngineerDispatchLimit:        engineerDispatchLimit,
-		EngineerSyncLimit:            engineerSyncLimit,
-		MemoryEmbedLimit:             memoryEmbedLimit,
-		DefaultAnalysisProvider:      envOrDefault("DEFAULT_ANALYSIS_PROVIDER", "mock"),
-		DefaultComputeProvider:       envOrDefault("DEFAULT_COMPUTE_PROVIDER", "mock"),
-		OpenAIAPIKey:                 strings.TrimSpace(os.Getenv("OPENAI_API_KEY")),
-		OpenAIAPIBaseURL:             envOrDefault("OPENAI_API_BASE_URL", "https://api.openai.com/v1"),
-		OpenAIAnalysisModel:          envOrDefault("OPENAI_ANALYSIS_MODEL", "gpt-5.4"),
-		OpenAIAnalysisReasoningEffort: openAIAnalysisReasoningEffort,
-		OpenAIAnalysisTimeout:        openAIAnalysisTimeout,
-		ModalTokenID:                 strings.TrimSpace(os.Getenv("MODAL_TOKEN_ID")),
-		ModalTokenSecret:             strings.TrimSpace(os.Getenv("MODAL_TOKEN_SECRET")),
-		ModalEnvironment:             strings.TrimSpace(os.Getenv("MODAL_ENVIRONMENT")),
-		ModalAppName:                 envOrDefault("MODAL_APP_NAME", "autolab-engineer"),
-		ModalBaseImage:               envOrDefault("MODAL_BASE_IMAGE", "python:3.11-slim"),
-		ModalCPU:                     modalCPU,
-		ModalMemoryMiB:               modalMemoryMiB,
-		ArxivAPIURL:                  envOrDefault("ARXIV_API_URL", "https://export.arxiv.org/api/query"),
-		ArxivCategories:              parseCSV(envOrDefault("ARXIV_CATEGORIES", "cs.AI,cs.LG,cs.CL,stat.ML")),
-		ArxivMaxResults:              arxivMaxResults,
-		ArxivHTTPTimeout:             arxivHTTPTimeout,
-		PDFHTTPTimeout:               pdfHTTPTimeout,
-		PDFMaxBytes:                  pdfMaxBytes,
-		ArtifactsDir:                 envOrDefault("ARTIFACTS_DIR", ".data/artifacts"),
-		WorkspacesDir:                envOrDefault("WORKSPACES_DIR", ".data/workspaces"),
-		LocalPythonBin:               envOrDefault("LOCAL_PYTHON_BIN", "python3"),
-		LocalExecTimeout:             localExecTimeout,
-		LocalPromotionMaxRuntime:     localPromotionMaxRuntime,
-		LocalPromotionMaxBudgetCents: localPromotionMaxBudgetCents,
+		AppEnv:                         envOrDefault("APP_ENV", "development"),
+		HTTPAddr:                       envOrDefault("HTTP_ADDR", ":8080"),
+		HTTPRequestTimeout:             httpRequestTimeout,
+		DatabaseURL:                    strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		LogLevelValue:                  envOrDefault("LOG_LEVEL", "info"),
+		ShutdownTimeout:                shutdownTimeout,
+		EnableBackgroundJobs:           parseBool("ENABLE_BACKGROUND_JOBS", true),
+		DiscoveryInterval:              discoveryInterval,
+		DiscoveryRunOnStartup:          parseBool("DISCOVERY_RUN_ON_STARTUP", true),
+		ScoutRunLimit:                  scoutRunLimit,
+		ArchitectRunLimit:              architectRunLimit,
+		EngineerDispatchLimit:          engineerDispatchLimit,
+		EngineerSyncLimit:              engineerSyncLimit,
+		MemoryEmbedLimit:               memoryEmbedLimit,
+		DefaultAnalysisProvider:        envOrDefault("DEFAULT_ANALYSIS_PROVIDER", "mock"),
+		DefaultComputeProvider:         envOrDefault("DEFAULT_COMPUTE_PROVIDER", "mock"),
+		OpenAIAPIKey:                   strings.TrimSpace(os.Getenv("OPENAI_API_KEY")),
+		OpenAIAPIBaseURL:               envOrDefault("OPENAI_API_BASE_URL", "https://api.openai.com/v1"),
+		OpenAIAnalysisModel:            envOrDefault("OPENAI_ANALYSIS_MODEL", "gpt-5.4"),
+		OpenAIAnalysisReasoningEffort:  openAIAnalysisReasoningEffort,
+		OpenAIScoutReasoningEffort:     openAIScoutReasoningEffort,
+		OpenAIArchitectReasoningEffort: openAIArchitectReasoningEffort,
+		OpenAIReviewerReasoningEffort:  openAIReviewerReasoningEffort,
+		OpenAIScoutMaxOutputTokens:     openAIScoutMaxOutputTokens,
+		OpenAIArchitectMaxOutputTokens: openAIArchitectMaxOutputTokens,
+		OpenAIReviewerMaxOutputTokens:  openAIReviewerMaxOutputTokens,
+		OpenAIAnalysisTimeout:          openAIAnalysisTimeout,
+		ModalTokenID:                   strings.TrimSpace(os.Getenv("MODAL_TOKEN_ID")),
+		ModalTokenSecret:               strings.TrimSpace(os.Getenv("MODAL_TOKEN_SECRET")),
+		ModalEnvironment:               strings.TrimSpace(os.Getenv("MODAL_ENVIRONMENT")),
+		ModalAppName:                   envOrDefault("MODAL_APP_NAME", "autolab-engineer"),
+		ModalBaseImage:                 envOrDefault("MODAL_BASE_IMAGE", "python:3.11-slim"),
+		ModalCPU:                       modalCPU,
+		ModalMemoryMiB:                 modalMemoryMiB,
+		EnableOpenAlexDiscovery:        parseBool("ENABLE_OPENALEX_DISCOVERY", false),
+		OpenAlexAPIURL:                 envOrDefault("OPENALEX_API_URL", "https://api.openalex.org/works"),
+		OpenAlexHTTPTimeout:            openAlexHTTPTimeout,
+		OpenAlexQuery:                  envOrDefault("OPENALEX_QUERY", "artificial intelligence machine learning language model agents multimodal"),
+		OpenAlexMaxResults:             openAlexMaxResults,
+		ArxivAPIURL:                    envOrDefault("ARXIV_API_URL", "https://export.arxiv.org/api/query"),
+		ArxivCategories:                parseCSV(envOrDefault("ARXIV_CATEGORIES", "cs.AI,cs.LG,cs.CL,stat.ML")),
+		ArxivMaxResults:                arxivMaxResults,
+		ArxivHTTPTimeout:               arxivHTTPTimeout,
+		PDFHTTPTimeout:                 pdfHTTPTimeout,
+		PDFMaxBytes:                    pdfMaxBytes,
+		ArtifactsDir:                   envOrDefault("ARTIFACTS_DIR", ".data/artifacts"),
+		WorkspacesDir:                  envOrDefault("WORKSPACES_DIR", ".data/workspaces"),
+		LocalPythonBin:                 envOrDefault("LOCAL_PYTHON_BIN", "python3"),
+		LocalExecTimeout:               localExecTimeout,
+		LocalPromotionMaxRuntime:       localPromotionMaxRuntime,
+		LocalPromotionMaxBudgetCents:   localPromotionMaxBudgetCents,
 	}, nil
 }
 

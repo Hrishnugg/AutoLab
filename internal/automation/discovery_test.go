@@ -28,6 +28,7 @@ func TestDiscoveryLoopRunCycle(t *testing.T) {
 	loop := NewDiscoveryLoop(
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 		arxiv,
+		nil,
 		scoutRunner,
 		architectRunner,
 		engineerDispatcher,

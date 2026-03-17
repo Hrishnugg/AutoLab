@@ -17,14 +17,23 @@ import (
 )
 
 type OpenAIAnalysisProvider struct {
-	apiKey          string
-	baseURL         string
-	model           string
-	reasoningEffort string
-	httpClient      *http.Client
+	apiKey     string
+	baseURL    string
+	model      string
+	policy     OpenAIAnalysisPolicy
+	httpClient *http.Client
 }
 
-func NewOpenAIAnalysisProvider(apiKey, baseURL, model, reasoningEffort string, timeout time.Duration) *OpenAIAnalysisProvider {
+type OpenAIAnalysisPolicy struct {
+	ScoutReasoningEffort     string
+	ArchitectReasoningEffort string
+	ReviewerReasoningEffort  string
+	ScoutMaxOutputTokens     int
+	ArchitectMaxOutputTokens int
+	ReviewerMaxOutputTokens  int
+}
+
+func NewOpenAIAnalysisProvider(apiKey, baseURL, model string, timeout time.Duration, policy OpenAIAnalysisPolicy) *OpenAIAnalysisProvider {
 	baseURL = strings.TrimSpace(baseURL)
 	if baseURL == "" {
 		baseURL = "https://api.openai.com/v1"
@@ -33,16 +42,13 @@ func NewOpenAIAnalysisProvider(apiKey, baseURL, model, reasoningEffort string, t
 	if model == "" {
 		model = "gpt-5.4"
 	}
-	reasoningEffort = strings.ToLower(strings.TrimSpace(reasoningEffort))
-	if reasoningEffort == "" {
-		reasoningEffort = "xhigh"
-	}
+	policy = normalizeOpenAIAnalysisPolicy(policy)
 
 	return &OpenAIAnalysisProvider{
-		apiKey:          strings.TrimSpace(apiKey),
-		baseURL:         strings.TrimRight(baseURL, "/"),
-		model:           model,
-		reasoningEffort: reasoningEffort,
+		apiKey:  strings.TrimSpace(apiKey),
+		baseURL: strings.TrimRight(baseURL, "/"),
+		model:   model,
+		policy:  policy,
 		httpClient: &http.Client{
 			Timeout: timeout,
 		},
@@ -74,13 +80,13 @@ func (p *OpenAIAnalysisProvider) AnalyzeResearchItem(ctx context.Context, req Sc
 	}
 
 	call, err := p.runStructuredJSON(ctx, openAIAnalysisRequest{
-		Instructions: scoutPromptInstructions(),
-		UserText:     buildScoutInput(req),
-		Attachment:   req.PDF,
-		SchemaName:   "scout_assessment",
-		Schema:       scoutStructuredSchema(),
-		ReasoningEffort: scoutReasoningEffort(p.model, p.reasoningEffort),
-		MaxOutputTokens: 1500,
+		Instructions:    scoutPromptInstructions(),
+		UserText:        buildScoutInput(req),
+		Attachment:      req.PDF,
+		SchemaName:      "scout_assessment",
+		Schema:          scoutStructuredSchema(),
+		ReasoningEffort: p.policy.ScoutReasoningEffort,
+		MaxOutputTokens: p.policy.ScoutMaxOutputTokens,
 	}, &output)
 	if err != nil {
 		return ScoutAssessment{}, err
@@ -127,13 +133,13 @@ func (p *OpenAIAnalysisProvider) DraftProposal(ctx context.Context, req Proposal
 	}
 
 	call, err := p.runStructuredJSON(ctx, openAIAnalysisRequest{
-		Instructions: architectPromptInstructions(),
-		UserText:     buildArchitectInput(req),
-		Attachment:   req.PDF,
-		SchemaName:   "proposal_draft",
-		Schema:       proposalDraftStructuredSchema(),
-		ReasoningEffort: p.reasoningEffort,
-		MaxOutputTokens: 8000,
+		Instructions:    architectPromptInstructions(),
+		UserText:        buildArchitectInput(req),
+		Attachment:      req.PDF,
+		SchemaName:      "proposal_draft",
+		Schema:          proposalDraftStructuredSchema(),
+		ReasoningEffort: p.policy.ArchitectReasoningEffort,
+		MaxOutputTokens: p.policy.ArchitectMaxOutputTokens,
 	}, &output)
 	if err != nil {
 		return ProposalDraft{}, err
@@ -171,13 +177,13 @@ func (p *OpenAIAnalysisProvider) ReviewProposal(ctx context.Context, req Proposa
 	}
 
 	call, err := p.runStructuredJSON(ctx, openAIAnalysisRequest{
-		Instructions: reviewerPromptInstructions(),
-		UserText:     buildReviewerInput(req),
-		Attachment:   req.PDF,
-		SchemaName:   "proposal_review",
-		Schema:       proposalReviewStructuredSchema(),
-		ReasoningEffort: p.reasoningEffort,
-		MaxOutputTokens: 3000,
+		Instructions:    reviewerPromptInstructions(),
+		UserText:        buildReviewerInput(req),
+		Attachment:      req.PDF,
+		SchemaName:      "proposal_review",
+		Schema:          proposalReviewStructuredSchema(),
+		ReasoningEffort: p.policy.ReviewerReasoningEffort,
+		MaxOutputTokens: p.policy.ReviewerMaxOutputTokens,
 	}, &output)
 	if err != nil {
 		return ProposalReviewResult{}, err
@@ -250,7 +256,7 @@ func (p *OpenAIAnalysisProvider) runStructuredJSON(ctx context.Context, req open
 	if supportsOpenAIReasoningEffort(p.model) {
 		effort := strings.ToLower(strings.TrimSpace(req.ReasoningEffort))
 		if effort == "" {
-			effort = p.reasoningEffort
+			effort = "medium"
 		}
 		body["reasoning"] = map[string]any{
 			"effort": effort,
@@ -357,18 +363,29 @@ func supportsOpenAIReasoningEffort(model string) bool {
 	return strings.HasPrefix(model, "gpt-5")
 }
 
-func scoutReasoningEffort(model, fallback string) string {
-	if !supportsOpenAIReasoningEffort(model) {
-		return ""
+func normalizeOpenAIAnalysisPolicy(policy OpenAIAnalysisPolicy) OpenAIAnalysisPolicy {
+	policy.ScoutReasoningEffort = normalizedEffort(policy.ScoutReasoningEffort, "medium")
+	policy.ArchitectReasoningEffort = normalizedEffort(policy.ArchitectReasoningEffort, "xhigh")
+	policy.ReviewerReasoningEffort = normalizedEffort(policy.ReviewerReasoningEffort, "xhigh")
+	if policy.ScoutMaxOutputTokens <= 0 {
+		policy.ScoutMaxOutputTokens = 1500
 	}
+	if policy.ArchitectMaxOutputTokens <= 0 {
+		policy.ArchitectMaxOutputTokens = 8000
+	}
+	if policy.ReviewerMaxOutputTokens <= 0 {
+		policy.ReviewerMaxOutputTokens = 3000
+	}
+	return policy
+}
 
-	switch strings.ToLower(strings.TrimSpace(fallback)) {
-	case "xhigh", "high":
-		return "medium"
-	case "medium", "low", "none":
-		return strings.ToLower(strings.TrimSpace(fallback))
+func normalizedEffort(value, fallback string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	switch value {
+	case "none", "low", "medium", "high", "xhigh":
+		return value
 	default:
-		return "medium"
+		return fallback
 	}
 }
 
@@ -693,9 +710,9 @@ func scoutExplanationSchema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"summary":       map[string]any{"type": "string"},
-			"why_now":       map[string]any{"type": "string"},
-			"biggest_risk":  map[string]any{"type": "string"},
+			"summary":        map[string]any{"type": "string"},
+			"why_now":        map[string]any{"type": "string"},
+			"biggest_risk":   map[string]any{"type": "string"},
 			"next_best_step": map[string]any{"type": "string"},
 		},
 		"required":             []string{"summary", "why_now", "biggest_risk", "next_best_step"},
@@ -734,9 +751,9 @@ func reviewReasoningSchema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"summary":    map[string]any{"type": "string"},
+			"summary":       map[string]any{"type": "string"},
 			"main_tradeoff": map[string]any{"type": "string"},
-			"checks":     stringArraySchema(),
+			"checks":        stringArraySchema(),
 		},
 		"required":             []string{"summary", "main_tradeoff", "checks"},
 		"additionalProperties": false,

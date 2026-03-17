@@ -44,6 +44,9 @@ func TestOpenAIAnalysisProviderAnalyzeResearchItem(t *testing.T) {
 		if reasoning["effort"] != "medium" {
 			t.Fatalf("unexpected reasoning effort %v", reasoning["effort"])
 		}
+		if payload["max_output_tokens"] != float64(1500) {
+			t.Fatalf("unexpected max_output_tokens %v", payload["max_output_tokens"])
+		}
 
 		input := payload["input"].([]any)
 		message := input[0].(map[string]any)
@@ -83,7 +86,14 @@ func TestOpenAIAnalysisProviderAnalyzeResearchItem(t *testing.T) {
 	}))
 	defer server.Close()
 
-	provider := NewOpenAIAnalysisProvider("test-key", server.URL, "gpt-5.4", "medium", 5*time.Second)
+	provider := NewOpenAIAnalysisProvider("test-key", server.URL, "gpt-5.4", 5*time.Second, OpenAIAnalysisPolicy{
+		ScoutReasoningEffort:     "medium",
+		ArchitectReasoningEffort: "xhigh",
+		ReviewerReasoningEffort:  "xhigh",
+		ScoutMaxOutputTokens:     1500,
+		ArchitectMaxOutputTokens: 8000,
+		ReviewerMaxOutputTokens:  3000,
+	})
 	assessment, err := provider.AnalyzeResearchItem(context.Background(), ScoutAnalysisRequest{
 		ResearchItemID:  "item-1",
 		Source:          "arxiv",
@@ -115,7 +125,14 @@ func TestOpenAIAnalysisProviderAPIError(t *testing.T) {
 	}))
 	defer server.Close()
 
-	provider := NewOpenAIAnalysisProvider("bad-key", server.URL, "gpt-5.4", "none", 5*time.Second)
+	provider := NewOpenAIAnalysisProvider("bad-key", server.URL, "gpt-5.4", 5*time.Second, OpenAIAnalysisPolicy{
+		ScoutReasoningEffort:     "medium",
+		ArchitectReasoningEffort: "xhigh",
+		ReviewerReasoningEffort:  "xhigh",
+		ScoutMaxOutputTokens:     1500,
+		ArchitectMaxOutputTokens: 8000,
+		ReviewerMaxOutputTokens:  3000,
+	})
 	_, err := provider.ReviewProposal(context.Background(), ProposalReviewRequest{
 		ProposalID:    "proposal-1",
 		ProposalTitle: "Proposal",
@@ -161,7 +178,14 @@ func TestOpenAIAnalysisProviderSkipsReasoningForNonGPT5Models(t *testing.T) {
 	}))
 	defer server.Close()
 
-	provider := NewOpenAIAnalysisProvider("test-key", server.URL, "gpt-4o-mini", "high", 5*time.Second)
+	provider := NewOpenAIAnalysisProvider("test-key", server.URL, "gpt-4o-mini", 5*time.Second, OpenAIAnalysisPolicy{
+		ScoutReasoningEffort:     "medium",
+		ArchitectReasoningEffort: "xhigh",
+		ReviewerReasoningEffort:  "xhigh",
+		ScoutMaxOutputTokens:     1500,
+		ArchitectMaxOutputTokens: 8000,
+		ReviewerMaxOutputTokens:  3000,
+	})
 	_, err := provider.ReviewProposal(context.Background(), ProposalReviewRequest{
 		ProposalID:    "proposal-1",
 		ProposalTitle: "Proposal",
@@ -169,5 +193,98 @@ func TestOpenAIAnalysisProviderSkipsReasoningForNonGPT5Models(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("ReviewProposal returned error: %v", err)
+	}
+}
+
+func TestOpenAIAnalysisProviderUsesRoleSpecificPolicy(t *testing.T) {
+	call := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		call++
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatalf("read request body: %v", err)
+		}
+
+		var payload map[string]any
+		if err := json.Unmarshal(body, &payload); err != nil {
+			t.Fatalf("decode request body: %v", err)
+		}
+
+		reasoning := payload["reasoning"].(map[string]any)["effort"]
+		maxTokens := payload["max_output_tokens"]
+
+		switch call {
+		case 1:
+			if reasoning != "none" || maxTokens != float64(700) {
+				t.Fatalf("scout policy mismatch reasoning=%v max_tokens=%v", reasoning, maxTokens)
+			}
+			_, _ = w.Write([]byte(`{
+				"id":"resp_1",
+				"model":"gpt-5.4",
+				"usage":{"input_tokens":10,"output_tokens":10},
+				"output":[{"type":"message","content":[{"type":"output_text","text":"{\"scout_key\":\"agents\",\"scout_label\":\"Agents Scout\",\"recommendation\":\"watch\",\"rationale\":\"ok\",\"relevance_score\":40,\"novelty_score\":40,\"urgency_score\":40,\"bridging_score\":40,\"tractability_score\":40,\"impact_score\":40,\"community_score\":40,\"strategic_fit_score\":40,\"final_score\":40,\"confidence\":60,\"signals\":{\"novelty\":\"n\",\"tractability\":\"t\",\"impact\":\"i\",\"community\":\"c\",\"strategic_fit\":\"s\",\"document_basis\":\"abstract\",\"notes\":[]},\"explanation\":{\"summary\":\"s\",\"why_now\":\"w\",\"biggest_risk\":\"r\",\"next_best_step\":\"n\"}}"}]}]
+			}`))
+		case 2:
+			if reasoning != "high" || maxTokens != float64(4500) {
+				t.Fatalf("architect policy mismatch reasoning=%v max_tokens=%v", reasoning, maxTokens)
+			}
+			_, _ = w.Write([]byte(`{
+				"id":"resp_2",
+				"model":"gpt-5.4",
+				"usage":{"input_tokens":10,"output_tokens":10},
+				"output":[{"type":"message","content":[{"type":"output_text","text":"{\"thread_title\":\"t\",\"thread_goal\":\"g\",\"proposal_title\":\"p\",\"proposal_summary\":\"s\",\"hypothesis\":\"h\",\"execution_phases\":[],\"inputs\":[],\"baselines\":[],\"evaluation_axes\":[],\"deliverables\":[],\"success_criteria\":[],\"compute_tier\":\"small\",\"expected_runtime\":\"30m\",\"gpu_class\":\"cpu\",\"risks\":[]}"}]}]
+			}`))
+		case 3:
+			if reasoning != "xhigh" || maxTokens != float64(2500) {
+				t.Fatalf("reviewer policy mismatch reasoning=%v max_tokens=%v", reasoning, maxTokens)
+			}
+			_, _ = w.Write([]byte(`{
+				"id":"resp_3",
+				"model":"gpt-5.4",
+				"usage":{"input_tokens":10,"output_tokens":10},
+				"output":[{"type":"message","content":[{"type":"output_text","text":"{\"recommendation\":\"approve\",\"axis_score\":90,\"summary\":\"ok\",\"checks\":[],\"disagreement_flags\":{\"needs_human_check\":false,\"axis\":\"feasibility\",\"concerns\":[]},\"scores\":{\"axis_score\":90,\"taste_score\":70,\"taste_confidence\":80,\"document_readiness\":90},\"reasoning\":{\"summary\":\"ok\",\"main_tradeoff\":\"none\",\"checks\":[]}}"}]}]
+			}`))
+		default:
+			t.Fatalf("unexpected call %d", call)
+		}
+	}))
+	defer server.Close()
+
+	provider := NewOpenAIAnalysisProvider("test-key", server.URL, "gpt-5.4", 5*time.Second, OpenAIAnalysisPolicy{
+		ScoutReasoningEffort:     "none",
+		ArchitectReasoningEffort: "high",
+		ReviewerReasoningEffort:  "xhigh",
+		ScoutMaxOutputTokens:     700,
+		ArchitectMaxOutputTokens: 4500,
+		ReviewerMaxOutputTokens:  2500,
+	})
+
+	if _, err := provider.AnalyzeResearchItem(context.Background(), ScoutAnalysisRequest{
+		ResearchItemID: "item-1",
+		Source:         "arxiv",
+		Title:          "Scout title",
+		Summary:        "Scout summary",
+	}); err != nil {
+		t.Fatalf("AnalyzeResearchItem returned error: %v", err)
+	}
+
+	if _, err := provider.DraftProposal(context.Background(), ProposalDraftRequest{
+		ResearchItemID: "item-1",
+		Title:          "Proposal title",
+		Summary:        "Proposal summary",
+	}); err != nil {
+		t.Fatalf("DraftProposal returned error: %v", err)
+	}
+
+	if _, err := provider.ReviewProposal(context.Background(), ProposalReviewRequest{
+		ProposalID:    "proposal-1",
+		ProposalTitle: "Proposal title",
+		PrimaryAxis:   "feasibility",
+	}); err != nil {
+		t.Fatalf("ReviewProposal returned error: %v", err)
+	}
+
+	if call != 3 {
+		t.Fatalf("expected 3 calls, got %d", call)
 	}
 }

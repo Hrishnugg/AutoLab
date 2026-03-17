@@ -8,6 +8,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/Hrishnugg/AutoLab/internal/council"
 	"github.com/Hrishnugg/AutoLab/internal/llmtrace"
 	"github.com/Hrishnugg/AutoLab/internal/providers"
 	"github.com/Hrishnugg/AutoLab/internal/research"
@@ -22,14 +23,16 @@ type RunRequest struct {
 }
 
 type RunResult struct {
-	Processed        int      `json:"processed"`
-	ReviewsCreated   int      `json:"reviews_created"`
-	ProposalsUpdated int      `json:"proposals_updated"`
-	ApproveSignals   int      `json:"approve_signals"`
-	ReviseSignals    int      `json:"revise_signals"`
-	RejectSignals    int      `json:"reject_signals"`
-	ProposalIDs      []string `json:"proposal_ids"`
-	ReviewerRoles    []string `json:"reviewer_roles"`
+	Processed          int      `json:"processed"`
+	ReviewsCreated     int      `json:"reviews_created"`
+	ProposalsUpdated   int      `json:"proposals_updated"`
+	ApproveSignals     int      `json:"approve_signals"`
+	ReviseSignals      int      `json:"revise_signals"`
+	RejectSignals      int      `json:"reject_signals"`
+	CouncilEscalations int      `json:"council_escalations"`
+	ProposalIDs        []string `json:"proposal_ids"`
+	CouncilProposalIDs []string `json:"council_proposal_ids"`
+	ReviewerRoles      []string `json:"reviewer_roles"`
 }
 
 type Service struct {
@@ -95,6 +98,7 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	}
 
 	for _, candidate := range candidates {
+		reviewParamsByCandidate := make([]research.UpsertProposalReviewParams, 0, len(s.profiles))
 		for _, profile := range s.profiles {
 			reviewParams, err := s.buildReview(ctx, candidate, profile)
 			if err != nil {
@@ -113,6 +117,41 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 			case "reject":
 				result.RejectSignals++
 			}
+			reviewParamsByCandidate = append(reviewParamsByCandidate, reviewParams)
+		}
+
+		councilDecision := councilDecisionForCandidate(candidate, reviewParamsByCandidate, council.DefaultLitePolicy())
+		if councilDecision.Escalate {
+			reasonsJSON, err := json.Marshal(councilDecision.Reasons)
+			if err != nil {
+				return RunResult{}, fmt.Errorf("marshal council reasons: %w", err)
+			}
+			evidenceJSON, err := json.Marshal(councilDecision.Evidence)
+			if err != nil {
+				return RunResult{}, fmt.Errorf("marshal council evidence: %w", err)
+			}
+			if err := s.research.UpsertCouncilEscalation(ctx, research.UpsertCouncilEscalationParams{
+				ProposalID:   candidate.ProposalID,
+				Route:        string(councilDecision.Route),
+				Status:       "pending",
+				ReasonsJSON:  reasonsJSON,
+				Summary:      councilDecision.Summary,
+				EvidenceJSON: evidenceJSON,
+			}); err != nil {
+				return RunResult{}, fmt.Errorf("upsert council escalation: %w", err)
+			}
+			if err := s.research.UpdateProposalStatus(ctx, candidate.ProposalID, "council_required", nil); err != nil {
+				return RunResult{}, fmt.Errorf("update proposal status to council_required: %w", err)
+			}
+			result.CouncilEscalations++
+			result.CouncilProposalIDs = append(result.CouncilProposalIDs, candidate.ProposalID)
+			s.logger.Info(
+				"reviewer escalated proposal to council-lite",
+				"proposal_id", candidate.ProposalID,
+				"proposal_title", candidate.ProposalTitle,
+				"reasons", councilDecision.Reasons,
+				"summary", councilDecision.Summary,
+			)
 		}
 
 		result.ProposalsUpdated++
@@ -343,4 +382,170 @@ func reviewSummary(candidate research.ProposalReviewCandidate, profile profile, 
 
 func round2(value float64) float64 {
 	return math.Round(value*100) / 100
+}
+
+func councilDecisionForCandidate(candidate research.ProposalReviewCandidate, reviews []research.UpsertProposalReviewParams, policy council.LitePolicy) council.Decision {
+	decisions := make([]council.ReviewerDecision, 0, len(reviews))
+	for _, review := range reviews {
+		decisions = append(decisions, council.ReviewerDecision{
+			ReviewerRole:    review.ReviewerRole,
+			PrimaryAxis:     review.PrimaryAxis,
+			Recommendation:  review.Recommendation,
+			AxisScore:       extractNumericScore(review.ScoresJSON, "axis_score"),
+			Confidence:      extractConfidence(candidate.TasteConfidence, review.ScoresJSON),
+			NeedsHumanCheck: extractBool(review.DisagreementFlagsJSON, "needs_human_check"),
+			Concerns:        extractStringSlice(review.DisagreementFlagsJSON, "concerns"),
+		})
+	}
+
+	budgetCents := estimateProposalBudget(candidate.ComputeEstimateJSON)
+	riskScore, hasRiskScore := estimateRiskScore(candidate.RiskAssessmentJSON)
+
+	evidence := council.ProposalEvidence{
+		ProposalID:         candidate.ProposalID,
+		ProposalTitle:      candidate.ProposalTitle,
+		ProposalConfidence: candidate.TasteConfidence,
+		ReviewerDecisions:  decisions,
+		RiskFlags:          extractStringSlice(candidate.RiskAssessmentJSON, "risks"),
+	}
+	if budgetCents > 0 {
+		evidence.EstimatedBudgetCents = &budgetCents
+	}
+	if hasRiskScore {
+		evidence.RiskScore = &riskScore
+	}
+
+	return policy.Evaluate(evidence)
+}
+
+func estimateProposalBudget(raw json.RawMessage) int64 {
+	payload := decodeJSONMap(raw)
+	if value, ok := int64Value(payload["budget_cents"]); ok {
+		return value
+	}
+
+	switch strings.ToLower(strings.TrimSpace(stringValue(payload["tier"]))) {
+	case "small":
+		return 1500
+	case "medium":
+		return 4500
+	case "large", "xlarge":
+		return 9000
+	default:
+		return 0
+	}
+}
+
+func estimateRiskScore(raw json.RawMessage) (float64, bool) {
+	if value := extractNumericScore(raw, "risk_score"); value > 0 {
+		return value, true
+	}
+	if value := extractNumericScore(raw, "confidence"); value > 0 {
+		return round2(100 - value), true
+	}
+	return 0, false
+}
+
+func int64Value(value any) (int64, bool) {
+	switch typed := value.(type) {
+	case float64:
+		return int64(typed), true
+	case int64:
+		return typed, true
+	case int:
+		return int64(typed), true
+	case json.Number:
+		parsed, err := typed.Int64()
+		if err != nil {
+			return 0, false
+		}
+		return parsed, true
+	default:
+		return 0, false
+	}
+}
+
+func stringValue(value any) string {
+	typed, ok := value.(string)
+	if !ok {
+		return ""
+	}
+	return typed
+}
+
+func extractConfidence(fallback float64, scoresJSON json.RawMessage) float64 {
+	if value := extractNumericScore(scoresJSON, "confidence"); value > 0 {
+		return value
+	}
+	if value := extractNumericScore(scoresJSON, "taste_confidence"); value > 0 {
+		return value
+	}
+	return fallback
+}
+
+func extractNumericScore(raw json.RawMessage, key string) float64 {
+	payload := decodeJSONMap(raw)
+	value, ok := payload[key]
+	if !ok {
+		return 0
+	}
+	switch typed := value.(type) {
+	case float64:
+		return typed
+	case int:
+		return float64(typed)
+	case int64:
+		return float64(typed)
+	default:
+		return 0
+	}
+}
+
+func extractBool(raw json.RawMessage, key string) bool {
+	payload := decodeJSONMap(raw)
+	value, ok := payload[key]
+	if !ok {
+		return false
+	}
+	typed, ok := value.(bool)
+	return ok && typed
+}
+
+func extractStringSlice(raw json.RawMessage, key string) []string {
+	payload := decodeJSONMap(raw)
+	value, ok := payload[key]
+	if !ok {
+		return nil
+	}
+	rawList, ok := value.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(rawList))
+	for _, item := range rawList {
+		text, ok := item.(string)
+		if !ok {
+			continue
+		}
+		text = strings.TrimSpace(text)
+		if text == "" {
+			continue
+		}
+		out = append(out, text)
+	}
+	return out
+}
+
+func decodeJSONMap(raw json.RawMessage) map[string]any {
+	if len(raw) == 0 {
+		return map[string]any{}
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return map[string]any{}
+	}
+	if payload == nil {
+		return map[string]any{}
+	}
+	return payload
 }

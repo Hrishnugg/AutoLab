@@ -2,11 +2,13 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -17,6 +19,8 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/api"
 	"github.com/Hrishnugg/AutoLab/internal/automation"
 	"github.com/Hrishnugg/AutoLab/internal/config"
+	"github.com/Hrishnugg/AutoLab/internal/discoverysources"
+	"github.com/Hrishnugg/AutoLab/internal/discoverysources/openalex"
 	"github.com/Hrishnugg/AutoLab/internal/engineer"
 	"github.com/Hrishnugg/AutoLab/internal/fulltext"
 	"github.com/Hrishnugg/AutoLab/internal/httpserver"
@@ -50,6 +54,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	var arxivSyncer ingest.ArxivSyncer
 	var fullTextHydrator fulltext.Hydrator
 	var researchStore *research.Store
+	var discoverySourceSyncer discoverysources.DefaultSyncer
 	var scoutRunner scout.Runner
 	var architectRunner architect.Runner
 	var reviewerRunner reviewer.Runner
@@ -64,7 +69,6 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	var jobManager *jobs.Manager
 	backgroundJobs := make([]func(context.Context), 0)
 	if db != nil {
-		jobManager = jobs.NewManager(logger)
 		researchStore = research.NewStore(db)
 		artifactStore := storage.NewLocalStore(cfg.ArtifactsDir)
 		analysisProviders := []providers.AnalysisProvider{
@@ -75,8 +79,15 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 				cfg.OpenAIAPIKey,
 				cfg.OpenAIAPIBaseURL,
 				cfg.OpenAIAnalysisModel,
-				cfg.OpenAIAnalysisReasoningEffort,
 				cfg.OpenAIAnalysisTimeout,
+				providers.OpenAIAnalysisPolicy{
+					ScoutReasoningEffort:     cfg.OpenAIScoutReasoningEffort,
+					ArchitectReasoningEffort: cfg.OpenAIArchitectReasoningEffort,
+					ReviewerReasoningEffort:  cfg.OpenAIReviewerReasoningEffort,
+					ScoutMaxOutputTokens:     cfg.OpenAIScoutMaxOutputTokens,
+					ArchitectMaxOutputTokens: cfg.OpenAIArchitectMaxOutputTokens,
+					ReviewerMaxOutputTokens:  cfg.OpenAIReviewerMaxOutputTokens,
+				},
 			))
 		}
 		analysisRegistry := providers.NewAnalysisRegistry(analysisProviders...)
@@ -133,10 +144,62 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		memoryService := memory.NewService(researchStore)
 		memoryEmbedder = memoryService
 		memorySearcher = memoryService
+		if cfg.EnableOpenAlexDiscovery {
+			openAlexClient := openalex.NewClient(cfg.OpenAlexAPIURL, cfg.OpenAlexHTTPTimeout)
+			discoverySourceSyncer = discoverysources.NewService(
+				logger,
+				researchStore,
+				"paper",
+				"ai_ml",
+				map[string]discoverysources.DiscoverRequest{
+					"openalex": {
+						Query:      cfg.OpenAlexQuery,
+						MaxResults: cfg.OpenAlexMaxResults,
+					},
+				},
+				openAlexClient,
+			)
+		}
+		jobManager = jobs.NewManager(logger, researchStore)
+		if scoutRunner != nil {
+			jobManager.Register("scout", func(ctx context.Context, payload json.RawMessage) (any, error) {
+				var request scout.RunRequest
+				if len(payload) > 0 {
+					if err := json.Unmarshal(payload, &request); err != nil {
+						return nil, err
+					}
+				}
+				return scoutRunner.Run(ctx, request)
+			})
+		}
+		if architectRunner != nil {
+			jobManager.Register("architect", func(ctx context.Context, payload json.RawMessage) (any, error) {
+				var request architect.RunRequest
+				if len(payload) > 0 {
+					if err := json.Unmarshal(payload, &request); err != nil {
+						return nil, err
+					}
+				}
+				return architectRunner.Run(ctx, request)
+			})
+		}
+		if reviewerRunner != nil {
+			jobManager.Register("review", func(ctx context.Context, payload json.RawMessage) (any, error) {
+				var request reviewer.RunRequest
+				if len(payload) > 0 {
+					if err := json.Unmarshal(payload, &request); err != nil {
+						return nil, err
+					}
+				}
+				return reviewerRunner.Run(ctx, request)
+			})
+		}
+		backgroundJobs = append(backgroundJobs, jobManager.Run)
 		if cfg.EnableBackgroundJobs {
 			discoveryLoop := automation.NewDiscoveryLoop(
 				logger,
 				arxivSyncer,
+				discoverySourceSyncer,
 				scoutRunner,
 				architectRunner,
 				engineerDispatcher,
@@ -158,7 +221,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 
 	handler := api.NewHandler(logger, func(ctx context.Context) error {
 		return postgres.Ready(ctx, db)
-	}, db, arxivSyncer, fullTextHydrator, researchStore, scoutRunner, architectRunner, reviewerRunner, engineerDispatcher, engineerSyncer, engineerReader, engineerController, chroniclerRunner, manifestRebuilder, memoryEmbedder, memorySearcher, jobManager)
+	}, db, arxivSyncer, discoverySourceSyncer, fullTextHydrator, researchStore, scoutRunner, architectRunner, reviewerRunner, engineerDispatcher, engineerSyncer, engineerReader, engineerController, chroniclerRunner, manifestRebuilder, memoryEmbedder, memorySearcher, jobManager)
 
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
@@ -180,10 +243,15 @@ func (a *App) Run(ctx context.Context) error {
 	defer stop()
 
 	errCh := make(chan error, 1)
+	var backgroundWG sync.WaitGroup
 
 	for _, job := range a.backgroundJobs {
 		job := job
-		go job(ctx)
+		backgroundWG.Add(1)
+		go func() {
+			defer backgroundWG.Done()
+			job(ctx)
+		}()
 	}
 
 	go func() {
@@ -199,6 +267,8 @@ func (a *App) Run(ctx context.Context) error {
 
 	select {
 	case err := <-errCh:
+		stop()
+		backgroundWG.Wait()
 		if a.db != nil {
 			a.db.Close()
 		}
@@ -210,8 +280,14 @@ func (a *App) Run(ctx context.Context) error {
 		defer cancel()
 
 		if err := a.server.Shutdown(shutdownCtx); err != nil {
+			backgroundWG.Wait()
+			if a.db != nil {
+				a.db.Close()
+			}
 			return err
 		}
+
+		backgroundWG.Wait()
 
 		if a.db != nil {
 			a.db.Close()

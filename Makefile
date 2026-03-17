@@ -1,6 +1,6 @@
 APP_NAME=lab
 
-.PHONY: run build fmt test tidy db-up db-down migrate
+.PHONY: run build fmt test tidy db-up db-down migrate smoke-live-planning
 
 run:
 	go run ./cmd/$(APP_NAME)
@@ -35,3 +35,6 @@ migrate:
 			exit 1; \
 		fi; \
 	done
+
+smoke-live-planning:
+	python3 scripts/live_planning_smoke.py --base-url "$${AUTOLAB_BASE_URL:-http://localhost:8080}" $${SMOKE_ARGS}

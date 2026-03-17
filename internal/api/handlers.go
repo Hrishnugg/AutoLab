@@ -17,6 +17,7 @@ import (
 
 	"github.com/Hrishnugg/AutoLab/internal/architect"
 	"github.com/Hrishnugg/AutoLab/internal/chronicler"
+	"github.com/Hrishnugg/AutoLab/internal/discoverysources"
 	"github.com/Hrishnugg/AutoLab/internal/engineer"
 	"github.com/Hrishnugg/AutoLab/internal/fulltext"
 	"github.com/Hrishnugg/AutoLab/internal/ingest"
@@ -31,11 +32,62 @@ import (
 
 type ReadyChecker func(context.Context) error
 
+const listExperimentsQuery = `
+	SELECT
+		experiments.id::text,
+		experiments.proposal_id::text,
+		experiments.name,
+		COALESCE(
+			CASE latest_run.status
+				WHEN 'starting' THEN 'running'
+				WHEN 'running' THEN 'running'
+				WHEN 'queued' THEN 'queued'
+				WHEN 'succeeded' THEN 'succeeded'
+				WHEN 'failed' THEN 'failed'
+				WHEN 'timed_out' THEN 'failed'
+				WHEN 'cancelled' THEN 'cancelled'
+				ELSE NULL
+			END,
+			experiments.status
+		) AS status,
+		COALESCE(latest_run.provider_name, '') AS provider_name,
+		COALESCE(latest_run.status, '') AS latest_run_status,
+		experiments.updated_at
+	FROM experiments
+	LEFT JOIN LATERAL (
+		SELECT provider_name, status
+		FROM experiment_runs er
+		WHERE er.experiment_id = experiments.id
+		ORDER BY er.created_at DESC, er.updated_at DESC
+		LIMIT 1
+	) latest_run ON TRUE
+	ORDER BY experiments.updated_at DESC
+	LIMIT $1
+`
+
+const currentManifestQuery = `
+	SELECT
+		id::text,
+		scope,
+		CASE WHEN thread_id IS NULL THEN NULL ELSE thread_id::text END,
+		version,
+		status,
+		summary,
+		storage_uri,
+		created_at
+	FROM manifests
+	WHERE status = 'published'
+	  AND scope = 'global'
+	ORDER BY version DESC, created_at DESC
+	LIMIT 1
+`
+
 type Handler struct {
 	logger           *slog.Logger
 	readyCheck       ReadyChecker
 	db               *pgxpool.Pool
 	arxivSync        ingest.ArxivSyncer
+	discoverySync    discoverysources.DefaultSyncer
 	fullText         fulltext.Hydrator
 	research         *research.Store
 	scout            scout.Runner
@@ -57,6 +109,7 @@ func NewHandler(
 	readyCheck ReadyChecker,
 	db *pgxpool.Pool,
 	arxivSync ingest.ArxivSyncer,
+	discoverySync discoverysources.DefaultSyncer,
 	fullTextHydrator fulltext.Hydrator,
 	researchStore *research.Store,
 	scoutRunner scout.Runner,
@@ -77,6 +130,7 @@ func NewHandler(
 		readyCheck:       readyCheck,
 		db:               db,
 		arxivSync:        arxivSync,
+		discoverySync:    discoverySync,
 		fullText:         fullTextHydrator,
 		research:         researchStore,
 		scout:            scoutRunner,
@@ -400,26 +454,7 @@ func (h *Handler) ListExperiments(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rows, err := h.db.Query(r.Context(), `
-		SELECT
-			experiments.id::text,
-			experiments.proposal_id::text,
-			experiments.name,
-			experiments.status,
-			COALESCE(latest_run.provider_name, '') AS provider_name,
-			COALESCE(latest_run.status, '') AS latest_run_status,
-			experiments.updated_at
-		FROM experiments
-		LEFT JOIN LATERAL (
-			SELECT provider_name, status
-			FROM experiment_runs er
-			WHERE er.experiment_id = experiments.id
-			ORDER BY er.updated_at DESC
-			LIMIT 1
-		) latest_run ON TRUE
-		ORDER BY updated_at DESC
-		LIMIT $1
-	`, parseLimit(r))
+	rows, err := h.db.Query(r.Context(), listExperimentsQuery, parseLimit(r))
 	if err != nil {
 		h.serverError(w, err)
 		return
@@ -670,21 +705,7 @@ func (h *Handler) CurrentManifest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var current manifest
-	err := h.db.QueryRow(r.Context(), `
-		SELECT
-			id::text,
-			scope,
-			CASE WHEN thread_id IS NULL THEN NULL ELSE thread_id::text END,
-			version,
-			status,
-			summary,
-			storage_uri,
-			created_at
-		FROM manifests
-		WHERE status = 'published'
-		ORDER BY created_at DESC
-		LIMIT 1
-	`).Scan(
+	err := h.db.QueryRow(r.Context(), currentManifestQuery).Scan(
 		&current.ID,
 		&current.Scope,
 		&current.ThreadID,
@@ -715,6 +736,23 @@ func (h *Handler) ListProposalReviews(w http.ResponseWriter, r *http.Request) {
 	}
 
 	items, err := h.research.ListProposalReviews(r.Context(), parseLimit(r))
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items,
+	})
+}
+
+func (h *Handler) ListCouncilEscalations(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "council escalations")
+		return
+	}
+
+	items, err := h.research.ListCouncilEscalations(r.Context(), parseLimit(r))
 	if err != nil {
 		h.serverError(w, err)
 		return
@@ -761,6 +799,23 @@ func (h *Handler) TriggerArxivIngest(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, result)
 }
 
+func (h *Handler) TriggerDiscoverySync(w http.ResponseWriter, r *http.Request) {
+	if h.discoverySync == nil {
+		notImplemented(w, "discovery sync")
+		return
+	}
+
+	results, err := h.discoverySync.SyncDefaults(r.Context())
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"results": results,
+	})
+}
+
 func (h *Handler) HydrateResearchItemFullText(w http.ResponseWriter, r *http.Request) {
 	if h.fullText == nil {
 		notImplemented(w, "full text hydration")
@@ -802,9 +857,20 @@ func (h *Handler) RunScout(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if async && h.jobs != nil {
-		job := h.jobs.Submit("scout.run", func(ctx context.Context) (any, error) {
-			return h.scout.Run(ctx, request)
-		})
+		job, err := h.jobs.SubmitPersisted(r.Context(), "scout", request)
+		if err != nil {
+			if errors.Is(err, jobs.ErrPersistentStoreNotConfigured) {
+				job := h.jobs.Submit("scout", func(ctx context.Context) (any, error) {
+					return h.scout.Run(ctx, request)
+				})
+				writeJSON(w, http.StatusAccepted, map[string]any{
+					"job": job,
+				})
+				return
+			}
+			h.serverError(w, err)
+			return
+		}
 		writeJSON(w, http.StatusAccepted, map[string]any{
 			"job": job,
 		})
@@ -832,9 +898,20 @@ func (h *Handler) RunArchitect(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if async && h.jobs != nil {
-		job := h.jobs.Submit("architect.run", func(ctx context.Context) (any, error) {
-			return h.architect.Run(ctx, request)
-		})
+		job, err := h.jobs.SubmitPersisted(r.Context(), "architect", request)
+		if err != nil {
+			if errors.Is(err, jobs.ErrPersistentStoreNotConfigured) {
+				job := h.jobs.Submit("architect", func(ctx context.Context) (any, error) {
+					return h.architect.Run(ctx, request)
+				})
+				writeJSON(w, http.StatusAccepted, map[string]any{
+					"job": job,
+				})
+				return
+			}
+			h.serverError(w, err)
+			return
+		}
 		writeJSON(w, http.StatusAccepted, map[string]any{
 			"job": job,
 		})
@@ -862,9 +939,20 @@ func (h *Handler) RunReview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if async && h.jobs != nil {
-		job := h.jobs.Submit("review.run", func(ctx context.Context) (any, error) {
-			return h.reviewer.Run(ctx, request)
-		})
+		job, err := h.jobs.SubmitPersisted(r.Context(), "review", request)
+		if err != nil {
+			if errors.Is(err, jobs.ErrPersistentStoreNotConfigured) {
+				job := h.jobs.Submit("review", func(ctx context.Context) (any, error) {
+					return h.reviewer.Run(ctx, request)
+				})
+				writeJSON(w, http.StatusAccepted, map[string]any{
+					"job": job,
+				})
+				return
+			}
+			h.serverError(w, err)
+			return
+		}
 		writeJSON(w, http.StatusAccepted, map[string]any{
 			"job": job,
 		})
@@ -1089,8 +1177,14 @@ func (h *Handler) ListJobs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	items, err := h.jobs.ListContext(r.Context(), parseLimit(r))
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"items": h.jobs.List(parseLimit(r)),
+		"items": items,
 	})
 }
 
@@ -1108,7 +1202,11 @@ func (h *Handler) GetJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	job, ok := h.jobs.Get(jobID)
+	job, ok, err := h.jobs.GetContext(r.Context(), jobID)
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]string{
 			"error": "job_not_found",
@@ -1131,7 +1229,7 @@ func decodeScoutRunRequest(w http.ResponseWriter, r *http.Request) (scout.RunReq
 		return scout.RunRequest{}, false, false
 	}
 
-	async := true
+	async := false
 	if request.Async != nil {
 		async = *request.Async
 	}
@@ -1149,7 +1247,7 @@ func decodeArchitectRunRequest(w http.ResponseWriter, r *http.Request) (architec
 		return architect.RunRequest{}, false, false
 	}
 
-	async := true
+	async := false
 	if request.Async != nil {
 		async = *request.Async
 	}
@@ -1167,7 +1265,7 @@ func decodeReviewRunRequest(w http.ResponseWriter, r *http.Request) (reviewer.Ru
 		return reviewer.RunRequest{}, false, false
 	}
 
-	async := true
+	async := false
 	if request.Async != nil {
 		async = *request.Async
 	}
