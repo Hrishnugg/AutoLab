@@ -49,6 +49,7 @@ func NewRouter(handler *api.Handler, timeout time.Duration) http.Handler {
 		r.Post("/admin/architect/run", handler.RunArchitect)
 		r.Post("/admin/review/run", handler.RunReview)
 		r.Post("/admin/council/run", handler.RunCouncil)
+		r.Post("/admin/council/escalations/{id}/resolve", handler.ResolveCouncilEscalation)
 		r.Post("/admin/engineer/dispatch", handler.RunEngineerDispatch)
 		r.Post("/admin/engineer/sync", handler.RunEngineerSync)
 		r.Post("/admin/chronicler/run", handler.RunChronicler)

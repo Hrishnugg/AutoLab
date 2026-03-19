@@ -64,7 +64,25 @@ Relevant env vars:
 - `OPENAI_SCOUT_MAX_OUTPUT_TOKENS`
 - `OPENAI_ARCHITECT_MAX_OUTPUT_TOKENS`
 - `OPENAI_REVIEWER_MAX_OUTPUT_TOKENS`
+- `OPENAI_COUNCIL_PRIMARY_MODEL`
+- `OPENAI_COUNCIL_PRIMARY_REASONING_EFFORT`
+- `OPENAI_COUNCIL_MAX_OUTPUT_TOKENS`
 - `OPENAI_ANALYSIS_TIMEOUT`
+- `ANTHROPIC_API_KEY`
+- `ANTHROPIC_API_BASE_URL`
+- `ANTHROPIC_ANALYSIS_TIMEOUT`
+- `ANTHROPIC_COUNCIL_MODEL`
+- `ANTHROPIC_COUNCIL_THINKING_TYPE`
+- `ANTHROPIC_COUNCIL_THINKING_EFFORT`
+- `ANTHROPIC_COUNCIL_THINKING_BUDGET_TOKENS`
+- `ANTHROPIC_COUNCIL_MAX_OUTPUT_TOKENS`
+- `GEMINI_API_KEY`
+- `GEMINI_API_BASE_URL`
+- `GEMINI_ANALYSIS_TIMEOUT`
+- `GEMINI_COUNCIL_MODEL`
+- `GEMINI_COUNCIL_THINKING_LEVEL`
+- `GEMINI_COUNCIL_THINKING_BUDGET`
+- `GEMINI_COUNCIL_MAX_OUTPUT_TOKENS`
 - `MODAL_TOKEN_ID`
 - `MODAL_TOKEN_SECRET`
 - `MODAL_ENVIRONMENT`
@@ -164,6 +182,7 @@ The local Compose stack includes Adminer for database inspection.
 - `POST /api/v1/admin/architect/run`
 - `POST /api/v1/admin/review/run`
 - `POST /api/v1/admin/council/run`
+- `POST /api/v1/admin/council/escalations/{id}/resolve`
 - `POST /api/v1/admin/engineer/dispatch`
 - `POST /api/v1/admin/engineer/sync`
 - `POST /api/v1/admin/chronicler/run`
@@ -187,8 +206,9 @@ Scout discovery is now split conceptually:
 - `GET /api/v1/scout/findings` shows the resulting recommendations
 - `POST /api/v1/admin/architect/run` converts `scout_recommendation='propose'` items into draft proposals and seed threads
 - `POST /api/v1/admin/review/run` performs the first review panel and either resolves the proposal directly or escalates it to Council
-- `POST /api/v1/admin/council/run` resolves `council_required` proposals with a multi-member Council panel
-- `GET /api/v1/council/escalations` and `GET /api/v1/council/votes` expose the escalation queue and member votes
+- `POST /api/v1/admin/council/run` resolves `council_required` proposals with a three-seat Council panel
+- `POST /api/v1/admin/council/escalations/{id}/resolve` clears `human_gate_required` escalations with a human `approve`, `revise`, or `reject` decision
+- `GET /api/v1/council/escalations` and `GET /api/v1/council/votes` expose the escalation queue, round metadata, and member votes; both now support `proposal_id` and `status` filters
 - `POST /api/v1/admin/proposals/{id}/approve` performs the first manual approval step and marks a proposal `approved`
 - `POST /api/v1/admin/engineer/dispatch` now creates the experiment row first, materializes a per-run workspace under `WORKSPACES_DIR`, stores a `workspace_manifest` artifact, and auto-routes the run to `local_python` or `modal`
 - `POST /api/v1/admin/engineer/sync` syncs active runs into metrics, run-summary/stdout/stderr/eval-log artifacts, patch bundles, and discovery entries
@@ -203,7 +223,15 @@ The planning layer now uses a provider-backed structured-analysis interface:
 - Scout uses the configured analysis provider to score papers with canonical URL, PDF artifact, and full-text snippet context
 - Architect uses the same provider contract to draft thread/proposal content
 - Reviewer uses the provider contract to generate proposal-review judgments
-- Council uses provider-backed member votes with persisted `council_votes` and escalation state
+- Council now uses three distinct providers in production:
+  - chair: OpenAI
+  - contrarian: Anthropic
+  - resource governor: Gemini
+- Council runs one or two rounds:
+  - round 2 is triggered for vetoes, high-risk or high-cost cases, no-majority outcomes, or approve/reject splits
+  - unresolved second-round cases move proposals into `human_gate_required`
+- production Council fails closed if OpenAI, Anthropic, and Gemini are not all configured distinctly; affected escalations move to `blocked_configuration`
+- Council uses provider-backed member votes with persisted `council_votes`, round metadata, and escalation state
 
 Long-running planning endpoints support explicit asynchronous execution:
 

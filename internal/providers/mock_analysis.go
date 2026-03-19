@@ -288,7 +288,7 @@ func (p *MockAnalysisProvider) ReviewProposal(_ context.Context, req ProposalRev
 	default:
 		score += req.TasteScore * 0.20
 	}
-	if strings.EqualFold(strings.TrimSpace(req.DeliberationStage), "council") {
+	if isCouncilDeliberationStage(req.DeliberationStage) {
 		score += 4
 		escalationText := strings.ToLower(strings.Join(req.EscalationReasons, " "))
 		if strings.Contains(escalationText, "high_risk") {
@@ -311,7 +311,7 @@ func (p *MockAnalysisProvider) ReviewProposal(_ context.Context, req ProposalRev
 		req.TasteScore,
 		req.HasFullText,
 	)
-	if strings.EqualFold(strings.TrimSpace(req.DeliberationStage), "council") {
+	if isCouncilDeliberationStage(req.DeliberationStage) {
 		summary = fmt.Sprintf(
 			"%s cast a council vote on %q. Score %.2f with recommendation %s. Escalation reasons: %s.",
 			req.ReviewerRole,
@@ -356,6 +356,11 @@ func (p *MockAnalysisProvider) ReviewProposal(_ context.Context, req ProposalRev
 			Status:           "succeeded",
 		},
 	}, nil
+}
+
+func isCouncilDeliberationStage(stage string) bool {
+	stage = strings.ToLower(strings.TrimSpace(stage))
+	return stage == "council" || strings.HasPrefix(stage, "council_round_")
 }
 
 func normalizedAnalysisText(parts ...string) string {

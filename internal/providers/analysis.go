@@ -112,29 +112,32 @@ type ProposalDraft struct {
 }
 
 type ProposalReviewRequest struct {
-	ProposalID           string
-	ThreadID             string
-	SourceResearchItemID string
-	ProposalTitle        string
-	ProposalSummary      string
-	Hypothesis           string
-	Status               string
-	SourceTitle          string
-	CanonicalURL         string
-	Domain               string
-	ScoutKey             string
-	TasteScore           float64
-	TasteConfidence      float64
-	HasPDFArtifact       bool
-	HasFullText          bool
-	PDF                  *DocumentAttachment
-	FullTextSnippet      string
-	ReviewerRole         string
-	PrimaryAxis          string
-	DeliberationStage    string
-	EscalationSummary    string
-	EscalationReasons    []string
-	PriorReviewSummary   string
+	ProposalID                       string
+	ThreadID                         string
+	SourceResearchItemID             string
+	ProposalTitle                    string
+	ProposalSummary                  string
+	Hypothesis                       string
+	Status                           string
+	SourceTitle                      string
+	CanonicalURL                     string
+	Domain                           string
+	ScoutKey                         string
+	TasteScore                       float64
+	TasteConfidence                  float64
+	HasPDFArtifact                   bool
+	HasFullText                      bool
+	PDF                              *DocumentAttachment
+	FullTextSnippet                  string
+	ReviewerRole                     string
+	PrimaryAxis                      string
+	DeliberationStage                string
+	EscalationSummary                string
+	EscalationReasons                []string
+	PriorReviewSummary               string
+	CouncilRound                     int
+	PriorCouncilVotes                []CouncilVoteContext
+	PriorCouncilRecommendationCounts map[string]int
 }
 
 type ProposalReviewResult struct {
@@ -146,6 +149,16 @@ type ProposalReviewResult struct {
 	Scores            map[string]any
 	Reasoning         map[string]any
 	Call              *AnalysisCall
+}
+
+type CouncilVoteContext struct {
+	CouncilRole    string
+	ModelProvider  string
+	ModelName      string
+	Recommendation string
+	Confidence     float64
+	Summary        string
+	Round          int
 }
 
 type AnalysisCall struct {

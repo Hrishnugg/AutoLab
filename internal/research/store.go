@@ -1090,7 +1090,7 @@ func (s *Store) ListArchitectCandidates(ctx context.Context, limit int) ([]Archi
 			SELECT 1
 			FROM proposals p
 			WHERE p.source_research_item_id = ri.id
-			  AND p.status IN ('draft', 'under_review', 'approved', 'scheduled')
+			  AND p.status IN ('draft', 'under_review', 'council_required', 'human_gate_required', 'approved', 'scheduled')
 		  )
 		ORDER BY
 			COALESCE(ts.final_score, 0) DESC,
@@ -1475,7 +1475,7 @@ func (s *Store) CreateProposal(ctx context.Context, params CreateProposalParams)
 				status
 			FROM proposals
 			WHERE source_research_item_id = $1::uuid
-			  AND status IN ('draft', 'under_review', 'approved', 'scheduled')
+			  AND status IN ('draft', 'under_review', 'council_required', 'human_gate_required', 'approved', 'scheduled')
 			ORDER BY updated_at DESC
 			LIMIT 1
 		`, params.SourceResearchItemID).Scan(

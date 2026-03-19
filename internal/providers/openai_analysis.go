@@ -9,8 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -400,20 +398,9 @@ func normalizedEffort(value, fallback string) string {
 }
 
 func buildInputFile(attachment *DocumentAttachment) (map[string]any, error) {
-	filePath, err := filePathFromURI(attachment.URI)
+	data, filename, contentType, err := readAttachmentData(attachment)
 	if err != nil {
 		return nil, err
-	}
-
-	data, err := os.ReadFile(filePath)
-	if err != nil {
-		return nil, fmt.Errorf("read attachment file %q: %w", filePath, err)
-	}
-
-	filename := filepath.Base(filePath)
-	contentType := strings.TrimSpace(attachment.ContentType)
-	if contentType == "" {
-		contentType = "application/octet-stream"
 	}
 
 	return map[string]any{
@@ -581,8 +568,10 @@ func buildArchitectInput(req ProposalDraftRequest) string {
 }
 
 func buildReviewerInput(req ProposalReviewRequest) string {
+	priorCouncilVotesJSON, _ := json.Marshal(req.PriorCouncilVotes)
+	priorCouncilCountsJSON, _ := json.Marshal(req.PriorCouncilRecommendationCounts)
 	return fmt.Sprintf(
-		"Proposal ID: %s\nThread ID: %s\nProposal title: %s\nProposal summary: %s\nHypothesis: %s\nProposal status: %s\nSource title: %s\nCanonical URL: %s\nDomain: %s\nScout key: %s\nTaste score: %.2f\nTaste confidence: %.2f\nHas PDF artifact: %t\nHas full text: %t\nReviewer role: %s\nPrimary axis: %s\nDeliberation stage: %s\nEscalation summary: %s\nEscalation reasons: %s\nPrior review summary: %s\nFull text excerpt:\n%s",
+		"Proposal ID: %s\nThread ID: %s\nProposal title: %s\nProposal summary: %s\nHypothesis: %s\nProposal status: %s\nSource title: %s\nCanonical URL: %s\nDomain: %s\nScout key: %s\nTaste score: %.2f\nTaste confidence: %.2f\nHas PDF artifact: %t\nHas full text: %t\nReviewer role: %s\nPrimary axis: %s\nDeliberation stage: %s\nCouncil round: %d\nEscalation summary: %s\nEscalation reasons: %s\nPrior review summary: %s\nPrior council recommendation counts: %s\nPrior council votes: %s\nFull text excerpt:\n%s",
 		req.ProposalID,
 		req.ThreadID,
 		req.ProposalTitle,
@@ -600,9 +589,12 @@ func buildReviewerInput(req ProposalReviewRequest) string {
 		req.ReviewerRole,
 		req.PrimaryAxis,
 		defaultPromptString(req.DeliberationStage, "reviewer"),
+		req.CouncilRound,
 		req.EscalationSummary,
 		strings.Join(req.EscalationReasons, ", "),
 		req.PriorReviewSummary,
+		string(priorCouncilCountsJSON),
+		string(priorCouncilVotesJSON),
 		truncatePromptText(req.FullTextSnippet, 8000),
 	)
 }

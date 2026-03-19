@@ -757,7 +757,11 @@ func (h *Handler) ListCouncilEscalations(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	items, err := h.research.ListCouncilEscalations(r.Context(), parseLimit(r))
+	items, err := h.research.ListCouncilEscalations(r.Context(), research.ListCouncilEscalationsParams{
+		Limit:      parseLimit(r),
+		ProposalID: strings.TrimSpace(r.URL.Query().Get("proposal_id")),
+		Status:     strings.TrimSpace(r.URL.Query().Get("status")),
+	})
 	if err != nil {
 		h.serverError(w, err)
 		return
@@ -774,7 +778,11 @@ func (h *Handler) ListCouncilVotes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	items, err := h.research.ListCouncilVotes(r.Context(), parseLimit(r))
+	items, err := h.research.ListCouncilVotes(r.Context(), research.ListCouncilVotesParams{
+		Limit:      parseLimit(r),
+		ProposalID: strings.TrimSpace(r.URL.Query().Get("proposal_id")),
+		Status:     strings.TrimSpace(r.URL.Query().Get("status")),
+	})
 	if err != nil {
 		h.serverError(w, err)
 		return
@@ -1275,6 +1283,78 @@ func (h *Handler) ApproveProposal(w http.ResponseWriter, r *http.Request) {
 		"status":      "approved",
 		"approved_by": approvedBy,
 	})
+}
+
+func (h *Handler) ResolveCouncilEscalation(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "council escalation resolution")
+		return
+	}
+
+	escalationID := chi.URLParam(r, "id")
+	if strings.TrimSpace(escalationID) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_id"})
+		return
+	}
+
+	var request struct {
+		Decision   string `json:"decision"`
+		Summary    string `json:"summary"`
+		ResolvedBy string `json:"resolved_by"`
+	}
+	if r.Body != nil {
+		defer r.Body.Close()
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+			return
+		}
+	}
+
+	decision := strings.ToLower(strings.TrimSpace(request.Decision))
+	switch decision {
+	case "approve", "revise", "reject":
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_decision"})
+		return
+	}
+
+	if err := h.research.ResolveCouncilEscalationByHuman(r.Context(), research.ResolveCouncilEscalationParams{
+		EscalationID: escalationID,
+		Decision:     decision,
+		Summary:      strings.TrimSpace(request.Summary),
+		ResolvedBy:   strings.TrimSpace(request.ResolvedBy),
+	}); err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"escalation_id":   escalationID,
+		"decision":        decision,
+		"proposal_status": proposalStatusForCouncilDecision(decision),
+		"resolved_by":     defaultResolvedBy(request.ResolvedBy),
+	})
+}
+
+func proposalStatusForCouncilDecision(decision string) string {
+	switch strings.ToLower(strings.TrimSpace(decision)) {
+	case "approve":
+		return "approved"
+	case "reject":
+		return "rejected"
+	default:
+		return "under_review"
+	}
+}
+
+func defaultResolvedBy(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "human"
+	}
+	return value
 }
 
 func (h *Handler) ListScoutFindings(w http.ResponseWriter, r *http.Request) {

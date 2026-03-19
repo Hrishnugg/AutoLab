@@ -24,6 +24,7 @@ What is already strong:
 - Engineer workspaces, local Python execution, and Modal sandbox support
 - durable workflow-backed async planning jobs
 - reviewer resolution plus a real Council workflow with persisted escalation and votes
+- proposal-scoped Council depth with round-two deliberation, veto handling, three-provider composition, blocked-configuration fail-closed behavior, and human-gate handoffs
 - active multi-source discovery sync for OpenAlex, GitHub, and Hugging Face, with web-search scaffolding
 - a live GPT-5.4 plus Modal smoke path that completed end to end
 - retrieval memory over papers and reports
@@ -31,14 +32,14 @@ What is already strong:
 What is still materially below spec:
 
 - no full strategic Council layer yet
-- no deeper disagreement rounds or resource-allocation governance
+- no thread-level or portfolio-level Council authority yet
 - taste function is still a first-pass scorer, not the calibrated system in the spec
 - discovery has broader source foundations now, but it is not yet a true scout swarm across the web
 - working memory manifests are minimal
 - self-improvement loop is not implemented
 - user-facing platform is still API-first with Adminer, not an internal dashboard product
 
-Current rollout position: `Phase 1 complete` with meaningful `Phase 2` capability depth in place. The codebase now has a real, live-validated internal research loop with active multi-source sync and a live Council path, but it is still behind on the strategic features that define the spec's identity: deeper Council governance, taste maturity, working-memory manifests, and self-improvement.
+Current rollout position: `Phase 1 complete` with substantial `Phase 2` capability depth in place. The codebase now has a real, live-validated internal research loop with active multi-source sync and a materially deeper proposal-level Council path, but it is still behind on the strategic features that define the spec's identity: strategic Council authority, taste maturity, working-memory manifests, and self-improvement.
 
 ## Section-by-Section Parity
 
@@ -49,12 +50,12 @@ Current rollout position: `Phase 1 complete` with meaningful `Phase 2` capabilit
 | 2.2 Agent Roles | Partial | Scout, Architect, Reviewer, Council, Engineer, and Chronicler all exist as concrete services. | Each role is still simplified relative to the spec, especially Scout and Architect. |
 | 2.3 Coordination Architecture | Partial | There is a real workflow pipeline, append-only discovery stream, and durable persisted job execution. | No root Council planner, no richer escalation routing, no full dead-letter/error-taxonomy framework. |
 | 2.4 Dual Memory System | Partial | Deep memory exists via chunking, embeddings, and retrieval; a global manifest exists. | Working-memory manifests are still thin and mostly global, not an active context layer per thread/proposal. |
-| 3. Council | Partial | There is now a separate Council workflow with persisted escalations and council votes. | No disagreement rounds, no strategic budget allocator, no root-planner authority. |
+| 3. Council | Partial | There is now a separate Council workflow with persisted escalations, round-specific council votes, three-provider seat composition, and human-gate handling. | No strategic budget allocator, no thread or portfolio authority, no root-planner role. |
 | 4. Taste Function | Partial | `taste_scores` and versioning exist; Scout produces first-pass scores. | No calibration jobs, backtesting, convergence detection, portfolio allocation, or user-configurable taste priors. |
 | 5. Infrastructure Layer | Partial | Compute abstraction, local execution, Modal integration, artifacts, and reproducibility primitives exist, and the main execution path is live-validated. | Data-source breadth, production experiment tracking depth, and cost governance are still below spec. |
 | 6. Self-Improvement Loop | Not Implemented | Some versioning primitives exist for prompts and run specs. | No self-improvement proposals, staging, rollout, rollback, or monitoring loop. |
 | 7. User-Facing Platform | Not Implemented | Read APIs and Adminer exist for internal inspection. | No dashboard, no feed, no council UI, no taste controls, no interaction modes. |
-| 8. Phased Rollout | Partial | The implementation has completed the practical foundation loop and now includes active discovery breadth plus a live Council workflow. | Full Phase 2 depth is still incomplete, and Phases 3 and 4 capability areas are still largely open. |
+| 8. Phased Rollout | Partial | The implementation has completed the practical foundation loop and now includes active discovery breadth plus a live, deeper proposal-level Council workflow. | Full Phase 2 depth is still incomplete, and Phases 3 and 4 capability areas are still largely open. |
 | 9. Open Questions / Decision Log | Partial | Several resolved design ideas are reflected in the code. | Some resolved items in the spec still lack implementation, especially Council behavior and taste evaluation. |
 | 10. Technical Stack | Intentional Divergence | The implementation is Go-first and lighter weight than the proposed stack. | No issue here; divergence is deliberate and consistent with the repo direction. |
 
@@ -230,15 +231,17 @@ What exists today:
 - proposals can now move into `council_required`.
 - a separate Council workflow exists for escalated proposals.
 - Council member votes are persisted in `council_votes`.
+- Council now runs up to two rounds.
+- proposals can move into `human_gate_required` when vetoes or unresolved deadlocks persist.
+- production Council requires distinct OpenAI, Anthropic, and Gemini seats and fails closed into `blocked_configuration` otherwise.
 
 What is missing relative to the spec:
 
-- no disagreement rounds or escalation protocol
-- no strategic direction setting
-- no resource allocation authority
+- no thread-level or portfolio-level strategic direction setting
+- no dedicated resource allocator beyond proposal-scope governance
 - no richer council UX or strategic audit views
 
-Current reality: there is now a real proposal-level Council path, but it is still much narrower than the full governing Council described in the spec.
+Current reality: there is now a materially deeper proposal-level Council path with heterogeneous providers and human-gate handling, but it is still much narrower than the full governing Council described in the spec.
 
 ### 4. The Taste Function
 

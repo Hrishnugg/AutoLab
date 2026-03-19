@@ -10,90 +10,105 @@ import (
 )
 
 type Config struct {
-	AppEnv                         string
-	HTTPAddr                       string
-	HTTPRequestTimeout             time.Duration
-	DatabaseURL                    string
-	LogLevelValue                  string
-	ShutdownTimeout                time.Duration
-	EnableBackgroundJobs           bool
-	DiscoveryInterval              time.Duration
-	WebDiscoveryInterval           time.Duration
-	DiscoveryRunOnStartup          bool
-	ScoutRunLimit                  int
-	ArchitectRunLimit              int
-	ReviewRunLimit                 int
-	CouncilRunLimit                int
-	EngineerDispatchLimit          int
-	EngineerSyncLimit              int
-	MemoryEmbedLimit               int
-	DefaultAnalysisProvider        string
-	DefaultComputeProvider         string
-	OpenAIAPIKey                   string
-	OpenAIAPIBaseURL               string
-	OpenAIAnalysisModel            string
-	OpenAIAnalysisReasoningEffort  string
-	OpenAIScoutReasoningEffort     string
-	OpenAIArchitectReasoningEffort string
-	OpenAIReviewerReasoningEffort  string
-	OpenAIScoutMaxOutputTokens     int
-	OpenAIArchitectMaxOutputTokens int
-	OpenAIReviewerMaxOutputTokens  int
-	OpenAIAnalysisTimeout          time.Duration
-	ModalTokenID                   string
-	ModalTokenSecret               string
-	ModalEnvironment               string
-	ModalAppName                   string
-	ModalBaseImage                 string
-	ModalCPU                       float64
-	ModalMemoryMiB                 int
-	EnableOpenAlexDiscovery        bool
-	OpenAlexAPIURL                 string
-	OpenAlexHTTPTimeout            time.Duration
-	OpenAlexQuery                  string
-	OpenAlexMaxResults             int
-	EnableGitHubDiscovery          bool
-	GitHubAPIURL                   string
-	GitHubHTTPTimeout              time.Duration
-	GitHubQuery                    string
-	GitHubMaxResults               int
-	GitHubToken                    string
-	EnableHuggingFaceDiscovery     bool
-	HuggingFaceAPIURL              string
-	HuggingFaceHTTPTimeout         time.Duration
-	HuggingFaceQuery               string
-	HuggingFaceMaxResults          int
-	HuggingFaceToken               string
-	EnableWebDiscovery             bool
-	WebSearchQuery                 string
-	WebSearchMaxResults            int
-	DiscoveryTopicShards           []string
-	BrowserUsePythonBin            string
-	BrowserUseWorkerPath           string
-	BrowserUseSearchEngine         string
-	BrowserUseAllowlistProfilePath string
-	BrowserUseAuthProfileDir       string
-	BrowserUseTaskTimeout          time.Duration
-	BrowserUseMaxPagesPerTask      int
-	OpenAICouncilPrimaryModel      string
-	OpenAICouncilCriticModel       string
-	OpenAICouncilResourceModel     string
-	OpenAICouncilPrimaryReasoning  string
-	OpenAICouncilCriticReasoning   string
-	OpenAICouncilResourceReasoning string
-	OpenAICouncilMaxOutputTokens   int
-	ArxivAPIURL                    string
-	ArxivCategories                []string
-	ArxivMaxResults                int
-	ArxivHTTPTimeout               time.Duration
-	PDFHTTPTimeout                 time.Duration
-	PDFMaxBytes                    int64
-	ArtifactsDir                   string
-	WorkspacesDir                  string
-	LocalPythonBin                 string
-	LocalExecTimeout               time.Duration
-	LocalPromotionMaxRuntime       time.Duration
-	LocalPromotionMaxBudgetCents   int64
+	AppEnv                          string
+	HTTPAddr                        string
+	HTTPRequestTimeout              time.Duration
+	DatabaseURL                     string
+	LogLevelValue                   string
+	ShutdownTimeout                 time.Duration
+	EnableBackgroundJobs            bool
+	DiscoveryInterval               time.Duration
+	WebDiscoveryInterval            time.Duration
+	DiscoveryRunOnStartup           bool
+	ScoutRunLimit                   int
+	ArchitectRunLimit               int
+	ReviewRunLimit                  int
+	CouncilRunLimit                 int
+	EngineerDispatchLimit           int
+	EngineerSyncLimit               int
+	MemoryEmbedLimit                int
+	DefaultAnalysisProvider         string
+	DefaultComputeProvider          string
+	OpenAIAPIKey                    string
+	OpenAIAPIBaseURL                string
+	OpenAIAnalysisModel             string
+	OpenAIAnalysisReasoningEffort   string
+	OpenAIScoutReasoningEffort      string
+	OpenAIArchitectReasoningEffort  string
+	OpenAIReviewerReasoningEffort   string
+	OpenAIScoutMaxOutputTokens      int
+	OpenAIArchitectMaxOutputTokens  int
+	OpenAIReviewerMaxOutputTokens   int
+	OpenAIAnalysisTimeout           time.Duration
+	AnthropicAPIKey                 string
+	AnthropicAPIBaseURL             string
+	AnthropicAnalysisTimeout        time.Duration
+	AnthropicCouncilModel           string
+	AnthropicCouncilThinkingType    string
+	AnthropicCouncilThinkingEffort  string
+	AnthropicCouncilThinkingBudget  int
+	AnthropicCouncilMaxOutputTokens int
+	GeminiAPIKey                    string
+	GeminiAPIBaseURL                string
+	GeminiAnalysisTimeout           time.Duration
+	GeminiCouncilModel              string
+	GeminiCouncilThinkingLevel      string
+	GeminiCouncilThinkingBudget     int
+	GeminiCouncilMaxOutputTokens    int
+	ModalTokenID                    string
+	ModalTokenSecret                string
+	ModalEnvironment                string
+	ModalAppName                    string
+	ModalBaseImage                  string
+	ModalCPU                        float64
+	ModalMemoryMiB                  int
+	EnableOpenAlexDiscovery         bool
+	OpenAlexAPIURL                  string
+	OpenAlexHTTPTimeout             time.Duration
+	OpenAlexQuery                   string
+	OpenAlexMaxResults              int
+	EnableGitHubDiscovery           bool
+	GitHubAPIURL                    string
+	GitHubHTTPTimeout               time.Duration
+	GitHubQuery                     string
+	GitHubMaxResults                int
+	GitHubToken                     string
+	EnableHuggingFaceDiscovery      bool
+	HuggingFaceAPIURL               string
+	HuggingFaceHTTPTimeout          time.Duration
+	HuggingFaceQuery                string
+	HuggingFaceMaxResults           int
+	HuggingFaceToken                string
+	EnableWebDiscovery              bool
+	WebSearchQuery                  string
+	WebSearchMaxResults             int
+	DiscoveryTopicShards            []string
+	BrowserUsePythonBin             string
+	BrowserUseWorkerPath            string
+	BrowserUseSearchEngine          string
+	BrowserUseAllowlistProfilePath  string
+	BrowserUseAuthProfileDir        string
+	BrowserUseTaskTimeout           time.Duration
+	BrowserUseMaxPagesPerTask       int
+	OpenAICouncilPrimaryModel       string
+	OpenAICouncilCriticModel        string
+	OpenAICouncilResourceModel      string
+	OpenAICouncilPrimaryReasoning   string
+	OpenAICouncilCriticReasoning    string
+	OpenAICouncilResourceReasoning  string
+	OpenAICouncilMaxOutputTokens    int
+	ArxivAPIURL                     string
+	ArxivCategories                 []string
+	ArxivMaxResults                 int
+	ArxivHTTPTimeout                time.Duration
+	PDFHTTPTimeout                  time.Duration
+	PDFMaxBytes                     int64
+	ArtifactsDir                    string
+	WorkspacesDir                   string
+	LocalPythonBin                  string
+	LocalExecTimeout                time.Duration
+	LocalPromotionMaxRuntime        time.Duration
+	LocalPromotionMaxBudgetCents    int64
 }
 
 func Load() (Config, error) {
@@ -200,6 +215,14 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("parse OPENAI_ANALYSIS_TIMEOUT: %w", err)
 	}
+	anthropicAnalysisTimeout, err := time.ParseDuration(envOrDefault("ANTHROPIC_ANALYSIS_TIMEOUT", "10m"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse ANTHROPIC_ANALYSIS_TIMEOUT: %w", err)
+	}
+	geminiAnalysisTimeout, err := time.ParseDuration(envOrDefault("GEMINI_ANALYSIS_TIMEOUT", "10m"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse GEMINI_ANALYSIS_TIMEOUT: %w", err)
+	}
 	browserUseTaskTimeout, err := time.ParseDuration(envOrDefault("BROWSER_USE_TASK_TIMEOUT", "3m"))
 	if err != nil {
 		return Config{}, fmt.Errorf("parse BROWSER_USE_TASK_TIMEOUT: %w", err)
@@ -249,6 +272,22 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	anthropicCouncilThinkingBudget, err := parseNonNegativeInt("ANTHROPIC_COUNCIL_THINKING_BUDGET_TOKENS", 0)
+	if err != nil {
+		return Config{}, err
+	}
+	anthropicCouncilMaxOutputTokens, err := parsePositiveInt("ANTHROPIC_COUNCIL_MAX_OUTPUT_TOKENS", 4000)
+	if err != nil {
+		return Config{}, err
+	}
+	geminiCouncilThinkingBudget, err := parseNonNegativeInt("GEMINI_COUNCIL_THINKING_BUDGET", 0)
+	if err != nil {
+		return Config{}, err
+	}
+	geminiCouncilMaxOutputTokens, err := parsePositiveInt("GEMINI_COUNCIL_MAX_OUTPUT_TOKENS", 4000)
+	if err != nil {
+		return Config{}, err
+	}
 
 	localExecTimeout, err := time.ParseDuration(envOrDefault("LOCAL_EXEC_TIMEOUT", "45m"))
 	if err != nil {
@@ -281,90 +320,105 @@ func Load() (Config, error) {
 	}
 
 	return Config{
-		AppEnv:                         envOrDefault("APP_ENV", "development"),
-		HTTPAddr:                       envOrDefault("HTTP_ADDR", ":8080"),
-		HTTPRequestTimeout:             httpRequestTimeout,
-		DatabaseURL:                    strings.TrimSpace(os.Getenv("DATABASE_URL")),
-		LogLevelValue:                  envOrDefault("LOG_LEVEL", "info"),
-		ShutdownTimeout:                shutdownTimeout,
-		EnableBackgroundJobs:           parseBool("ENABLE_BACKGROUND_JOBS", true),
-		DiscoveryInterval:              discoveryInterval,
-		WebDiscoveryInterval:           webDiscoveryInterval,
-		DiscoveryRunOnStartup:          parseBool("DISCOVERY_RUN_ON_STARTUP", true),
-		ScoutRunLimit:                  scoutRunLimit,
-		ArchitectRunLimit:              architectRunLimit,
-		ReviewRunLimit:                 reviewRunLimit,
-		CouncilRunLimit:                councilRunLimit,
-		EngineerDispatchLimit:          engineerDispatchLimit,
-		EngineerSyncLimit:              engineerSyncLimit,
-		MemoryEmbedLimit:               memoryEmbedLimit,
-		DefaultAnalysisProvider:        envOrDefault("DEFAULT_ANALYSIS_PROVIDER", "mock"),
-		DefaultComputeProvider:         envOrDefault("DEFAULT_COMPUTE_PROVIDER", "mock"),
-		OpenAIAPIKey:                   strings.TrimSpace(os.Getenv("OPENAI_API_KEY")),
-		OpenAIAPIBaseURL:               envOrDefault("OPENAI_API_BASE_URL", "https://api.openai.com/v1"),
-		OpenAIAnalysisModel:            envOrDefault("OPENAI_ANALYSIS_MODEL", "gpt-5.4"),
-		OpenAIAnalysisReasoningEffort:  openAIAnalysisReasoningEffort,
-		OpenAIScoutReasoningEffort:     openAIScoutReasoningEffort,
-		OpenAIArchitectReasoningEffort: openAIArchitectReasoningEffort,
-		OpenAIReviewerReasoningEffort:  openAIReviewerReasoningEffort,
-		OpenAIScoutMaxOutputTokens:     openAIScoutMaxOutputTokens,
-		OpenAIArchitectMaxOutputTokens: openAIArchitectMaxOutputTokens,
-		OpenAIReviewerMaxOutputTokens:  openAIReviewerMaxOutputTokens,
-		OpenAIAnalysisTimeout:          openAIAnalysisTimeout,
-		ModalTokenID:                   strings.TrimSpace(os.Getenv("MODAL_TOKEN_ID")),
-		ModalTokenSecret:               strings.TrimSpace(os.Getenv("MODAL_TOKEN_SECRET")),
-		ModalEnvironment:               strings.TrimSpace(os.Getenv("MODAL_ENVIRONMENT")),
-		ModalAppName:                   envOrDefault("MODAL_APP_NAME", "autolab-engineer"),
-		ModalBaseImage:                 envOrDefault("MODAL_BASE_IMAGE", "python:3.11-slim"),
-		ModalCPU:                       modalCPU,
-		ModalMemoryMiB:                 modalMemoryMiB,
-		EnableOpenAlexDiscovery:        parseBool("ENABLE_OPENALEX_DISCOVERY", false),
-		OpenAlexAPIURL:                 envOrDefault("OPENALEX_API_URL", "https://api.openalex.org/works"),
-		OpenAlexHTTPTimeout:            openAlexHTTPTimeout,
-		OpenAlexQuery:                  envOrDefault("OPENALEX_QUERY", "artificial intelligence machine learning language model agents multimodal"),
-		OpenAlexMaxResults:             openAlexMaxResults,
-		EnableGitHubDiscovery:          parseBool("ENABLE_GITHUB_DISCOVERY", false),
-		GitHubAPIURL:                   envOrDefault("GITHUB_API_URL", "https://api.github.com/search/repositories"),
-		GitHubHTTPTimeout:              gitHubHTTPTimeout,
-		GitHubQuery:                    envOrDefault("GITHUB_QUERY", "llm agents"),
-		GitHubMaxResults:               gitHubMaxResults,
-		GitHubToken:                    strings.TrimSpace(os.Getenv("GITHUB_TOKEN")),
-		EnableHuggingFaceDiscovery:     parseBool("ENABLE_HUGGINGFACE_DISCOVERY", false),
-		HuggingFaceAPIURL:              envOrDefault("HUGGINGFACE_API_URL", "https://huggingface.co/api/models"),
-		HuggingFaceHTTPTimeout:         huggingFaceHTTPTimeout,
-		HuggingFaceQuery:               envOrDefault("HUGGINGFACE_QUERY", "agent"),
-		HuggingFaceMaxResults:          huggingFaceMaxResults,
-		HuggingFaceToken:               strings.TrimSpace(os.Getenv("HUGGINGFACE_TOKEN")),
-		EnableWebDiscovery:             parseBool("ENABLE_WEB_DISCOVERY", false),
-		WebSearchQuery:                 envOrDefault("WEB_DISCOVERY_QUERY", "latest ai research releases benchmarks model announcements"),
-		WebSearchMaxResults:            webSearchMaxResults,
-		DiscoveryTopicShards:           parseCSV(envOrDefault("DISCOVERY_TOPIC_SHARDS", "agents,foundation_models,multimodal,ml_systems,open_source_repos,model_releases")),
-		BrowserUsePythonBin:            envOrDefault("BROWSER_USE_PYTHON_BIN", "python3"),
-		BrowserUseWorkerPath:           envOrDefault("BROWSER_USE_WORKER_PATH", "workers/browser_use_scout/worker.py"),
-		BrowserUseSearchEngine:         envOrDefault("BROWSER_USE_SEARCH_ENGINE", "DuckDuckGo"),
-		BrowserUseAllowlistProfilePath: envOrDefault("BROWSER_USE_ALLOWLIST_PROFILE_PATH", "workers/browser_use_scout/allowlists/default.json"),
-		BrowserUseAuthProfileDir:       envOrDefault("BROWSER_USE_AUTH_PROFILE_DIR", ".data/browser_profiles"),
-		BrowserUseTaskTimeout:          browserUseTaskTimeout,
-		BrowserUseMaxPagesPerTask:      browserUseMaxPagesPerTask,
-		OpenAICouncilPrimaryModel:      envOrDefault("OPENAI_COUNCIL_PRIMARY_MODEL", envOrDefault("OPENAI_ANALYSIS_MODEL", "gpt-5.4")),
-		OpenAICouncilCriticModel:       envOrDefault("OPENAI_COUNCIL_CRITIC_MODEL", envOrDefault("OPENAI_ANALYSIS_MODEL", "gpt-5.4")),
-		OpenAICouncilResourceModel:     envOrDefault("OPENAI_COUNCIL_RESOURCE_MODEL", envOrDefault("OPENAI_ANALYSIS_MODEL", "gpt-5.4")),
-		OpenAICouncilPrimaryReasoning:  openAICouncilPrimaryReasoning,
-		OpenAICouncilCriticReasoning:   openAICouncilCriticReasoning,
-		OpenAICouncilResourceReasoning: openAICouncilResourceReasoning,
-		OpenAICouncilMaxOutputTokens:   openAICouncilMaxOutputTokens,
-		ArxivAPIURL:                    envOrDefault("ARXIV_API_URL", "https://export.arxiv.org/api/query"),
-		ArxivCategories:                parseCSV(envOrDefault("ARXIV_CATEGORIES", "cs.AI,cs.LG,cs.CL,stat.ML")),
-		ArxivMaxResults:                arxivMaxResults,
-		ArxivHTTPTimeout:               arxivHTTPTimeout,
-		PDFHTTPTimeout:                 pdfHTTPTimeout,
-		PDFMaxBytes:                    pdfMaxBytes,
-		ArtifactsDir:                   envOrDefault("ARTIFACTS_DIR", ".data/artifacts"),
-		WorkspacesDir:                  envOrDefault("WORKSPACES_DIR", ".data/workspaces"),
-		LocalPythonBin:                 envOrDefault("LOCAL_PYTHON_BIN", "python3"),
-		LocalExecTimeout:               localExecTimeout,
-		LocalPromotionMaxRuntime:       localPromotionMaxRuntime,
-		LocalPromotionMaxBudgetCents:   localPromotionMaxBudgetCents,
+		AppEnv:                          envOrDefault("APP_ENV", "development"),
+		HTTPAddr:                        envOrDefault("HTTP_ADDR", ":8080"),
+		HTTPRequestTimeout:              httpRequestTimeout,
+		DatabaseURL:                     strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		LogLevelValue:                   envOrDefault("LOG_LEVEL", "info"),
+		ShutdownTimeout:                 shutdownTimeout,
+		EnableBackgroundJobs:            parseBool("ENABLE_BACKGROUND_JOBS", true),
+		DiscoveryInterval:               discoveryInterval,
+		WebDiscoveryInterval:            webDiscoveryInterval,
+		DiscoveryRunOnStartup:           parseBool("DISCOVERY_RUN_ON_STARTUP", true),
+		ScoutRunLimit:                   scoutRunLimit,
+		ArchitectRunLimit:               architectRunLimit,
+		ReviewRunLimit:                  reviewRunLimit,
+		CouncilRunLimit:                 councilRunLimit,
+		EngineerDispatchLimit:           engineerDispatchLimit,
+		EngineerSyncLimit:               engineerSyncLimit,
+		MemoryEmbedLimit:                memoryEmbedLimit,
+		DefaultAnalysisProvider:         envOrDefault("DEFAULT_ANALYSIS_PROVIDER", "mock"),
+		DefaultComputeProvider:          envOrDefault("DEFAULT_COMPUTE_PROVIDER", "mock"),
+		OpenAIAPIKey:                    strings.TrimSpace(os.Getenv("OPENAI_API_KEY")),
+		OpenAIAPIBaseURL:                envOrDefault("OPENAI_API_BASE_URL", "https://api.openai.com/v1"),
+		OpenAIAnalysisModel:             envOrDefault("OPENAI_ANALYSIS_MODEL", "gpt-5.4"),
+		OpenAIAnalysisReasoningEffort:   openAIAnalysisReasoningEffort,
+		OpenAIScoutReasoningEffort:      openAIScoutReasoningEffort,
+		OpenAIArchitectReasoningEffort:  openAIArchitectReasoningEffort,
+		OpenAIReviewerReasoningEffort:   openAIReviewerReasoningEffort,
+		OpenAIScoutMaxOutputTokens:      openAIScoutMaxOutputTokens,
+		OpenAIArchitectMaxOutputTokens:  openAIArchitectMaxOutputTokens,
+		OpenAIReviewerMaxOutputTokens:   openAIReviewerMaxOutputTokens,
+		OpenAIAnalysisTimeout:           openAIAnalysisTimeout,
+		AnthropicAPIKey:                 strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY")),
+		AnthropicAPIBaseURL:             envOrDefault("ANTHROPIC_API_BASE_URL", "https://api.anthropic.com/v1"),
+		AnthropicAnalysisTimeout:        anthropicAnalysisTimeout,
+		AnthropicCouncilModel:           envOrDefault("ANTHROPIC_COUNCIL_MODEL", "claude-sonnet-4-5"),
+		AnthropicCouncilThinkingType:    envOrDefault("ANTHROPIC_COUNCIL_THINKING_TYPE", "adaptive"),
+		AnthropicCouncilThinkingEffort:  strings.ToLower(strings.TrimSpace(os.Getenv("ANTHROPIC_COUNCIL_THINKING_EFFORT"))),
+		AnthropicCouncilThinkingBudget:  anthropicCouncilThinkingBudget,
+		AnthropicCouncilMaxOutputTokens: anthropicCouncilMaxOutputTokens,
+		GeminiAPIKey:                    strings.TrimSpace(os.Getenv("GEMINI_API_KEY")),
+		GeminiAPIBaseURL:                envOrDefault("GEMINI_API_BASE_URL", "https://generativelanguage.googleapis.com/v1beta"),
+		GeminiAnalysisTimeout:           geminiAnalysisTimeout,
+		GeminiCouncilModel:              envOrDefault("GEMINI_COUNCIL_MODEL", "gemini-2.5-pro"),
+		GeminiCouncilThinkingLevel:      strings.ToLower(strings.TrimSpace(os.Getenv("GEMINI_COUNCIL_THINKING_LEVEL"))),
+		GeminiCouncilThinkingBudget:     geminiCouncilThinkingBudget,
+		GeminiCouncilMaxOutputTokens:    geminiCouncilMaxOutputTokens,
+		ModalTokenID:                    strings.TrimSpace(os.Getenv("MODAL_TOKEN_ID")),
+		ModalTokenSecret:                strings.TrimSpace(os.Getenv("MODAL_TOKEN_SECRET")),
+		ModalEnvironment:                strings.TrimSpace(os.Getenv("MODAL_ENVIRONMENT")),
+		ModalAppName:                    envOrDefault("MODAL_APP_NAME", "autolab-engineer"),
+		ModalBaseImage:                  envOrDefault("MODAL_BASE_IMAGE", "python:3.11-slim"),
+		ModalCPU:                        modalCPU,
+		ModalMemoryMiB:                  modalMemoryMiB,
+		EnableOpenAlexDiscovery:         parseBool("ENABLE_OPENALEX_DISCOVERY", false),
+		OpenAlexAPIURL:                  envOrDefault("OPENALEX_API_URL", "https://api.openalex.org/works"),
+		OpenAlexHTTPTimeout:             openAlexHTTPTimeout,
+		OpenAlexQuery:                   envOrDefault("OPENALEX_QUERY", "artificial intelligence machine learning language model agents multimodal"),
+		OpenAlexMaxResults:              openAlexMaxResults,
+		EnableGitHubDiscovery:           parseBool("ENABLE_GITHUB_DISCOVERY", false),
+		GitHubAPIURL:                    envOrDefault("GITHUB_API_URL", "https://api.github.com/search/repositories"),
+		GitHubHTTPTimeout:               gitHubHTTPTimeout,
+		GitHubQuery:                     envOrDefault("GITHUB_QUERY", "llm agents"),
+		GitHubMaxResults:                gitHubMaxResults,
+		GitHubToken:                     strings.TrimSpace(os.Getenv("GITHUB_TOKEN")),
+		EnableHuggingFaceDiscovery:      parseBool("ENABLE_HUGGINGFACE_DISCOVERY", false),
+		HuggingFaceAPIURL:               envOrDefault("HUGGINGFACE_API_URL", "https://huggingface.co/api/models"),
+		HuggingFaceHTTPTimeout:          huggingFaceHTTPTimeout,
+		HuggingFaceQuery:                envOrDefault("HUGGINGFACE_QUERY", "agent"),
+		HuggingFaceMaxResults:           huggingFaceMaxResults,
+		HuggingFaceToken:                strings.TrimSpace(os.Getenv("HUGGINGFACE_TOKEN")),
+		EnableWebDiscovery:              parseBool("ENABLE_WEB_DISCOVERY", false),
+		WebSearchQuery:                  envOrDefault("WEB_DISCOVERY_QUERY", "latest ai research releases benchmarks model announcements"),
+		WebSearchMaxResults:             webSearchMaxResults,
+		DiscoveryTopicShards:            parseCSV(envOrDefault("DISCOVERY_TOPIC_SHARDS", "agents,foundation_models,multimodal,ml_systems,open_source_repos,model_releases")),
+		BrowserUsePythonBin:             envOrDefault("BROWSER_USE_PYTHON_BIN", "python3"),
+		BrowserUseWorkerPath:            envOrDefault("BROWSER_USE_WORKER_PATH", "workers/browser_use_scout/worker.py"),
+		BrowserUseSearchEngine:          envOrDefault("BROWSER_USE_SEARCH_ENGINE", "DuckDuckGo"),
+		BrowserUseAllowlistProfilePath:  envOrDefault("BROWSER_USE_ALLOWLIST_PROFILE_PATH", "workers/browser_use_scout/allowlists/default.json"),
+		BrowserUseAuthProfileDir:        envOrDefault("BROWSER_USE_AUTH_PROFILE_DIR", ".data/browser_profiles"),
+		BrowserUseTaskTimeout:           browserUseTaskTimeout,
+		BrowserUseMaxPagesPerTask:       browserUseMaxPagesPerTask,
+		OpenAICouncilPrimaryModel:       envOrDefault("OPENAI_COUNCIL_PRIMARY_MODEL", envOrDefault("OPENAI_ANALYSIS_MODEL", "gpt-5.4")),
+		OpenAICouncilCriticModel:        envOrDefault("OPENAI_COUNCIL_CRITIC_MODEL", envOrDefault("OPENAI_ANALYSIS_MODEL", "gpt-5.4")),
+		OpenAICouncilResourceModel:      envOrDefault("OPENAI_COUNCIL_RESOURCE_MODEL", envOrDefault("OPENAI_ANALYSIS_MODEL", "gpt-5.4")),
+		OpenAICouncilPrimaryReasoning:   openAICouncilPrimaryReasoning,
+		OpenAICouncilCriticReasoning:    openAICouncilCriticReasoning,
+		OpenAICouncilResourceReasoning:  openAICouncilResourceReasoning,
+		OpenAICouncilMaxOutputTokens:    openAICouncilMaxOutputTokens,
+		ArxivAPIURL:                     envOrDefault("ARXIV_API_URL", "https://export.arxiv.org/api/query"),
+		ArxivCategories:                 parseCSV(envOrDefault("ARXIV_CATEGORIES", "cs.AI,cs.LG,cs.CL,stat.ML")),
+		ArxivMaxResults:                 arxivMaxResults,
+		ArxivHTTPTimeout:                arxivHTTPTimeout,
+		PDFHTTPTimeout:                  pdfHTTPTimeout,
+		PDFMaxBytes:                     pdfMaxBytes,
+		ArtifactsDir:                    envOrDefault("ARTIFACTS_DIR", ".data/artifacts"),
+		WorkspacesDir:                   envOrDefault("WORKSPACES_DIR", ".data/workspaces"),
+		LocalPythonBin:                  envOrDefault("LOCAL_PYTHON_BIN", "python3"),
+		LocalExecTimeout:                localExecTimeout,
+		LocalPromotionMaxRuntime:        localPromotionMaxRuntime,
+		LocalPromotionMaxBudgetCents:    localPromotionMaxBudgetCents,
 	}, nil
 }
 
@@ -415,6 +469,23 @@ func parsePositiveInt(key string, fallback int) (int, error) {
 	}
 	if parsed <= 0 {
 		return 0, fmt.Errorf("%s must be positive", key)
+	}
+
+	return parsed, nil
+}
+
+func parseNonNegativeInt(key string, fallback int) (int, error) {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return fallback, nil
+	}
+
+	parsed, err := strconv.Atoi(value)
+	if err != nil {
+		return 0, fmt.Errorf("parse %s: %w", key, err)
+	}
+	if parsed < 0 {
+		return 0, fmt.Errorf("%s must be non-negative", key)
 	}
 
 	return parsed, nil

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -93,6 +94,33 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 					ScoutMaxOutputTokens:     cfg.OpenAIScoutMaxOutputTokens,
 					ArchitectMaxOutputTokens: cfg.OpenAIArchitectMaxOutputTokens,
 					ReviewerMaxOutputTokens:  cfg.OpenAIReviewerMaxOutputTokens,
+				},
+			))
+		}
+		if cfg.AnthropicAPIKey != "" {
+			analysisProviders = append(analysisProviders, providers.NewAnthropicAnalysisProvider(
+				cfg.AnthropicAPIKey,
+				cfg.AnthropicAPIBaseURL,
+				cfg.AnthropicCouncilModel,
+				cfg.AnthropicAnalysisTimeout,
+				providers.AnthropicAnalysisPolicy{
+					ThinkingType:    cfg.AnthropicCouncilThinkingType,
+					ThinkingEffort:  cfg.AnthropicCouncilThinkingEffort,
+					ThinkingBudget:  cfg.AnthropicCouncilThinkingBudget,
+					MaxOutputTokens: cfg.AnthropicCouncilMaxOutputTokens,
+				},
+			))
+		}
+		if cfg.GeminiAPIKey != "" {
+			analysisProviders = append(analysisProviders, providers.NewGeminiAnalysisProvider(
+				cfg.GeminiAPIKey,
+				cfg.GeminiAPIBaseURL,
+				cfg.GeminiCouncilModel,
+				cfg.GeminiAnalysisTimeout,
+				providers.GeminiAnalysisPolicy{
+					ThinkingLevel:   cfg.GeminiCouncilThinkingLevel,
+					ThinkingBudget:  cfg.GeminiCouncilThinkingBudget,
+					MaxOutputTokens: cfg.GeminiCouncilMaxOutputTokens,
 				},
 			))
 		}
@@ -348,77 +376,88 @@ func buildDiscoverySourceSyncer(logger *slog.Logger, researchStore *research.Sto
 }
 
 func newCouncilService(logger *slog.Logger, researchStore *research.Store, cfg config.Config) council.Runner {
-	members := make([]council.Member, 0, 3)
+	members, configurationError := buildCouncilMembers(cfg)
+	return council.NewService(logger, researchStore, members...).
+		WithProviderPolicy(3).
+		WithConfigurationError(configurationError)
+}
 
-	if cfg.OpenAIAPIKey != "" {
-		members = append(members,
-			council.Member{
-				Role:        "council_chair",
-				PrimaryAxis: "governance",
-				Analyzer: providers.NewNamedOpenAIAnalysisProvider(
-					"openai-council-primary",
-					cfg.OpenAIAPIKey,
-					cfg.OpenAIAPIBaseURL,
-					cfg.OpenAICouncilPrimaryModel,
-					cfg.OpenAIAnalysisTimeout,
-					providers.OpenAIAnalysisPolicy{
-						ReviewerReasoningEffort:  cfg.OpenAICouncilPrimaryReasoning,
-						ReviewerMaxOutputTokens:  cfg.OpenAICouncilMaxOutputTokens,
-						ScoutReasoningEffort:     cfg.OpenAIScoutReasoningEffort,
-						ArchitectReasoningEffort: cfg.OpenAIArchitectReasoningEffort,
-						ScoutMaxOutputTokens:     cfg.OpenAIScoutMaxOutputTokens,
-						ArchitectMaxOutputTokens: cfg.OpenAIArchitectMaxOutputTokens,
-					},
-				),
-			},
-			council.Member{
-				Role:        "contrarian_councilor",
-				PrimaryAxis: "failure_modes",
-				Analyzer: providers.NewNamedOpenAIAnalysisProvider(
-					"openai-council-critic",
-					cfg.OpenAIAPIKey,
-					cfg.OpenAIAPIBaseURL,
-					cfg.OpenAICouncilCriticModel,
-					cfg.OpenAIAnalysisTimeout,
-					providers.OpenAIAnalysisPolicy{
-						ReviewerReasoningEffort:  cfg.OpenAICouncilCriticReasoning,
-						ReviewerMaxOutputTokens:  cfg.OpenAICouncilMaxOutputTokens,
-						ScoutReasoningEffort:     cfg.OpenAIScoutReasoningEffort,
-						ArchitectReasoningEffort: cfg.OpenAIArchitectReasoningEffort,
-						ScoutMaxOutputTokens:     cfg.OpenAIScoutMaxOutputTokens,
-						ArchitectMaxOutputTokens: cfg.OpenAIArchitectMaxOutputTokens,
-					},
-				),
-			},
-			council.Member{
-				Role:        "resource_governor",
-				PrimaryAxis: "resource_allocation",
-				Analyzer: providers.NewNamedOpenAIAnalysisProvider(
-					"openai-council-resource",
-					cfg.OpenAIAPIKey,
-					cfg.OpenAIAPIBaseURL,
-					cfg.OpenAICouncilResourceModel,
-					cfg.OpenAIAnalysisTimeout,
-					providers.OpenAIAnalysisPolicy{
-						ReviewerReasoningEffort:  cfg.OpenAICouncilResourceReasoning,
-						ReviewerMaxOutputTokens:  cfg.OpenAICouncilMaxOutputTokens,
-						ScoutReasoningEffort:     cfg.OpenAIScoutReasoningEffort,
-						ArchitectReasoningEffort: cfg.OpenAIArchitectReasoningEffort,
-						ScoutMaxOutputTokens:     cfg.OpenAIScoutMaxOutputTokens,
-						ArchitectMaxOutputTokens: cfg.OpenAIArchitectMaxOutputTokens,
-					},
-				),
-			},
-		)
+func buildCouncilMembers(cfg config.Config) ([]council.Member, string) {
+	members := make([]council.Member, 0, 3)
+	missing := make([]string, 0, 3)
+
+	if cfg.OpenAIAPIKey == "" {
+		missing = append(missing, "openai")
 	} else {
-		members = append(members,
-			council.Member{Role: "council_chair", PrimaryAxis: "governance", Analyzer: providers.NewNamedMockAnalysisProvider("mock-council-primary")},
-			council.Member{Role: "contrarian_councilor", PrimaryAxis: "failure_modes", Analyzer: providers.NewNamedMockAnalysisProvider("mock-council-critic")},
-			council.Member{Role: "resource_governor", PrimaryAxis: "resource_allocation", Analyzer: providers.NewNamedMockAnalysisProvider("mock-council-resource")},
-		)
+		members = append(members, council.Member{
+			Role:        "council_chair",
+			PrimaryAxis: "governance",
+			Analyzer: providers.NewNamedOpenAIAnalysisProvider(
+				"openai-council-chair",
+				cfg.OpenAIAPIKey,
+				cfg.OpenAIAPIBaseURL,
+				cfg.OpenAICouncilPrimaryModel,
+				cfg.OpenAIAnalysisTimeout,
+				providers.OpenAIAnalysisPolicy{
+					ReviewerReasoningEffort:  cfg.OpenAICouncilPrimaryReasoning,
+					ReviewerMaxOutputTokens:  cfg.OpenAICouncilMaxOutputTokens,
+					ScoutReasoningEffort:     cfg.OpenAIScoutReasoningEffort,
+					ArchitectReasoningEffort: cfg.OpenAIArchitectReasoningEffort,
+					ScoutMaxOutputTokens:     cfg.OpenAIScoutMaxOutputTokens,
+					ArchitectMaxOutputTokens: cfg.OpenAIArchitectMaxOutputTokens,
+				},
+			),
+		})
 	}
 
-	return council.NewService(logger, researchStore, members...)
+	if cfg.AnthropicAPIKey == "" {
+		missing = append(missing, "anthropic")
+	} else {
+		members = append(members, council.Member{
+			Role:        "contrarian_councilor",
+			PrimaryAxis: "failure_modes",
+			Analyzer: providers.NewNamedAnthropicAnalysisProvider(
+				"anthropic-council-contrarian",
+				cfg.AnthropicAPIKey,
+				cfg.AnthropicAPIBaseURL,
+				cfg.AnthropicCouncilModel,
+				cfg.AnthropicAnalysisTimeout,
+				providers.AnthropicAnalysisPolicy{
+					ThinkingType:    cfg.AnthropicCouncilThinkingType,
+					ThinkingEffort:  cfg.AnthropicCouncilThinkingEffort,
+					ThinkingBudget:  cfg.AnthropicCouncilThinkingBudget,
+					MaxOutputTokens: cfg.AnthropicCouncilMaxOutputTokens,
+				},
+			),
+		})
+	}
+
+	if cfg.GeminiAPIKey == "" {
+		missing = append(missing, "gemini")
+	} else {
+		members = append(members, council.Member{
+			Role:        "resource_governor",
+			PrimaryAxis: "resource_allocation",
+			Analyzer: providers.NewNamedGeminiAnalysisProvider(
+				"gemini-council-resource",
+				cfg.GeminiAPIKey,
+				cfg.GeminiAPIBaseURL,
+				cfg.GeminiCouncilModel,
+				cfg.GeminiAnalysisTimeout,
+				providers.GeminiAnalysisPolicy{
+					ThinkingLevel:   cfg.GeminiCouncilThinkingLevel,
+					ThinkingBudget:  cfg.GeminiCouncilThinkingBudget,
+					MaxOutputTokens: cfg.GeminiCouncilMaxOutputTokens,
+				},
+			),
+		})
+	}
+
+	if len(missing) == 0 {
+		return members, ""
+	}
+	sort.Strings(missing)
+	return members, "council requires distinct OpenAI, Anthropic, and Gemini providers; missing: " + strings.Join(missing, ", ")
 }
 
 func (a *App) Run(ctx context.Context) error {

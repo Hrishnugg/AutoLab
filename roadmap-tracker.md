@@ -18,6 +18,8 @@ The repository currently has:
 - role-specific GPT-5.4 reasoning policy for Scout, Architect, and Reviewer
 - Architect draft proposal generation with thread creation/reuse
 - reviewer pass with proposal reviews, direct resolution, and Council escalation when needed
+- three-provider Council with OpenAI, Anthropic, and Gemini seats
+- Council round-2 deliberation, veto handling, blocked-configuration fail-closed behavior, and `human_gate_required` proposals
 - Engineer V1.5 with:
   - pre-launch experiment/run persistence
   - per-run workspaces under `.data/workspaces`
@@ -38,9 +40,9 @@ The repository currently has:
 
 ## Progress Snapshot
 
-- Practical V1 core-loop progress: about `88-92%`
-- Practical V1 productization/hardening progress: about `70-80%`
-- Final-vision progress: about `45-50%`
+- Practical V1 core-loop progress: about `90-93%`
+- Practical V1 productization/hardening progress: about `72-82%`
+- Final-vision progress: about `50-55%`
 
 Interpretation:
 
@@ -66,10 +68,10 @@ V1 is complete when the system can run a usable internal research loop:
 
 1. wait for the Paper design pass, then implement the internal dashboard for inbox, findings, proposals, experiments, manifests, and LLM traces
 2. deepen Scout from active multi-source sync into real source-specialized subagents
-3. harden the multi-model Council path with stronger disagreement handling and resource governance
-4. generate richer working-memory manifests at thread and proposal scope
+3. generate richer working-memory manifests at thread and proposal scope
+4. add taste calibration and backtesting jobs
 5. improve run cost accounting, remote artifact sync, and operator controls
-6. add taste calibration and backtesting jobs
+6. add dashboard implementation once the Paper design is ready
 
 ## Remaining Work For V1
 
@@ -88,7 +90,7 @@ V1 is complete when the system can run a usable internal research loop:
 ### Planning
 
 - proposal revision loop
-- richer multi-model council workflow beyond the initial live path
+- council expansion beyond proposal scope into broader resource and prioritization governance
 - richer reviewer/council UX
 - approval queue UI and operator overrides where desired
 - prompt/version management UI for provider-backed planning
@@ -135,10 +137,10 @@ The final system goes beyond V1 into a continuously running autonomous research 
 
 ### Governance
 
-- disagreement rounds
-- veto logic
-- resource allocator
-- reviewer-to-council escalation triggers for disagreement, risk, cost, or low-confidence proposals
+- strategic resource allocator
+- council governance beyond proposal scope
+- richer reviewer/council operator UX and visibility
+- reviewer-to-council escalation is implemented; next is deeper authority and portfolio governance
 
 ### Research Engine
 
@@ -170,8 +172,8 @@ The final system goes beyond V1 into a continuously running autonomous research 
 The fastest path from here is:
 
 1. deepen active multi-source Scout discovery into source-specialized subagents
-2. mature the Council path with stronger disagreement and allocation logic
-3. deepen working-memory manifests and retrieval shaping
-4. add taste calibration/backtesting
+2. deepen working-memory manifests and retrieval shaping
+3. add taste calibration/backtesting
+4. improve operator controls, cost accounting, and remote artifact handling
 5. implement the dashboard once the Paper design is ready
 6. then add safe self-improvement

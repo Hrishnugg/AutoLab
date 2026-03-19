@@ -1,0 +1,402 @@
+package providers
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+)
+
+type AnthropicAnalysisProvider struct {
+	name       string
+	apiKey     string
+	baseURL    string
+	model      string
+	policy     AnthropicAnalysisPolicy
+	httpClient *http.Client
+}
+
+type AnthropicAnalysisPolicy struct {
+	ThinkingType    string
+	ThinkingEffort  string
+	ThinkingBudget  int
+	MaxOutputTokens int
+}
+
+func NewAnthropicAnalysisProvider(apiKey, baseURL, model string, timeout time.Duration, policy AnthropicAnalysisPolicy) *AnthropicAnalysisProvider {
+	return NewNamedAnthropicAnalysisProvider("anthropic", apiKey, baseURL, model, timeout, policy)
+}
+
+func NewNamedAnthropicAnalysisProvider(name, apiKey, baseURL, model string, timeout time.Duration, policy AnthropicAnalysisPolicy) *AnthropicAnalysisProvider {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = "anthropic"
+	}
+	baseURL = strings.TrimSpace(baseURL)
+	if baseURL == "" {
+		baseURL = "https://api.anthropic.com/v1"
+	}
+	model = strings.TrimSpace(model)
+	if model == "" {
+		model = "claude-sonnet-4-5"
+	}
+	policy = normalizeAnthropicAnalysisPolicy(policy)
+
+	return &AnthropicAnalysisProvider{
+		name:    name,
+		apiKey:  strings.TrimSpace(apiKey),
+		baseURL: strings.TrimRight(baseURL, "/"),
+		model:   model,
+		policy:  policy,
+		httpClient: &http.Client{
+			Timeout: timeout,
+		},
+	}
+}
+
+func (p *AnthropicAnalysisProvider) Name() string {
+	return p.name
+}
+
+func (p *AnthropicAnalysisProvider) AnalyzeResearchItem(ctx context.Context, req ScoutAnalysisRequest) (ScoutAssessment, error) {
+	var output struct {
+		ScoutKey          string         `json:"scout_key"`
+		ScoutLabel        string         `json:"scout_label"`
+		Recommendation    string         `json:"recommendation"`
+		Rationale         string         `json:"rationale"`
+		RelevanceScore    float64        `json:"relevance_score"`
+		NoveltyScore      float64        `json:"novelty_score"`
+		UrgencyScore      float64        `json:"urgency_score"`
+		BridgingScore     float64        `json:"bridging_score"`
+		TractabilityScore float64        `json:"tractability_score"`
+		ImpactScore       float64        `json:"impact_score"`
+		CommunityScore    float64        `json:"community_score"`
+		StrategicFitScore float64        `json:"strategic_fit_score"`
+		FinalScore        float64        `json:"final_score"`
+		Confidence        float64        `json:"confidence"`
+		Signals           map[string]any `json:"signals"`
+		Explanation       map[string]any `json:"explanation"`
+	}
+
+	call, err := p.runStructuredJSON(ctx, anthropicAnalysisRequest{
+		Instructions:    scoutPromptInstructions(),
+		UserText:        buildScoutInput(req),
+		Attachment:      req.PDF,
+		SchemaName:      "scout_assessment",
+		Schema:          scoutStructuredSchema(),
+		MaxOutputTokens: p.policy.MaxOutputTokens,
+	}, &output)
+	if err != nil {
+		return ScoutAssessment{}, err
+	}
+
+	return ScoutAssessment{
+		ScoutKey:          output.ScoutKey,
+		ScoutLabel:        output.ScoutLabel,
+		Recommendation:    output.Recommendation,
+		Rationale:         output.Rationale,
+		RelevanceScore:    output.RelevanceScore,
+		NoveltyScore:      output.NoveltyScore,
+		UrgencyScore:      output.UrgencyScore,
+		BridgingScore:     output.BridgingScore,
+		TractabilityScore: output.TractabilityScore,
+		ImpactScore:       output.ImpactScore,
+		CommunityScore:    output.CommunityScore,
+		StrategicFitScore: output.StrategicFitScore,
+		FinalScore:        output.FinalScore,
+		Confidence:        output.Confidence,
+		Signals:           output.Signals,
+		Explanation:       output.Explanation,
+		Call:              call,
+	}, nil
+}
+
+func (p *AnthropicAnalysisProvider) DraftProposal(ctx context.Context, req ProposalDraftRequest) (ProposalDraft, error) {
+	var output struct {
+		ThreadTitle     string          `json:"thread_title"`
+		ThreadGoal      string          `json:"thread_goal"`
+		ProposalTitle   string          `json:"proposal_title"`
+		ProposalSummary string          `json:"proposal_summary"`
+		Hypothesis      string          `json:"hypothesis"`
+		ExecutionPhases []ProposalPhase `json:"execution_phases"`
+		Inputs          []string        `json:"inputs"`
+		Baselines       []BaselineRef   `json:"baselines"`
+		EvaluationAxes  []string        `json:"evaluation_axes"`
+		Deliverables    []string        `json:"deliverables"`
+		SuccessCriteria []string        `json:"success_criteria"`
+		ComputeTier     string          `json:"compute_tier"`
+		ExpectedRuntime string          `json:"expected_runtime"`
+		GPUClass        string          `json:"gpu_class"`
+		Risks           []string        `json:"risks"`
+	}
+
+	call, err := p.runStructuredJSON(ctx, anthropicAnalysisRequest{
+		Instructions:    architectPromptInstructions(),
+		UserText:        buildArchitectInput(req),
+		Attachment:      req.PDF,
+		SchemaName:      "proposal_draft",
+		Schema:          proposalDraftStructuredSchema(),
+		MaxOutputTokens: p.policy.MaxOutputTokens,
+	}, &output)
+	if err != nil {
+		return ProposalDraft{}, err
+	}
+
+	return ProposalDraft{
+		ThreadTitle:     output.ThreadTitle,
+		ThreadGoal:      output.ThreadGoal,
+		ProposalTitle:   output.ProposalTitle,
+		ProposalSummary: output.ProposalSummary,
+		Hypothesis:      output.Hypothesis,
+		ExecutionPhases: output.ExecutionPhases,
+		Inputs:          output.Inputs,
+		Baselines:       output.Baselines,
+		EvaluationAxes:  output.EvaluationAxes,
+		Deliverables:    output.Deliverables,
+		SuccessCriteria: output.SuccessCriteria,
+		ComputeTier:     output.ComputeTier,
+		ExpectedRuntime: output.ExpectedRuntime,
+		GPUClass:        output.GPUClass,
+		Risks:           output.Risks,
+		Call:            call,
+	}, nil
+}
+
+func (p *AnthropicAnalysisProvider) ReviewProposal(ctx context.Context, req ProposalReviewRequest) (ProposalReviewResult, error) {
+	var output struct {
+		Recommendation    string         `json:"recommendation"`
+		AxisScore         float64        `json:"axis_score"`
+		Summary           string         `json:"summary"`
+		Checks            []string       `json:"checks"`
+		DisagreementFlags map[string]any `json:"disagreement_flags"`
+		Scores            map[string]any `json:"scores"`
+		Reasoning         map[string]any `json:"reasoning"`
+	}
+
+	call, err := p.runStructuredJSON(ctx, anthropicAnalysisRequest{
+		Instructions:    reviewerPromptInstructions(),
+		UserText:        buildReviewerInput(req),
+		Attachment:      req.PDF,
+		SchemaName:      "proposal_review",
+		Schema:          proposalReviewStructuredSchema(),
+		MaxOutputTokens: p.policy.MaxOutputTokens,
+	}, &output)
+	if err != nil {
+		return ProposalReviewResult{}, err
+	}
+
+	return ProposalReviewResult{
+		Recommendation:    output.Recommendation,
+		AxisScore:         output.AxisScore,
+		Summary:           output.Summary,
+		Checks:            output.Checks,
+		DisagreementFlags: output.DisagreementFlags,
+		Scores:            output.Scores,
+		Reasoning:         output.Reasoning,
+		Call:              call,
+	}, nil
+}
+
+type anthropicAnalysisRequest struct {
+	Instructions    string
+	UserText        string
+	Attachment      *DocumentAttachment
+	SchemaName      string
+	Schema          map[string]any
+	MaxOutputTokens int
+}
+
+func normalizeAnthropicAnalysisPolicy(policy AnthropicAnalysisPolicy) AnthropicAnalysisPolicy {
+	policy.ThinkingType = strings.ToLower(strings.TrimSpace(policy.ThinkingType))
+	switch policy.ThinkingType {
+	case "", "adaptive", "enabled":
+	default:
+		policy.ThinkingType = ""
+	}
+	policy.ThinkingEffort = normalizedEffort(policy.ThinkingEffort, "")
+	if policy.ThinkingBudget < 0 {
+		policy.ThinkingBudget = 0
+	}
+	if policy.MaxOutputTokens <= 0 {
+		policy.MaxOutputTokens = 4000
+	}
+	return policy
+}
+
+func (p *AnthropicAnalysisProvider) runStructuredJSON(ctx context.Context, req anthropicAnalysisRequest, output any) (*AnalysisCall, error) {
+	if strings.TrimSpace(p.apiKey) == "" {
+		return nil, fmt.Errorf("anthropic api key not configured")
+	}
+
+	content := []map[string]any{}
+	if req.Attachment != nil && strings.TrimSpace(req.Attachment.URI) != "" {
+		documentPart, err := buildAnthropicDocumentPart(req.Attachment)
+		if err != nil {
+			return nil, err
+		}
+		content = append(content, documentPart)
+	}
+	content = append(content, map[string]any{
+		"type": "text",
+		"text": req.UserText,
+	})
+
+	body := map[string]any{
+		"model":      p.model,
+		"max_tokens": req.MaxOutputTokens,
+		"system":     req.Instructions,
+		"messages": []map[string]any{
+			{
+				"role":    "user",
+				"content": content,
+			},
+		},
+		"output_config": map[string]any{
+			"format": map[string]any{
+				"type":   "json_schema",
+				"name":   req.SchemaName,
+				"schema": req.Schema,
+			},
+		},
+	}
+	if p.policy.ThinkingEffort != "" {
+		body["effort"] = p.policy.ThinkingEffort
+	}
+	if thinking := buildAnthropicThinking(p.policy); len(thinking) > 0 {
+		body["thinking"] = thinking
+	}
+
+	requestBytes, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("marshal anthropic request: %w", err)
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL+"/messages", bytes.NewReader(requestBytes))
+	if err != nil {
+		return nil, fmt.Errorf("build anthropic request: %w", err)
+	}
+	httpReq.Header.Set("x-api-key", p.apiKey)
+	httpReq.Header.Set("anthropic-version", "2023-06-01")
+	httpReq.Header.Set("content-type", "application/json")
+
+	started := time.Now()
+	resp, err := p.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("anthropic request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	responseBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read anthropic response: %w", err)
+	}
+
+	var responsePayload map[string]any
+	if len(responseBytes) > 0 {
+		if err := json.Unmarshal(responseBytes, &responsePayload); err != nil {
+			return nil, fmt.Errorf("decode anthropic response: %w", err)
+		}
+	} else {
+		responsePayload = map[string]any{}
+	}
+
+	call := &AnalysisCall{
+		ModelProvider:   p.Name(),
+		ModelName:       responseModelName(responsePayload, p.model),
+		InputTokens:     extractUsageInt(responsePayload, "input_tokens"),
+		OutputTokens:    extractUsageInt(responsePayload, "output_tokens"),
+		LatencyMs:       int(time.Since(started) / time.Millisecond),
+		RequestPayload:  cloneMap(body),
+		ResponsePayload: responsePayload,
+		Status:          "succeeded",
+	}
+
+	if requestID := strings.TrimSpace(resp.Header.Get("request-id")); requestID != "" {
+		call.ResponsePayload["request_id"] = requestID
+	}
+
+	if resp.StatusCode >= 300 {
+		call.Status = "failed"
+		call.Error = extractAPIError(responsePayload, resp.Status)
+		return nil, fmt.Errorf("anthropic messages api error: %s", call.Error)
+	}
+
+	textOutput, err := extractAnthropicOutputText(responsePayload)
+	if err != nil {
+		call.Status = "failed"
+		call.Error = err.Error()
+		return nil, err
+	}
+
+	if err := json.Unmarshal([]byte(textOutput), output); err != nil {
+		call.Status = "failed"
+		call.Error = fmt.Sprintf("decode structured output: %v", err)
+		return nil, fmt.Errorf("decode structured output: %w", err)
+	}
+
+	structuredBytes, err := json.Marshal(output)
+	if err != nil {
+		call.Status = "failed"
+		call.Error = fmt.Sprintf("marshal structured output: %v", err)
+		return nil, fmt.Errorf("marshal structured output: %w", err)
+	}
+	if err := json.Unmarshal(structuredBytes, &call.StructuredOutput); err != nil {
+		call.Status = "failed"
+		call.Error = fmt.Sprintf("decode structured output map: %v", err)
+		return nil, fmt.Errorf("decode structured output map: %w", err)
+	}
+
+	return call, nil
+}
+
+func buildAnthropicThinking(policy AnthropicAnalysisPolicy) map[string]any {
+	thinkingType := strings.TrimSpace(policy.ThinkingType)
+	if thinkingType == "" {
+		return nil
+	}
+	thinking := map[string]any{
+		"type": thinkingType,
+	}
+	if policy.ThinkingBudget > 0 {
+		thinking["budget_tokens"] = policy.ThinkingBudget
+	}
+	return thinking
+}
+
+func buildAnthropicDocumentPart(attachment *DocumentAttachment) (map[string]any, error) {
+	data, _, contentType, err := readAttachmentData(attachment)
+	if err != nil {
+		return nil, err
+	}
+
+	return map[string]any{
+		"type": "document",
+		"source": map[string]any{
+			"type":       "base64",
+			"media_type": contentType,
+			"data":       base64.StdEncoding.EncodeToString(data),
+		},
+	}, nil
+}
+
+func extractAnthropicOutputText(payload map[string]any) (string, error) {
+	content, ok := payload["content"].([]any)
+	if !ok {
+		return "", fmt.Errorf("anthropic response missing content array")
+	}
+	for _, raw := range content {
+		part, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if text, ok := part["text"].(string); ok && strings.TrimSpace(text) != "" {
+			return text, nil
+		}
+	}
+	return "", fmt.Errorf("anthropic response missing text content")
+}

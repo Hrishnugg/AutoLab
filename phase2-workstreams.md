@@ -42,6 +42,8 @@ Move from active multi-source sync into source-specialized Scout subagents that 
 
 ## Workstream 2: Council Depth
 
+Status: `proposal-scope implementation landed`
+
 ### Goal
 
 Move from proposal-level Council resolution into a stronger governance layer with disagreement handling, veto semantics, and resource governance.
@@ -50,7 +52,9 @@ Move from proposal-level Council resolution into a stronger governance layer wit
 
 - Reviewer can resolve non-escalated proposals directly.
 - Reviewer can escalate proposals into Council.
-- Council votes are persisted and can resolve escalations.
+- Council now runs as a real three-seat proposal-governance layer.
+- Council votes are persisted by round.
+- Council can trigger round 2, move unresolved cases into `human_gate_required`, and fail closed into `blocked_configuration` when provider policy is not satisfied.
 
 ### Target State
 
@@ -59,13 +63,15 @@ Move from proposal-level Council resolution into a stronger governance layer wit
 - veto and override semantics
 - explicit resource and budget governance
 - richer decision summaries and operator visibility
+- eventual expansion beyond proposal scope into broader thread and portfolio governance
 
 ### Main Deliverables
 
-1. Deliberation rounds for split votes or high-risk proposals.
-2. Budget-aware and risk-aware Council rules.
-3. Stronger Council audit payloads and discovery-board summaries.
-4. Clear final-decision states and override paths.
+1. Deliberation rounds for split votes or high-risk proposals. Implemented.
+2. Budget-aware and risk-aware Council rules. Implemented at proposal scope.
+3. Stronger Council audit payloads and discovery-board summaries. Implemented.
+4. Clear final-decision states and override paths. Implemented via `human_gate_required`.
+5. Remaining: expand beyond proposal scope and add deeper operator visibility.
 
 ### Open Questions
 

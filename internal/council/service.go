@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 
 	"github.com/Hrishnugg/AutoLab/internal/llmtrace"
@@ -21,14 +22,17 @@ type RunRequest struct {
 }
 
 type RunResult struct {
-	Processed     int      `json:"processed"`
-	Resolved      int      `json:"resolved"`
-	Approved      int      `json:"approved"`
-	ReviseCount   int      `json:"revise_count"`
-	Rejected      int      `json:"rejected"`
-	VotesCreated  int      `json:"votes_created"`
-	ProposalIDs   []string `json:"proposal_ids"`
-	EscalationIDs []string `json:"escalation_ids"`
+	Processed                 int      `json:"processed"`
+	Resolved                  int      `json:"resolved"`
+	Approved                  int      `json:"approved"`
+	ReviseCount               int      `json:"revise_count"`
+	Rejected                  int      `json:"rejected"`
+	VotesCreated              int      `json:"votes_created"`
+	HumanGateCount            int      `json:"human_gate_count"`
+	BlockedConfigurationCount int      `json:"blocked_configuration_count"`
+	RoundTwoCount             int      `json:"round_two_count"`
+	ProposalIDs               []string `json:"proposal_ids"`
+	EscalationIDs             []string `json:"escalation_ids"`
 }
 
 type Member struct {
@@ -38,9 +42,19 @@ type Member struct {
 }
 
 type Service struct {
-	logger   *slog.Logger
-	research *research.Store
-	members  []Member
+	logger                           *slog.Logger
+	research                         *research.Store
+	members                          []Member
+	requiredDistinctNonMockProviders int
+	configurationError               string
+}
+
+type candidateOutcome struct {
+	VotesCreated   int
+	RoundTwo       bool
+	HumanGate      bool
+	Resolved       bool
+	Recommendation string
 }
 
 func NewService(logger *slog.Logger, researchStore *research.Store, members ...Member) *Service {
@@ -57,6 +71,7 @@ func NewService(logger *slog.Logger, researchStore *research.Store, members ...M
 		}
 		configured = append(configured, member)
 	}
+
 	return &Service{
 		logger:   logger,
 		research: researchStore,
@@ -64,12 +79,19 @@ func NewService(logger *slog.Logger, researchStore *research.Store, members ...M
 	}
 }
 
+func (s *Service) WithProviderPolicy(requiredDistinct int) *Service {
+	s.requiredDistinctNonMockProviders = requiredDistinct
+	return s
+}
+
+func (s *Service) WithConfigurationError(message string) *Service {
+	s.configurationError = strings.TrimSpace(message)
+	return s
+}
+
 func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	if s.research == nil {
 		return RunResult{}, fmt.Errorf("council service not configured")
-	}
-	if len(s.members) == 0 {
-		return RunResult{}, fmt.Errorf("council service has no configured members")
 	}
 
 	limit := req.Limit
@@ -87,98 +109,299 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		ProposalIDs:   make([]string, 0, len(candidates)),
 		EscalationIDs: make([]string, 0, len(candidates)),
 	}
+	if len(candidates) == 0 {
+		return result, nil
+	}
+
+	if policyErr := s.providerPolicyError(); policyErr != "" {
+		for _, candidate := range candidates {
+			result.ProposalIDs = append(result.ProposalIDs, candidate.ProposalID)
+			result.EscalationIDs = append(result.EscalationIDs, candidate.EscalationID)
+			if err := s.blockConfiguration(ctx, candidate, policyErr); err != nil && s.logger != nil {
+				s.logger.Error("failed to block council escalation for configuration", "proposal_id", candidate.ProposalID, "escalation_id", candidate.EscalationID, "error", err)
+			}
+			result.BlockedConfigurationCount++
+		}
+		return result, nil
+	}
 
 	for _, candidate := range candidates {
-		if err := s.research.UpdateCouncilEscalationStatus(ctx, candidate.EscalationID, "under_review", "", nil); err != nil {
-			return RunResult{}, fmt.Errorf("mark escalation under_review: %w", err)
-		}
-
-		votes := make([]MemberVote, 0, len(s.members))
-		for _, member := range s.members {
-			vote, err := s.buildVote(ctx, candidate, member)
-			if err != nil {
-				return RunResult{}, fmt.Errorf("build council vote for proposal %s: %w", candidate.ProposalID, err)
-			}
-			if err := s.research.UpsertCouncilVote(ctx, vote.ToParams(candidate)); err != nil {
-				return RunResult{}, fmt.Errorf("upsert council vote: %w", err)
-			}
-			votes = append(votes, vote)
-			result.VotesCreated++
-		}
-
-		deliberation := Resolve(candidate.ProposalTitle, candidate.EscalationSummary, candidate.EscalationReasonsJSON, votes)
-		evidenceJSON, err := json.Marshal(deliberation.Evidence)
+		outcome, err := s.processCandidate(ctx, candidate)
 		if err != nil {
-			return RunResult{}, fmt.Errorf("marshal council evidence: %w", err)
-		}
-		if err := s.research.UpdateCouncilEscalationStatus(ctx, candidate.EscalationID, "resolved", deliberation.Summary, evidenceJSON); err != nil {
-			return RunResult{}, fmt.Errorf("resolve council escalation: %w", err)
-		}
-
-		switch deliberation.Recommendation {
-		case "approve":
-			approvedBy := "council"
-			if err := s.research.UpdateProposalStatus(ctx, candidate.ProposalID, "approved", &approvedBy); err != nil {
-				return RunResult{}, fmt.Errorf("update proposal approved: %w", err)
+			if s.logger != nil {
+				s.logger.Error("council candidate failed", "proposal_id", candidate.ProposalID, "escalation_id", candidate.EscalationID, "error", err)
 			}
-			result.Approved++
-		case "reject", "veto":
-			if err := s.research.UpdateProposalStatus(ctx, candidate.ProposalID, "rejected", nil); err != nil {
-				return RunResult{}, fmt.Errorf("update proposal rejected: %w", err)
+			if retryErr := s.markCandidateForRetry(ctx, candidate, err); retryErr != nil && s.logger != nil {
+				s.logger.Error("failed to mark council candidate for retry", "proposal_id", candidate.ProposalID, "escalation_id", candidate.EscalationID, "error", retryErr)
 			}
-			result.Rejected++
-		default:
-			if err := s.research.UpdateProposalStatus(ctx, candidate.ProposalID, "under_review", nil); err != nil {
-				return RunResult{}, fmt.Errorf("update proposal under_review: %w", err)
-			}
-			result.ReviseCount++
+			continue
 		}
 
-		result.Resolved++
 		result.ProposalIDs = append(result.ProposalIDs, candidate.ProposalID)
 		result.EscalationIDs = append(result.EscalationIDs, candidate.EscalationID)
-
-		if err := s.insertDiscoveryEntry(ctx, candidate, deliberation); err != nil && s.logger != nil {
-			s.logger.Error("failed to insert council discovery entry", "proposal_id", candidate.ProposalID, "escalation_id", candidate.EscalationID, "error", err)
+		result.VotesCreated += outcome.VotesCreated
+		if outcome.RoundTwo {
+			result.RoundTwoCount++
 		}
-
-		if s.logger != nil {
-			s.logger.Info(
-				"council resolved proposal escalation",
-				"proposal_id", candidate.ProposalID,
-				"escalation_id", candidate.EscalationID,
-				"recommendation", deliberation.Recommendation,
-				"summary", deliberation.Summary,
-			)
+		if outcome.HumanGate {
+			result.HumanGateCount++
+			continue
+		}
+		if outcome.Resolved {
+			result.Resolved++
+			switch outcome.Recommendation {
+			case "approve":
+				result.Approved++
+			case "reject":
+				result.Rejected++
+			default:
+				result.ReviseCount++
+			}
 		}
 	}
 
 	return result, nil
 }
 
-func (s *Service) insertDiscoveryEntry(ctx context.Context, candidate research.CouncilCandidate, deliberation Deliberation) error {
-	if s.research == nil {
+func (s *Service) processCandidate(ctx context.Context, candidate research.CouncilCandidate) (candidateOutcome, error) {
+	roundOneNumber := 1
+	if err := s.research.UpdateCouncilEscalationStatus(ctx, research.UpdateCouncilEscalationStatusParams{
+		EscalationID: candidate.EscalationID,
+		Status:       "under_review",
+		CurrentRound: &roundOneNumber,
+	}); err != nil {
+		return candidateOutcome{}, fmt.Errorf("mark escalation under_review: %w", err)
+	}
+
+	roundOneVotes, err := s.collectVotes(ctx, candidate, 1, nil, nil)
+	if err != nil {
+		return candidateOutcome{}, err
+	}
+
+	outcome := candidateOutcome{
+		VotesCreated: len(roundOneVotes),
+	}
+
+	triggerReasons := ShouldRunSecondRound(decodeStringList(candidate.EscalationReasonsJSON), EvaluateVotes(roundOneVotes))
+	var deliberation Deliberation
+	if len(triggerReasons) == 0 {
+		deliberation = ResolveAfterRoundOne(candidate.ProposalTitle, candidate.EscalationSummary, candidate.EscalationReasonsJSON, roundOneVotes)
+	} else {
+		outcome.RoundTwo = true
+		if err := s.insertRoundTwoDiscoveryEntry(ctx, candidate, triggerReasons, roundOneVotes); err != nil && s.logger != nil {
+			s.logger.Warn("failed to insert round-two council discovery entry", "proposal_id", candidate.ProposalID, "escalation_id", candidate.EscalationID, "error", err)
+		}
+
+		roundTwoNumber := 2
+		roundOneEval := EvaluateVotes(roundOneVotes)
+		roundTwoStatusEvidence, err := json.Marshal(map[string]any{
+			"round_count":                     1,
+			"round_trigger_reasons":           triggerReasons,
+			"round_one_recommendation_counts": roundOneEval.RecommendationCounts,
+			"seat_providers":                  seatProviders(roundOneVotes),
+		})
+		if err != nil {
+			return candidateOutcome{}, fmt.Errorf("marshal round-two status evidence: %w", err)
+		}
+		if err := s.research.UpdateCouncilEscalationStatus(ctx, research.UpdateCouncilEscalationStatusParams{
+			EscalationID: candidate.EscalationID,
+			Status:       "under_review",
+			Summary:      fmt.Sprintf("Council advanced %q to round 2 due to: %s.", candidate.ProposalTitle, strings.Join(triggerReasons, ", ")),
+			EvidenceJSON: roundTwoStatusEvidence,
+			CurrentRound: &roundTwoNumber,
+		}); err != nil {
+			return candidateOutcome{}, fmt.Errorf("mark escalation round two: %w", err)
+		}
+
+		roundTwoVotes, err := s.collectVotes(ctx, candidate, 2, roundOneVotes, roundOneEval.RecommendationCounts)
+		if err != nil {
+			return candidateOutcome{}, err
+		}
+		outcome.VotesCreated += len(roundTwoVotes)
+		deliberation = ResolveAfterRoundTwo(candidate.ProposalTitle, candidate.EscalationSummary, candidate.EscalationReasonsJSON, roundOneVotes, roundTwoVotes, triggerReasons)
+	}
+
+	if err := s.applyDeliberation(ctx, candidate, deliberation); err != nil {
+		return candidateOutcome{}, err
+	}
+
+	outcome.Recommendation = deliberation.Recommendation
+	outcome.HumanGate = deliberation.HumanGate
+	outcome.Resolved = !deliberation.HumanGate
+	return outcome, nil
+}
+
+func (s *Service) collectVotes(ctx context.Context, candidate research.CouncilCandidate, round int, priorVotes []MemberVote, priorCounts map[string]int) ([]MemberVote, error) {
+	votes := make([]MemberVote, 0, len(s.members))
+	for _, member := range s.members {
+		vote, err := s.buildVote(ctx, candidate, member, round, priorVotes, priorCounts)
+		if err != nil {
+			return nil, fmt.Errorf("build council vote for proposal %s seat %s round %d: %w", candidate.ProposalID, member.Role, round, err)
+		}
+		if err := s.research.UpsertCouncilVote(ctx, vote.ToParams(candidate)); err != nil {
+			return nil, fmt.Errorf("upsert council vote for proposal %s seat %s round %d: %w", candidate.ProposalID, member.Role, round, err)
+		}
+		votes = append(votes, vote)
+	}
+	return votes, nil
+}
+
+func (s *Service) applyDeliberation(ctx context.Context, candidate research.CouncilCandidate, deliberation Deliberation) error {
+	evidenceJSON, err := json.Marshal(deliberation.Evidence)
+	if err != nil {
+		return fmt.Errorf("marshal council evidence: %w", err)
+	}
+
+	currentRound := deliberation.Evidence.RoundCount
+	if deliberation.HumanGate {
+		if err := s.research.UpdateCouncilEscalationStatus(ctx, research.UpdateCouncilEscalationStatusParams{
+			EscalationID:        candidate.EscalationID,
+			Status:              "human_gate_required",
+			Summary:             deliberation.Summary,
+			EvidenceJSON:        evidenceJSON,
+			CurrentRound:        &currentRound,
+			FinalRecommendation: deliberation.Recommendation,
+		}); err != nil {
+			return fmt.Errorf("update escalation to human gate required: %w", err)
+		}
+		if err := s.research.UpdateProposalStatus(ctx, candidate.ProposalID, "human_gate_required", nil); err != nil {
+			return fmt.Errorf("update proposal to human_gate_required: %w", err)
+		}
+		if err := s.insertHumanGateDiscoveryEntry(ctx, candidate, deliberation); err != nil && s.logger != nil {
+			s.logger.Warn("failed to insert human-gate discovery entry", "proposal_id", candidate.ProposalID, "escalation_id", candidate.EscalationID, "error", err)
+		}
 		return nil
 	}
 
-	payloadJSON, err := json.Marshal(map[string]any{
+	if err := s.research.UpdateCouncilEscalationStatus(ctx, research.UpdateCouncilEscalationStatusParams{
+		EscalationID:        candidate.EscalationID,
+		Status:              "resolved",
+		Summary:             deliberation.Summary,
+		EvidenceJSON:        evidenceJSON,
+		CurrentRound:        &currentRound,
+		FinalRecommendation: deliberation.Recommendation,
+		ResolvedBy:          "council",
+	}); err != nil {
+		return fmt.Errorf("resolve council escalation: %w", err)
+	}
+
+	switch deliberation.Recommendation {
+	case "approve":
+		approvedBy := "council"
+		if err := s.research.UpdateProposalStatus(ctx, candidate.ProposalID, "approved", &approvedBy); err != nil {
+			return fmt.Errorf("update proposal approved: %w", err)
+		}
+	case "reject":
+		if err := s.research.UpdateProposalStatus(ctx, candidate.ProposalID, "rejected", nil); err != nil {
+			return fmt.Errorf("update proposal rejected: %w", err)
+		}
+	default:
+		if err := s.research.UpdateProposalStatus(ctx, candidate.ProposalID, "under_review", nil); err != nil {
+			return fmt.Errorf("update proposal under_review: %w", err)
+		}
+	}
+
+	if err := s.insertResolutionDiscoveryEntry(ctx, candidate, deliberation); err != nil && s.logger != nil {
+		s.logger.Warn("failed to insert council resolution discovery entry", "proposal_id", candidate.ProposalID, "escalation_id", candidate.EscalationID, "error", err)
+	}
+	return nil
+}
+
+func (s *Service) blockConfiguration(ctx context.Context, candidate research.CouncilCandidate, message string) error {
+	evidenceJSON, err := json.Marshal(map[string]any{
+		"configuration_error": message,
+		"seat_providers":      s.configuredSeatProviders(),
+	})
+	if err != nil {
+		return fmt.Errorf("marshal blocked configuration evidence: %w", err)
+	}
+
+	if err := s.research.UpdateCouncilEscalationStatus(ctx, research.UpdateCouncilEscalationStatusParams{
+		EscalationID: candidate.EscalationID,
+		Status:       "blocked_configuration",
+		Summary:      message,
+		EvidenceJSON: evidenceJSON,
+	}); err != nil {
+		return fmt.Errorf("update blocked configuration escalation: %w", err)
+	}
+
+	payload := map[string]any{
+		"proposal_id":    candidate.ProposalID,
+		"escalation_id":  candidate.EscalationID,
+		"reason":         message,
+		"seat_providers": s.configuredSeatProviders(),
+	}
+	return s.insertDiscoveryEntry(ctx, candidate, "warning", fmt.Sprintf("Council blocked for %s", candidate.ProposalTitle), message, payload)
+}
+
+func (s *Service) markCandidateForRetry(ctx context.Context, candidate research.CouncilCandidate, cause error) error {
+	evidenceJSON, err := json.Marshal(map[string]any{
+		"error": cause.Error(),
+	})
+	if err != nil {
+		return fmt.Errorf("marshal retry evidence: %w", err)
+	}
+	if err := s.research.UpdateCouncilEscalationStatus(ctx, research.UpdateCouncilEscalationStatusParams{
+		EscalationID: candidate.EscalationID,
+		Status:       "pending",
+		Summary:      fmt.Sprintf("Council processing failed and will be retried: %s", cause.Error()),
+		EvidenceJSON: evidenceJSON,
+	}); err != nil {
+		return fmt.Errorf("update escalation for retry: %w", err)
+	}
+	return s.insertDiscoveryEntry(ctx, candidate, "warning", fmt.Sprintf("Council retry required for %s", candidate.ProposalTitle), cause.Error(), map[string]any{
+		"proposal_id":   candidate.ProposalID,
+		"escalation_id": candidate.EscalationID,
+		"error":         cause.Error(),
+	})
+}
+
+func (s *Service) insertRoundTwoDiscoveryEntry(ctx context.Context, candidate research.CouncilCandidate, triggerReasons []string, roundOneVotes []MemberVote) error {
+	eval := EvaluateVotes(roundOneVotes)
+	return s.insertDiscoveryEntry(ctx, candidate, "insight", fmt.Sprintf("Council round two triggered for %s", candidate.ProposalTitle), fmt.Sprintf("Council advanced %q to round 2.", candidate.ProposalTitle), map[string]any{
+		"proposal_id":                     candidate.ProposalID,
+		"escalation_id":                   candidate.EscalationID,
+		"round_trigger_reasons":           triggerReasons,
+		"round_one_recommendation_counts": eval.RecommendationCounts,
+		"round_one_average_confidence":    eval.AverageConfidence,
+		"seat_providers":                  seatProviders(roundOneVotes),
+	})
+}
+
+func (s *Service) insertHumanGateDiscoveryEntry(ctx context.Context, candidate research.CouncilCandidate, deliberation Deliberation) error {
+	return s.insertDiscoveryEntry(ctx, candidate, "warning", fmt.Sprintf("Council requires human gate for %s", candidate.ProposalTitle), deliberation.Summary, map[string]any{
 		"proposal_id":          candidate.ProposalID,
 		"escalation_id":        candidate.EscalationID,
 		"recommendation":       deliberation.Recommendation,
-		"escalation_summary":   candidate.EscalationSummary,
 		"deliberation_summary": deliberation.Summary,
 		"evidence":             deliberation.Evidence,
 	})
-	if err != nil {
-		return fmt.Errorf("marshal council discovery payload: %w", err)
-	}
+}
 
+func (s *Service) insertResolutionDiscoveryEntry(ctx context.Context, candidate research.CouncilCandidate, deliberation Deliberation) error {
 	entryType := "result"
 	switch deliberation.Recommendation {
-	case "reject", "veto":
+	case "reject":
 		entryType = "warning"
 	case "revise":
 		entryType = "insight"
+	}
+	return s.insertDiscoveryEntry(ctx, candidate, entryType, fmt.Sprintf("Council %s for %s", deliberation.Recommendation, candidate.ProposalTitle), deliberation.Summary, map[string]any{
+		"proposal_id":          candidate.ProposalID,
+		"escalation_id":        candidate.EscalationID,
+		"recommendation":       deliberation.Recommendation,
+		"deliberation_summary": deliberation.Summary,
+		"evidence":             deliberation.Evidence,
+	})
+}
+
+func (s *Service) insertDiscoveryEntry(ctx context.Context, candidate research.CouncilCandidate, entryType, title, body string, payload map[string]any) error {
+	if s.research == nil {
+		return nil
+	}
+	payloadJSON, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("marshal council discovery payload: %w", err)
 	}
 
 	threadID := candidate.ThreadID
@@ -188,37 +411,44 @@ func (s *Service) insertDiscoveryEntry(ctx context.Context, candidate research.C
 		ProposalID:     &proposalID,
 		SourceWorkflow: "council",
 		EntryType:      entryType,
-		Title:          fmt.Sprintf("Council %s for %s", deliberation.Recommendation, candidate.ProposalTitle),
-		Body:           deliberation.Summary,
+		Title:          title,
+		Body:           body,
 		PayloadJSON:    payloadJSON,
 	})
 }
 
-func (s *Service) buildVote(ctx context.Context, candidate research.CouncilCandidate, member Member) (MemberVote, error) {
+func (s *Service) buildVote(ctx context.Context, candidate research.CouncilCandidate, member Member, round int, priorVotes []MemberVote, priorCounts map[string]int) (MemberVote, error) {
+	if member.Analyzer == nil {
+		return MemberVote{}, fmt.Errorf("member %s analyzer not configured", member.Role)
+	}
+
 	review, err := member.Analyzer.ReviewProposal(ctx, providers.ProposalReviewRequest{
-		ProposalID:           candidate.ProposalID,
-		ThreadID:             candidate.ThreadID,
-		SourceResearchItemID: candidate.SourceResearchItemID,
-		ProposalTitle:        candidate.ProposalTitle,
-		ProposalSummary:      candidate.ProposalSummary,
-		Hypothesis:           candidate.Hypothesis,
-		Status:               candidate.Status,
-		SourceTitle:          candidate.SourceTitle,
-		CanonicalURL:         candidate.CanonicalURL,
-		Domain:               candidate.Domain,
-		ScoutKey:             candidate.ScoutKey,
-		TasteScore:           candidate.TasteScore,
-		TasteConfidence:      candidate.TasteConfidence,
-		HasPDFArtifact:       candidate.HasPDFArtifact,
-		HasFullText:          candidate.HasFullText,
-		FullTextSnippet:      candidate.FullTextSnippet,
-		PDF:                  reviewDocument(candidate.PDFStorageURI, "source_pdf", "application/pdf", "Seed paper PDF"),
-		ReviewerRole:         member.Role,
-		PrimaryAxis:          member.PrimaryAxis,
-		DeliberationStage:    "council",
-		EscalationSummary:    candidate.EscalationSummary,
-		EscalationReasons:    decodeStringList(candidate.EscalationReasonsJSON),
-		PriorReviewSummary:   summarizePriorReviews(candidate.PriorReviewsJSON),
+		ProposalID:                       candidate.ProposalID,
+		ThreadID:                         candidate.ThreadID,
+		SourceResearchItemID:             candidate.SourceResearchItemID,
+		ProposalTitle:                    candidate.ProposalTitle,
+		ProposalSummary:                  candidate.ProposalSummary,
+		Hypothesis:                       candidate.Hypothesis,
+		Status:                           candidate.Status,
+		SourceTitle:                      candidate.SourceTitle,
+		CanonicalURL:                     candidate.CanonicalURL,
+		Domain:                           candidate.Domain,
+		ScoutKey:                         candidate.ScoutKey,
+		TasteScore:                       candidate.TasteScore,
+		TasteConfidence:                  candidate.TasteConfidence,
+		HasPDFArtifact:                   candidate.HasPDFArtifact,
+		HasFullText:                      candidate.HasFullText,
+		FullTextSnippet:                  candidate.FullTextSnippet,
+		PDF:                              reviewDocument(candidate.PDFStorageURI, "source_pdf", "application/pdf", "Seed paper PDF"),
+		ReviewerRole:                     member.Role,
+		PrimaryAxis:                      member.PrimaryAxis,
+		DeliberationStage:                fmt.Sprintf("council_round_%d", round),
+		EscalationSummary:                candidate.EscalationSummary,
+		EscalationReasons:                decodeStringList(candidate.EscalationReasonsJSON),
+		PriorReviewSummary:               summarizePriorReviews(candidate.PriorReviewsJSON),
+		CouncilRound:                     round,
+		PriorCouncilVotes:                toCouncilVoteContexts(priorVotes),
+		PriorCouncilRecommendationCounts: cloneRecommendationCounts(priorCounts),
 	})
 	if err != nil {
 		return MemberVote{}, err
@@ -278,7 +508,96 @@ func (s *Service) buildVote(ctx context.Context, candidate research.CouncilCandi
 		ReasoningJSON:  reasoningJSON,
 		ScoresJSON:     scoresJSON,
 		LLMRunID:       llmRunID,
+		Round:          round,
 	}, nil
+}
+
+func (s *Service) providerPolicyError() string {
+	if message := strings.TrimSpace(s.configurationError); message != "" {
+		return message
+	}
+	if s.research == nil {
+		return "council service not configured"
+	}
+	if len(s.members) == 0 {
+		return "council requires configured members"
+	}
+	if s.requiredDistinctNonMockProviders <= 0 {
+		return ""
+	}
+	families := map[string]struct{}{}
+	for _, member := range s.members {
+		family := providerFamily(member.Analyzer.Name())
+		if family == "" || family == "mock" {
+			continue
+		}
+		families[family] = struct{}{}
+	}
+	if len(families) >= s.requiredDistinctNonMockProviders {
+		return ""
+	}
+
+	names := make([]string, 0, len(families))
+	for family := range families {
+		names = append(names, family)
+	}
+	sort.Strings(names)
+	configured := "none"
+	if len(names) > 0 {
+		configured = strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("council requires %d distinct non-mock providers; configured: %s", s.requiredDistinctNonMockProviders, configured)
+}
+
+func (s *Service) configuredSeatProviders() map[string]string {
+	out := make(map[string]string, len(s.members))
+	for _, member := range s.members {
+		if member.Analyzer == nil {
+			continue
+		}
+		out[member.Role] = providerFamily(member.Analyzer.Name())
+	}
+	return out
+}
+
+func providerFamily(name string) string {
+	name = strings.ToLower(strings.TrimSpace(name))
+	switch {
+	case name == "":
+		return ""
+	case strings.HasPrefix(name, "openai"):
+		return "openai"
+	case strings.HasPrefix(name, "anthropic"), strings.HasPrefix(name, "claude"):
+		return "anthropic"
+	case strings.HasPrefix(name, "gemini"), strings.HasPrefix(name, "google"):
+		return "gemini"
+	case strings.HasPrefix(name, "mock"):
+		return "mock"
+	default:
+		if index := strings.IndexByte(name, '-'); index > 0 {
+			return name[:index]
+		}
+		return name
+	}
+}
+
+func toCouncilVoteContexts(votes []MemberVote) []providers.CouncilVoteContext {
+	if len(votes) == 0 {
+		return nil
+	}
+	out := make([]providers.CouncilVoteContext, 0, len(votes))
+	for _, vote := range votes {
+		out = append(out, providers.CouncilVoteContext{
+			CouncilRole:    vote.CouncilRole,
+			ModelProvider:  vote.ModelProvider,
+			ModelName:      vote.ModelName,
+			Recommendation: normalizedRecommendation(vote.Recommendation),
+			Confidence:     vote.Confidence,
+			Summary:        vote.Summary,
+			Round:          vote.Round,
+		})
+	}
+	return out
 }
 
 func councilPromptVersionParams() research.EnsurePromptVersionParams {
@@ -298,8 +617,8 @@ func councilPromptVersionParams() research.EnsurePromptVersionParams {
 	return research.EnsurePromptVersionParams{
 		Name:             "council-deliberation-analysis",
 		Role:             "council",
-		Version:          "v1",
-		Template:         "Deliberate on an escalated proposal and return a structured council vote.",
+		Version:          "v2",
+		Template:         "Deliberate on an escalated proposal across one or two council rounds and return a structured council vote.",
 		OutputSchemaJSON: outputSchemaJSON,
 		Status:           "active",
 	}
@@ -310,6 +629,7 @@ func summarizePriorReviews(raw json.RawMessage) string {
 	if err := json.Unmarshal(raw, &payload); err != nil || len(payload) == 0 {
 		return ""
 	}
+
 	lines := make([]string, 0, len(payload))
 	for _, item := range payload {
 		role, _ := item["reviewer_role"].(string)
