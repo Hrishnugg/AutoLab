@@ -23,10 +23,12 @@ The current repo contains:
 The app now supports a built-in background discovery loop. When enabled, it will:
 
 - poll Arxiv on `DISCOVERY_INTERVAL`
-- optionally sync additional paper sources like OpenAlex
-- ingest new papers into the inbox
+- optionally sync additional discovery sources like OpenAlex, GitHub, and Hugging Face
+- ingest new papers, repos, and models into the inbox
 - immediately run Scout triage over newly ingested items
 - generate draft Architect proposals for items Scout escalates
+- run Reviewer on new draft proposals
+- escalate disputed proposals into Council when needed
 - dispatch approved proposals into Engineer runs
 - sync active experiment runs back into the database
 - publish reports for completed experiments
@@ -41,6 +43,8 @@ Relevant env vars:
 - `DISCOVERY_RUN_ON_STARTUP`
 - `SCOUT_RUN_LIMIT`
 - `ARCHITECT_RUN_LIMIT`
+- `REVIEW_RUN_LIMIT`
+- `COUNCIL_RUN_LIMIT`
 - `ENGINEER_DISPATCH_LIMIT`
 - `ENGINEER_SYNC_LIMIT`
 - `MEMORY_EMBED_LIMIT`
@@ -69,6 +73,18 @@ Relevant env vars:
 - `OPENALEX_HTTP_TIMEOUT`
 - `OPENALEX_QUERY`
 - `OPENALEX_MAX_RESULTS`
+- `ENABLE_GITHUB_DISCOVERY`
+- `GITHUB_API_URL`
+- `GITHUB_HTTP_TIMEOUT`
+- `GITHUB_QUERY`
+- `GITHUB_MAX_RESULTS`
+- `GITHUB_TOKEN`
+- `ENABLE_HUGGINGFACE_DISCOVERY`
+- `HUGGINGFACE_API_URL`
+- `HUGGINGFACE_HTTP_TIMEOUT`
+- `HUGGINGFACE_QUERY`
+- `HUGGINGFACE_MAX_RESULTS`
+- `HUGGINGFACE_TOKEN`
 - `WORKSPACES_DIR`
 - `LOCAL_PYTHON_BIN`
 - `LOCAL_EXEC_TIMEOUT`
@@ -102,6 +118,8 @@ The local Compose stack includes Adminer for database inspection.
 - `GET /api/v1/proposals`
 - `GET /api/v1/reports`
 - `GET /api/v1/proposal-reviews`
+- `GET /api/v1/council/escalations`
+- `GET /api/v1/council/votes`
 - `GET /api/v1/jobs`
 - `GET /api/v1/jobs/{id}`
 - `GET /api/v1/experiments`
@@ -115,6 +133,7 @@ The local Compose stack includes Adminer for database inspection.
 - `POST /api/v1/admin/scout/run`
 - `POST /api/v1/admin/architect/run`
 - `POST /api/v1/admin/review/run`
+- `POST /api/v1/admin/council/run`
 - `POST /api/v1/admin/engineer/dispatch`
 - `POST /api/v1/admin/engineer/sync`
 - `POST /api/v1/admin/chronicler/run`
@@ -133,10 +152,13 @@ Local artifacts are written under `ARTIFACTS_DIR`, which defaults to `.data/arti
 Scout discovery is now split conceptually:
 
 - source polling ingests raw papers into the inbox
+- additional source sync can ingest OpenAlex papers, GitHub repos, and Hugging Face models when enabled
 - `POST /api/v1/admin/scout/run` runs parallel domain-specific Scout triage over `research_items(status='ingested')`
 - `GET /api/v1/scout/findings` shows the resulting recommendations
 - `POST /api/v1/admin/architect/run` converts `scout_recommendation='propose'` items into draft proposals and seed threads
-- `POST /api/v1/admin/review/run` adds council-lite heuristic reviews and moves draft proposals to `under_review`
+- `POST /api/v1/admin/review/run` performs the first review panel and either resolves the proposal directly or escalates it to Council
+- `POST /api/v1/admin/council/run` resolves `council_required` proposals with a multi-member Council panel
+- `GET /api/v1/council/escalations` and `GET /api/v1/council/votes` expose the escalation queue and member votes
 - `POST /api/v1/admin/proposals/{id}/approve` performs the first manual approval step and marks a proposal `approved`
 - `POST /api/v1/admin/engineer/dispatch` now creates the experiment row first, materializes a per-run workspace under `WORKSPACES_DIR`, stores a `workspace_manifest` artifact, and auto-routes the run to `local_python` or `modal`
 - `POST /api/v1/admin/engineer/sync` syncs active runs into metrics, run-summary/stdout/stderr/eval-log artifacts, patch bundles, and discovery entries
@@ -151,6 +173,7 @@ The planning layer now uses a provider-backed structured-analysis interface:
 - Scout uses the configured analysis provider to score papers with canonical URL, PDF artifact, and full-text snippet context
 - Architect uses the same provider contract to draft thread/proposal content
 - Reviewer uses the provider contract to generate proposal-review judgments
+- Council uses provider-backed member votes with persisted `council_votes` and escalation state
 
 Long-running planning endpoints support explicit asynchronous execution:
 

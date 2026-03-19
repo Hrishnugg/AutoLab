@@ -17,6 +17,7 @@ import (
 
 	"github.com/Hrishnugg/AutoLab/internal/architect"
 	"github.com/Hrishnugg/AutoLab/internal/chronicler"
+	"github.com/Hrishnugg/AutoLab/internal/council"
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources"
 	"github.com/Hrishnugg/AutoLab/internal/engineer"
 	"github.com/Hrishnugg/AutoLab/internal/fulltext"
@@ -93,6 +94,7 @@ type Handler struct {
 	scout            scout.Runner
 	architect        architect.Runner
 	reviewer         reviewer.Runner
+	council          council.Runner
 	engineerDispatch engineer.Dispatcher
 	engineerSync     engineer.Syncer
 	engineerRead     engineer.Reader
@@ -115,6 +117,7 @@ func NewHandler(
 	scoutRunner scout.Runner,
 	architectRunner architect.Runner,
 	reviewerRunner reviewer.Runner,
+	councilRunner council.Runner,
 	engineerDispatcher engineer.Dispatcher,
 	engineerSyncer engineer.Syncer,
 	engineerReader engineer.Reader,
@@ -136,6 +139,7 @@ func NewHandler(
 		scout:            scoutRunner,
 		architect:        architectRunner,
 		reviewer:         reviewerRunner,
+		council:          councilRunner,
 		engineerDispatch: engineerDispatcher,
 		engineerSync:     engineerSyncer,
 		engineerRead:     engineerReader,
@@ -763,6 +767,23 @@ func (h *Handler) ListCouncilEscalations(w http.ResponseWriter, r *http.Request)
 	})
 }
 
+func (h *Handler) ListCouncilVotes(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "council votes")
+		return
+	}
+
+	items, err := h.research.ListCouncilVotes(r.Context(), parseLimit(r))
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items,
+	})
+}
+
 func (h *Handler) TriggerArxivIngest(w http.ResponseWriter, r *http.Request) {
 	if h.arxivSync == nil {
 		notImplemented(w, "arxiv ingest")
@@ -805,12 +826,46 @@ func (h *Handler) TriggerDiscoverySync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	type requestBody struct {
+		Source     string   `json:"source"`
+		Query      string   `json:"query"`
+		Topics     []string `json:"topics"`
+		MaxResults int      `json:"max_results"`
+	}
+
+	var request requestBody
+	if r.Body != nil {
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "invalid_json",
+			})
+			return
+		}
+	}
+
+	if source := strings.TrimSpace(request.Source); source != "" {
+		result, err := h.discoverySync.SyncSource(r.Context(), source, discoverysources.DiscoverRequest{
+			Query:      strings.TrimSpace(request.Query),
+			Topics:     request.Topics,
+			MaxResults: request.MaxResults,
+		})
+		if err != nil {
+			h.serverError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"result": result,
+		})
+		return
+	}
+
 	results, err := h.discoverySync.SyncDefaults(r.Context())
 	if err != nil {
 		h.serverError(w, err)
 		return
 	}
-
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"results": results,
 	})
@@ -960,6 +1015,43 @@ func (h *Handler) RunReview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, err := h.reviewer.Run(r.Context(), request)
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, result)
+}
+
+func (h *Handler) RunCouncil(w http.ResponseWriter, r *http.Request) {
+	if h.council == nil {
+		notImplemented(w, "council")
+		return
+	}
+
+	request, async, ok := decodeCouncilRunRequest(w, r)
+	if !ok {
+		return
+	}
+
+	if async && h.jobs != nil {
+		job, err := h.jobs.SubmitPersisted(r.Context(), "council", request)
+		if err != nil {
+			if errors.Is(err, jobs.ErrPersistentStoreNotConfigured) {
+				job := h.jobs.Submit("council", func(ctx context.Context) (any, error) {
+					return h.council.Run(ctx, request)
+				})
+				writeJSON(w, http.StatusAccepted, map[string]any{"job": job})
+				return
+			}
+			h.serverError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"job": job})
+		return
+	}
+
+	result, err := h.council.Run(r.Context(), request)
 	if err != nil {
 		h.serverError(w, err)
 		return
@@ -1271,6 +1363,24 @@ func decodeReviewRunRequest(w http.ResponseWriter, r *http.Request) (reviewer.Ru
 	}
 
 	return reviewer.RunRequest{Limit: request.Limit}, async, true
+}
+
+func decodeCouncilRunRequest(w http.ResponseWriter, r *http.Request) (council.RunRequest, bool, bool) {
+	var request struct {
+		Limit int   `json:"limit"`
+		Async *bool `json:"async"`
+	}
+
+	if !decodeJSONBody(w, r, &request) {
+		return council.RunRequest{}, false, false
+	}
+
+	async := false
+	if request.Async != nil {
+		async = *request.Async
+	}
+
+	return council.RunRequest{Limit: request.Limit}, async, true
 }
 
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, target any) bool {

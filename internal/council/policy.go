@@ -11,6 +11,7 @@ type Route string
 const (
 	RouteReviewerFinalize Route = "reviewer_finalize"
 	RouteCouncilLite      Route = "council_lite"
+	RouteCouncil          Route = "council"
 )
 
 type EscalationReason string
@@ -139,7 +140,7 @@ func (p LitePolicy) Evaluate(evidence ProposalEvidence) Decision {
 	decision.Reasons = orderedReasons(reasonsSet)
 	decision.Escalate = len(decision.Reasons) > 0
 	if decision.Escalate {
-		decision.Route = RouteCouncilLite
+		decision.Route = RouteCouncil
 	}
 	decision.Summary = decisionSummary(decision, evidence)
 	return decision
@@ -170,7 +171,50 @@ func decisionSummary(decision Decision, evidence ProposalEvidence) string {
 	if !decision.Escalate {
 		return fmt.Sprintf("Council-lite not required for %q.", title)
 	}
-	return fmt.Sprintf("Escalate %q to council-lite due to: %s.", title, joinReasonLabels(decision.Reasons))
+	return fmt.Sprintf("Escalate %q to council due to: %s.", title, joinReasonLabels(decision.Reasons))
+}
+
+func RecommendedResolution(decisions []ReviewerDecision) string {
+	counts := map[string]int{
+		"approve": 0,
+		"revise":  0,
+		"reject":  0,
+		"veto":    0,
+	}
+
+	for _, decision := range decisions {
+		key := normalizedRecommendation(decision.Recommendation)
+		if key == "" {
+			continue
+		}
+		counts[key]++
+	}
+
+	if counts["veto"] > 0 {
+		return "reject"
+	}
+
+	best := "revise"
+	bestCount := counts[best]
+	order := []string{"approve", "reject", "revise"}
+	for _, key := range order {
+		if counts[key] > bestCount {
+			best = key
+			bestCount = counts[key]
+		}
+	}
+
+	leaders := 0
+	for _, key := range order {
+		if counts[key] == bestCount && bestCount > 0 {
+			leaders++
+		}
+	}
+	if leaders > 1 {
+		return "revise"
+	}
+
+	return best
 }
 
 func joinReasonLabels(reasons []EscalationReason) string {
@@ -206,6 +250,8 @@ func normalizedRecommendation(value string) string {
 		return "revise"
 	case "reject":
 		return "reject"
+	case "veto":
+		return "veto"
 	default:
 		return ""
 	}

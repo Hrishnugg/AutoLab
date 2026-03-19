@@ -16,8 +16,8 @@ func TestEvaluateEscalatesOnDisagreement(t *testing.T) {
 	if !decision.Escalate {
 		t.Fatalf("expected escalation for disagreement")
 	}
-	if decision.Route != RouteCouncilLite {
-		t.Fatalf("expected route %q, got %q", RouteCouncilLite, decision.Route)
+	if decision.Route != RouteCouncil {
+		t.Fatalf("expected route %q, got %q", RouteCouncil, decision.Route)
 	}
 	assertReason(t, decision, EscalationReasonDisagreement)
 }

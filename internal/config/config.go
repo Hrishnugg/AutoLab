@@ -21,6 +21,8 @@ type Config struct {
 	DiscoveryRunOnStartup          bool
 	ScoutRunLimit                  int
 	ArchitectRunLimit              int
+	ReviewRunLimit                 int
+	CouncilRunLimit                int
 	EngineerDispatchLimit          int
 	EngineerSyncLimit              int
 	MemoryEmbedLimit               int
@@ -49,6 +51,25 @@ type Config struct {
 	OpenAlexHTTPTimeout            time.Duration
 	OpenAlexQuery                  string
 	OpenAlexMaxResults             int
+	EnableGitHubDiscovery          bool
+	GitHubAPIURL                   string
+	GitHubHTTPTimeout              time.Duration
+	GitHubQuery                    string
+	GitHubMaxResults               int
+	GitHubToken                    string
+	EnableHuggingFaceDiscovery     bool
+	HuggingFaceAPIURL              string
+	HuggingFaceHTTPTimeout         time.Duration
+	HuggingFaceQuery               string
+	HuggingFaceMaxResults          int
+	HuggingFaceToken               string
+	OpenAICouncilPrimaryModel      string
+	OpenAICouncilCriticModel       string
+	OpenAICouncilResourceModel     string
+	OpenAICouncilPrimaryReasoning  string
+	OpenAICouncilCriticReasoning   string
+	OpenAICouncilResourceReasoning string
+	OpenAICouncilMaxOutputTokens   int
 	ArxivAPIURL                    string
 	ArxivCategories                []string
 	ArxivMaxResults                int
@@ -88,6 +109,14 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	reviewRunLimit, err := parsePositiveInt("REVIEW_RUN_LIMIT", 10)
+	if err != nil {
+		return Config{}, err
+	}
+	councilRunLimit, err := parsePositiveInt("COUNCIL_RUN_LIMIT", 10)
+	if err != nil {
+		return Config{}, err
+	}
 
 	engineerDispatchLimit, err := parsePositiveInt("ENGINEER_DISPATCH_LIMIT", 10)
 	if err != nil {
@@ -112,12 +141,28 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("parse OPENALEX_HTTP_TIMEOUT: %w", err)
 	}
+	gitHubHTTPTimeout, err := time.ParseDuration(envOrDefault("GITHUB_HTTP_TIMEOUT", "20s"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse GITHUB_HTTP_TIMEOUT: %w", err)
+	}
+	huggingFaceHTTPTimeout, err := time.ParseDuration(envOrDefault("HUGGINGFACE_HTTP_TIMEOUT", "20s"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse HUGGINGFACE_HTTP_TIMEOUT: %w", err)
+	}
 
 	arxivMaxResults, err := parsePositiveInt("ARXIV_MAX_RESULTS", 10)
 	if err != nil {
 		return Config{}, err
 	}
 	openAlexMaxResults, err := parsePositiveInt("OPENALEX_MAX_RESULTS", 10)
+	if err != nil {
+		return Config{}, err
+	}
+	gitHubMaxResults, err := parsePositiveInt("GITHUB_MAX_RESULTS", 10)
+	if err != nil {
+		return Config{}, err
+	}
+	huggingFaceMaxResults, err := parsePositiveInt("HUGGINGFACE_MAX_RESULTS", 10)
 	if err != nil {
 		return Config{}, err
 	}
@@ -157,6 +202,22 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	openAIReviewerMaxOutputTokens, err := parsePositiveInt("OPENAI_REVIEWER_MAX_OUTPUT_TOKENS", 3000)
+	if err != nil {
+		return Config{}, err
+	}
+	openAICouncilPrimaryReasoning, err := parseOpenAIReasoningEffort("OPENAI_COUNCIL_PRIMARY_REASONING_EFFORT", "high")
+	if err != nil {
+		return Config{}, err
+	}
+	openAICouncilCriticReasoning, err := parseOpenAIReasoningEffort("OPENAI_COUNCIL_CRITIC_REASONING_EFFORT", "xhigh")
+	if err != nil {
+		return Config{}, err
+	}
+	openAICouncilResourceReasoning, err := parseOpenAIReasoningEffort("OPENAI_COUNCIL_RESOURCE_REASONING_EFFORT", "high")
+	if err != nil {
+		return Config{}, err
+	}
+	openAICouncilMaxOutputTokens, err := parsePositiveInt("OPENAI_COUNCIL_MAX_OUTPUT_TOKENS", 4000)
 	if err != nil {
 		return Config{}, err
 	}
@@ -203,6 +264,8 @@ func Load() (Config, error) {
 		DiscoveryRunOnStartup:          parseBool("DISCOVERY_RUN_ON_STARTUP", true),
 		ScoutRunLimit:                  scoutRunLimit,
 		ArchitectRunLimit:              architectRunLimit,
+		ReviewRunLimit:                 reviewRunLimit,
+		CouncilRunLimit:                councilRunLimit,
 		EngineerDispatchLimit:          engineerDispatchLimit,
 		EngineerSyncLimit:              engineerSyncLimit,
 		MemoryEmbedLimit:               memoryEmbedLimit,
@@ -231,6 +294,25 @@ func Load() (Config, error) {
 		OpenAlexHTTPTimeout:            openAlexHTTPTimeout,
 		OpenAlexQuery:                  envOrDefault("OPENALEX_QUERY", "artificial intelligence machine learning language model agents multimodal"),
 		OpenAlexMaxResults:             openAlexMaxResults,
+		EnableGitHubDiscovery:          parseBool("ENABLE_GITHUB_DISCOVERY", false),
+		GitHubAPIURL:                   envOrDefault("GITHUB_API_URL", "https://api.github.com/search/repositories"),
+		GitHubHTTPTimeout:              gitHubHTTPTimeout,
+		GitHubQuery:                    envOrDefault("GITHUB_QUERY", "llm agents"),
+		GitHubMaxResults:               gitHubMaxResults,
+		GitHubToken:                    strings.TrimSpace(os.Getenv("GITHUB_TOKEN")),
+		EnableHuggingFaceDiscovery:     parseBool("ENABLE_HUGGINGFACE_DISCOVERY", false),
+		HuggingFaceAPIURL:              envOrDefault("HUGGINGFACE_API_URL", "https://huggingface.co/api/models"),
+		HuggingFaceHTTPTimeout:         huggingFaceHTTPTimeout,
+		HuggingFaceQuery:               envOrDefault("HUGGINGFACE_QUERY", "agent"),
+		HuggingFaceMaxResults:          huggingFaceMaxResults,
+		HuggingFaceToken:               strings.TrimSpace(os.Getenv("HUGGINGFACE_TOKEN")),
+		OpenAICouncilPrimaryModel:      envOrDefault("OPENAI_COUNCIL_PRIMARY_MODEL", envOrDefault("OPENAI_ANALYSIS_MODEL", "gpt-5.4")),
+		OpenAICouncilCriticModel:       envOrDefault("OPENAI_COUNCIL_CRITIC_MODEL", envOrDefault("OPENAI_ANALYSIS_MODEL", "gpt-5.4")),
+		OpenAICouncilResourceModel:     envOrDefault("OPENAI_COUNCIL_RESOURCE_MODEL", envOrDefault("OPENAI_ANALYSIS_MODEL", "gpt-5.4")),
+		OpenAICouncilPrimaryReasoning:  openAICouncilPrimaryReasoning,
+		OpenAICouncilCriticReasoning:   openAICouncilCriticReasoning,
+		OpenAICouncilResourceReasoning: openAICouncilResourceReasoning,
+		OpenAICouncilMaxOutputTokens:   openAICouncilMaxOutputTokens,
 		ArxivAPIURL:                    envOrDefault("ARXIV_API_URL", "https://export.arxiv.org/api/query"),
 		ArxivCategories:                parseCSV(envOrDefault("ARXIV_CATEGORIES", "cs.AI,cs.LG,cs.CL,stat.ML")),
 		ArxivMaxResults:                arxivMaxResults,

@@ -8,10 +8,12 @@ import (
 
 	"github.com/Hrishnugg/AutoLab/internal/architect"
 	"github.com/Hrishnugg/AutoLab/internal/chronicler"
+	"github.com/Hrishnugg/AutoLab/internal/council"
 	"github.com/Hrishnugg/AutoLab/internal/engineer"
 	"github.com/Hrishnugg/AutoLab/internal/ingest"
 	"github.com/Hrishnugg/AutoLab/internal/manifests"
 	"github.com/Hrishnugg/AutoLab/internal/memory"
+	"github.com/Hrishnugg/AutoLab/internal/reviewer"
 	"github.com/Hrishnugg/AutoLab/internal/scout"
 )
 
@@ -19,6 +21,8 @@ func TestDiscoveryLoopRunCycle(t *testing.T) {
 	arxiv := &fakeArxivSyncer{}
 	scoutRunner := &fakeScoutRunner{}
 	architectRunner := &fakeArchitectRunner{}
+	reviewerRunner := &fakeReviewerRunner{}
+	councilRunner := &fakeCouncilRunner{}
 	engineerDispatcher := &fakeEngineerDispatcher{}
 	engineerSyncer := &fakeEngineerSyncer{}
 	chroniclerRunner := &fakeChroniclerRunner{}
@@ -31,6 +35,8 @@ func TestDiscoveryLoopRunCycle(t *testing.T) {
 		nil,
 		scoutRunner,
 		architectRunner,
+		reviewerRunner,
+		councilRunner,
 		engineerDispatcher,
 		engineerSyncer,
 		chroniclerRunner,
@@ -40,6 +46,8 @@ func TestDiscoveryLoopRunCycle(t *testing.T) {
 		false,
 		10,
 		5,
+		4,
+		3,
 		3,
 		7,
 		11,
@@ -57,6 +65,12 @@ func TestDiscoveryLoopRunCycle(t *testing.T) {
 	}
 	if architectRunner.calls != 1 {
 		t.Fatalf("expected architect runner to be called once, got %d", architectRunner.calls)
+	}
+	if reviewerRunner.calls != 1 {
+		t.Fatalf("expected reviewer runner to be called once, got %d", reviewerRunner.calls)
+	}
+	if councilRunner.calls != 1 {
+		t.Fatalf("expected council runner to be called once, got %d", councilRunner.calls)
 	}
 	if engineerDispatcher.calls != 1 {
 		t.Fatalf("expected engineer dispatcher to be called once, got %d", engineerDispatcher.calls)
@@ -100,6 +114,24 @@ type fakeArchitectRunner struct {
 func (f *fakeArchitectRunner) Run(context.Context, architect.RunRequest) (architect.RunResult, error) {
 	f.calls++
 	return architect.RunResult{Processed: 1, Proposed: 1}, nil
+}
+
+type fakeReviewerRunner struct {
+	calls int
+}
+
+func (f *fakeReviewerRunner) Run(context.Context, reviewer.RunRequest) (reviewer.RunResult, error) {
+	f.calls++
+	return reviewer.RunResult{Processed: 1, ReviewsCreated: 3}, nil
+}
+
+type fakeCouncilRunner struct {
+	calls int
+}
+
+func (f *fakeCouncilRunner) Run(context.Context, council.RunRequest) (council.RunResult, error) {
+	f.calls++
+	return council.RunResult{Processed: 1, Resolved: 1}, nil
 }
 
 type fakeEngineerDispatcher struct {

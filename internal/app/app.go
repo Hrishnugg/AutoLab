@@ -14,12 +14,15 @@ import (
 
 	"github.com/Hrishnugg/AutoLab/internal/architect"
 	"github.com/Hrishnugg/AutoLab/internal/chronicler"
+	"github.com/Hrishnugg/AutoLab/internal/council"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Hrishnugg/AutoLab/internal/api"
 	"github.com/Hrishnugg/AutoLab/internal/automation"
 	"github.com/Hrishnugg/AutoLab/internal/config"
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources"
+	githubsource "github.com/Hrishnugg/AutoLab/internal/discoverysources/github"
+	"github.com/Hrishnugg/AutoLab/internal/discoverysources/huggingface"
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources/openalex"
 	"github.com/Hrishnugg/AutoLab/internal/engineer"
 	"github.com/Hrishnugg/AutoLab/internal/fulltext"
@@ -58,6 +61,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	var scoutRunner scout.Runner
 	var architectRunner architect.Runner
 	var reviewerRunner reviewer.Runner
+	var councilRunner council.Runner
 	var engineerDispatcher engineer.Dispatcher
 	var engineerSyncer engineer.Syncer
 	var engineerReader engineer.Reader
@@ -126,6 +130,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		scoutRunner = scout.NewService(logger, researchStore, analysisProvider)
 		architectRunner = architect.NewService(logger, researchStore, analysisProvider)
 		reviewerRunner = reviewer.NewService(logger, researchStore, analysisProvider)
+		councilRunner = newCouncilService(logger, researchStore, cfg)
 		engineerService := engineer.NewService(logger, researchStore, providerRegistry, artifactStore, engineer.ServiceConfig{
 			WorkspacesDir:                cfg.WorkspacesDir,
 			DefaultProvider:              cfg.DefaultComputeProvider,
@@ -144,22 +149,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		memoryService := memory.NewService(researchStore)
 		memoryEmbedder = memoryService
 		memorySearcher = memoryService
-		if cfg.EnableOpenAlexDiscovery {
-			openAlexClient := openalex.NewClient(cfg.OpenAlexAPIURL, cfg.OpenAlexHTTPTimeout)
-			discoverySourceSyncer = discoverysources.NewService(
-				logger,
-				researchStore,
-				"paper",
-				"ai_ml",
-				map[string]discoverysources.DiscoverRequest{
-					"openalex": {
-						Query:      cfg.OpenAlexQuery,
-						MaxResults: cfg.OpenAlexMaxResults,
-					},
-				},
-				openAlexClient,
-			)
-		}
+		discoverySourceSyncer = buildDiscoverySourceSyncer(logger, researchStore, cfg)
 		jobManager = jobs.NewManager(logger, researchStore)
 		if scoutRunner != nil {
 			jobManager.Register("scout", func(ctx context.Context, payload json.RawMessage) (any, error) {
@@ -194,6 +184,17 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 				return reviewerRunner.Run(ctx, request)
 			})
 		}
+		if councilRunner != nil {
+			jobManager.Register("council", func(ctx context.Context, payload json.RawMessage) (any, error) {
+				var request council.RunRequest
+				if len(payload) > 0 {
+					if err := json.Unmarshal(payload, &request); err != nil {
+						return nil, err
+					}
+				}
+				return councilRunner.Run(ctx, request)
+			})
+		}
 		backgroundJobs = append(backgroundJobs, jobManager.Run)
 		if cfg.EnableBackgroundJobs {
 			discoveryLoop := automation.NewDiscoveryLoop(
@@ -202,6 +203,8 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 				discoverySourceSyncer,
 				scoutRunner,
 				architectRunner,
+				reviewerRunner,
+				councilRunner,
 				engineerDispatcher,
 				engineerSyncer,
 				chroniclerRunner,
@@ -211,6 +214,8 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 				cfg.DiscoveryRunOnStartup,
 				cfg.ScoutRunLimit,
 				cfg.ArchitectRunLimit,
+				cfg.ReviewRunLimit,
+				cfg.CouncilRunLimit,
 				cfg.EngineerDispatchLimit,
 				cfg.EngineerSyncLimit,
 				cfg.MemoryEmbedLimit,
@@ -221,7 +226,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 
 	handler := api.NewHandler(logger, func(ctx context.Context) error {
 		return postgres.Ready(ctx, db)
-	}, db, arxivSyncer, discoverySourceSyncer, fullTextHydrator, researchStore, scoutRunner, architectRunner, reviewerRunner, engineerDispatcher, engineerSyncer, engineerReader, engineerController, chroniclerRunner, manifestRebuilder, memoryEmbedder, memorySearcher, jobManager)
+	}, db, arxivSyncer, discoverySourceSyncer, fullTextHydrator, researchStore, scoutRunner, architectRunner, reviewerRunner, councilRunner, engineerDispatcher, engineerSyncer, engineerReader, engineerController, chroniclerRunner, manifestRebuilder, memoryEmbedder, memorySearcher, jobManager)
 
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
@@ -236,6 +241,113 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		server:         server,
 		backgroundJobs: backgroundJobs,
 	}, nil
+}
+
+func buildDiscoverySourceSyncer(logger *slog.Logger, researchStore *research.Store, cfg config.Config) discoverysources.DefaultSyncer {
+	sources := make([]discoverysources.Source, 0, 3)
+	defaultRequests := map[string]discoverysources.DiscoverRequest{}
+
+	if cfg.EnableOpenAlexDiscovery {
+		sources = append(sources, openalex.NewClient(cfg.OpenAlexAPIURL, cfg.OpenAlexHTTPTimeout))
+		defaultRequests["openalex"] = discoverysources.DiscoverRequest{
+			Query:      cfg.OpenAlexQuery,
+			MaxResults: cfg.OpenAlexMaxResults,
+		}
+	}
+	if cfg.EnableGitHubDiscovery {
+		sources = append(sources, githubsource.NewClient(cfg.GitHubAPIURL, cfg.GitHubToken, cfg.GitHubHTTPTimeout))
+		defaultRequests["github"] = discoverysources.DiscoverRequest{
+			Query:      cfg.GitHubQuery,
+			MaxResults: cfg.GitHubMaxResults,
+		}
+	}
+	if cfg.EnableHuggingFaceDiscovery {
+		sources = append(sources, huggingface.NewClient(cfg.HuggingFaceAPIURL, cfg.HuggingFaceToken, cfg.HuggingFaceHTTPTimeout))
+		defaultRequests["huggingface"] = discoverysources.DiscoverRequest{
+			Query:               cfg.HuggingFaceQuery,
+			MaxResults:          cfg.HuggingFaceMaxResults,
+			DisableDefaultSince: true,
+		}
+	}
+	if len(sources) == 0 {
+		return nil
+	}
+
+	return discoverysources.NewService(logger, researchStore, "paper", "ai_ml", defaultRequests, sources...)
+}
+
+func newCouncilService(logger *slog.Logger, researchStore *research.Store, cfg config.Config) council.Runner {
+	members := make([]council.Member, 0, 3)
+
+	if cfg.OpenAIAPIKey != "" {
+		members = append(members,
+			council.Member{
+				Role:        "council_chair",
+				PrimaryAxis: "governance",
+				Analyzer: providers.NewNamedOpenAIAnalysisProvider(
+					"openai-council-primary",
+					cfg.OpenAIAPIKey,
+					cfg.OpenAIAPIBaseURL,
+					cfg.OpenAICouncilPrimaryModel,
+					cfg.OpenAIAnalysisTimeout,
+					providers.OpenAIAnalysisPolicy{
+						ReviewerReasoningEffort:  cfg.OpenAICouncilPrimaryReasoning,
+						ReviewerMaxOutputTokens:  cfg.OpenAICouncilMaxOutputTokens,
+						ScoutReasoningEffort:     cfg.OpenAIScoutReasoningEffort,
+						ArchitectReasoningEffort: cfg.OpenAIArchitectReasoningEffort,
+						ScoutMaxOutputTokens:     cfg.OpenAIScoutMaxOutputTokens,
+						ArchitectMaxOutputTokens: cfg.OpenAIArchitectMaxOutputTokens,
+					},
+				),
+			},
+			council.Member{
+				Role:        "contrarian_councilor",
+				PrimaryAxis: "failure_modes",
+				Analyzer: providers.NewNamedOpenAIAnalysisProvider(
+					"openai-council-critic",
+					cfg.OpenAIAPIKey,
+					cfg.OpenAIAPIBaseURL,
+					cfg.OpenAICouncilCriticModel,
+					cfg.OpenAIAnalysisTimeout,
+					providers.OpenAIAnalysisPolicy{
+						ReviewerReasoningEffort:  cfg.OpenAICouncilCriticReasoning,
+						ReviewerMaxOutputTokens:  cfg.OpenAICouncilMaxOutputTokens,
+						ScoutReasoningEffort:     cfg.OpenAIScoutReasoningEffort,
+						ArchitectReasoningEffort: cfg.OpenAIArchitectReasoningEffort,
+						ScoutMaxOutputTokens:     cfg.OpenAIScoutMaxOutputTokens,
+						ArchitectMaxOutputTokens: cfg.OpenAIArchitectMaxOutputTokens,
+					},
+				),
+			},
+			council.Member{
+				Role:        "resource_governor",
+				PrimaryAxis: "resource_allocation",
+				Analyzer: providers.NewNamedOpenAIAnalysisProvider(
+					"openai-council-resource",
+					cfg.OpenAIAPIKey,
+					cfg.OpenAIAPIBaseURL,
+					cfg.OpenAICouncilResourceModel,
+					cfg.OpenAIAnalysisTimeout,
+					providers.OpenAIAnalysisPolicy{
+						ReviewerReasoningEffort:  cfg.OpenAICouncilResourceReasoning,
+						ReviewerMaxOutputTokens:  cfg.OpenAICouncilMaxOutputTokens,
+						ScoutReasoningEffort:     cfg.OpenAIScoutReasoningEffort,
+						ArchitectReasoningEffort: cfg.OpenAIArchitectReasoningEffort,
+						ScoutMaxOutputTokens:     cfg.OpenAIScoutMaxOutputTokens,
+						ArchitectMaxOutputTokens: cfg.OpenAIArchitectMaxOutputTokens,
+					},
+				),
+			},
+		)
+	} else {
+		members = append(members,
+			council.Member{Role: "council_chair", PrimaryAxis: "governance", Analyzer: providers.NewNamedMockAnalysisProvider("mock-council-primary")},
+			council.Member{Role: "contrarian_councilor", PrimaryAxis: "failure_modes", Analyzer: providers.NewNamedMockAnalysisProvider("mock-council-critic")},
+			council.Member{Role: "resource_governor", PrimaryAxis: "resource_allocation", Analyzer: providers.NewNamedMockAnalysisProvider("mock-council-resource")},
+		)
+	}
+
+	return council.NewService(logger, researchStore, members...)
 }
 
 func (a *App) Run(ctx context.Context) error {

@@ -14,8 +14,10 @@ The repository currently has:
   - extracted `full_text` `source_documents`
 - first Scout layer with persisted `scout_findings`
 - first-pass `taste_scores`
+- durable async planning jobs backed by `workflow_runs`
+- role-specific GPT-5.4 reasoning policy for Scout, Architect, and Reviewer
 - Architect draft proposal generation with thread creation/reuse
-- reviewer pass with proposal reviews and manual approval endpoint
+- reviewer pass with proposal reviews, direct resolution, and Council escalation when needed
 - Engineer V1.5 with:
   - pre-launch experiment/run persistence
   - per-run workspaces under `.data/workspaces`
@@ -23,13 +25,28 @@ The repository currently has:
   - `local_python` execution for lightweight runs
   - Modal promotion path for heavier runs
   - run-spec validation with original vs resolved specs
+  - launch recovery for stuck pre-provider runs
   - richer run artifacts (`workspace_manifest`, `run_summary`, `metrics_json`, `stdout_log`, `stderr_log`, `patch_bundle`)
   - cancel/pause/detail experiment APIs
 - Chronicler report generation plus global manifest rebuild
 - memory chunking plus retrieval across papers and reports
-- provider-backed Scout/Architect/Reviewer analysis contracts
+- provider-backed Scout/Architect/Reviewer/Council analysis contracts
 - persisted `prompt_versions` and `llm_runs` traces for provider-backed planning calls
-- internal read APIs for inbox, scout findings, proposals, experiments, and manifests
+- active multi-source discovery sync for OpenAlex, GitHub, and Hugging Face, plus web-search scaffolding
+- live-validated OpenAI + Modal smoke path across the full internal loop
+- internal read APIs for inbox, scout findings, proposals, council votes/escalations, experiments, and manifests
+
+## Progress Snapshot
+
+- Practical V1 core-loop progress: about `85-90%`
+- Practical V1 productization/hardening progress: about `65-75%`
+- Final-vision progress: about `40-45%`
+
+Interpretation:
+
+- the internal research loop is now real and has been exercised live
+- the main remaining V1 work is product surface, Scout swarm depth, memory depth, and ops hardening
+- the largest remaining final-vision gaps are deeper Council governance, taste maturity, scout-swarm behavior, and self-improvement
 
 ## V1 Goal
 
@@ -47,30 +64,31 @@ V1 is complete when the system can run a usable internal research loop:
 
 ### Next Up
 
-1. replace the mock analysis provider with a real document-capable provider in the active Scout/Architect/Reviewer flow
-2. expand Scout beyond inbox triage into multi-source subagent discovery
-3. harden Modal with a real production integration and remote artifact sync
-4. build internal dashboard views for inbox, findings, proposals, runs, manifests, and LLM traces
-5. generate richer working-memory manifests from retrieval context
-6. improve run cost accounting and operator controls beyond basic cancel/pause
+1. build the internal dashboard for inbox, findings, proposals, experiments, manifests, and LLM traces
+2. deepen Scout from active multi-source sync into real source-specialized subagents
+3. harden the multi-model Council path with stronger disagreement handling and resource governance
+4. generate richer working-memory manifests at thread and proposal scope
+5. improve run cost accounting, remote artifact sync, and operator controls
+6. add taste calibration and backtesting jobs
 
 ## Remaining Work For V1
 
 ### Discovery
 
-- multi-source ingestion beyond Arxiv
-- Scout-driven hydration recommendations
+- deepen non-Arxiv discovery sources in the live loop
+- Scout-driven hydration recommendations tied to source-specific discovery
 - LLM-backed Scout subagents working in parallel by topic/source
 
 ### Taste
 
-- first-class `taste_scores`
-- score versioning and calibration
+- score calibration
 - retrospective and backtesting jobs
+- convergence detection and monitoring
 
 ### Planning
 
 - proposal revision loop
+- richer multi-model council workflow beyond the initial live path
 - richer reviewer/council UX
 - approval queue UI
 - prompt/version management UI for provider-backed planning
@@ -78,14 +96,14 @@ V1 is complete when the system can run a usable internal research loop:
 ### Execution
 
 - richer experiment templates and template catalog growth
-- production Modal integration and remote artifact ingestion
+- stronger remote artifact ingestion and sync from Modal
 - stronger run logs and cost accounting
 - more advanced operator controls
 
 ### Memory
 
 - deeper retrieval ranking over papers and reports
-- working memory manifest generation
+- working memory manifest generation at thread/proposal scope
 
 ### Reporting
 
@@ -117,7 +135,6 @@ The final system goes beyond V1 into a continuously running autonomous research 
 
 ### Governance
 
-- full multi-model Council
 - disagreement rounds
 - veto logic
 - resource allocator
@@ -152,9 +169,9 @@ The final system goes beyond V1 into a continuously running autonomous research 
 
 The fastest path remains:
 
-1. finish autonomous discovery loop
-2. build approval flow
-3. harden Engineer execution and remote promotion
-4. build retrieval + richer memory
-5. then add Council/taste maturity
+1. build the operator dashboard
+2. deepen active multi-source Scout discovery into source-specialized subagents
+3. mature the Council path with stronger disagreement and allocation logic
+4. deepen working-memory manifests and retrieval shaping
+5. add taste calibration/backtesting
 6. then add safe self-improvement

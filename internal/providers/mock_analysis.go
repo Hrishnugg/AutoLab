@@ -7,7 +7,9 @@ import (
 	"strings"
 )
 
-type MockAnalysisProvider struct{}
+type MockAnalysisProvider struct {
+	name string
+}
 
 type analysisProfile struct {
 	Key      string
@@ -24,11 +26,19 @@ var mockAnalysisProfiles = []analysisProfile{
 }
 
 func NewMockAnalysisProvider() *MockAnalysisProvider {
-	return &MockAnalysisProvider{}
+	return NewNamedMockAnalysisProvider("mock")
+}
+
+func NewNamedMockAnalysisProvider(name string) *MockAnalysisProvider {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = "mock"
+	}
+	return &MockAnalysisProvider{name: name}
 }
 
 func (p *MockAnalysisProvider) Name() string {
-	return "mock"
+	return p.name
 }
 
 func (p *MockAnalysisProvider) AnalyzeResearchItem(_ context.Context, req ScoutAnalysisRequest) (ScoutAssessment, error) {
@@ -270,6 +280,16 @@ func (p *MockAnalysisProvider) ReviewProposal(_ context.Context, req ProposalRev
 	default:
 		score += req.TasteScore * 0.20
 	}
+	if strings.EqualFold(strings.TrimSpace(req.DeliberationStage), "council") {
+		score += 4
+		escalationText := strings.ToLower(strings.Join(req.EscalationReasons, " "))
+		if strings.Contains(escalationText, "high_risk") {
+			score -= 12
+		}
+		if strings.Contains(escalationText, "high_cost") {
+			score -= 8
+		}
+	}
 
 	axisScore := round2(math.Min(96, score))
 	recommendation := reviewRecommendation(axisScore)
@@ -283,6 +303,16 @@ func (p *MockAnalysisProvider) ReviewProposal(_ context.Context, req ProposalRev
 		req.TasteScore,
 		req.HasFullText,
 	)
+	if strings.EqualFold(strings.TrimSpace(req.DeliberationStage), "council") {
+		summary = fmt.Sprintf(
+			"%s cast a council vote on %q. Score %.2f with recommendation %s. Escalation reasons: %s.",
+			req.ReviewerRole,
+			req.ProposalTitle,
+			axisScore,
+			recommendation,
+			strings.Join(req.EscalationReasons, ", "),
+		)
+	}
 
 	return ProposalReviewResult{
 		Recommendation: recommendation,

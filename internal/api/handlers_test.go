@@ -23,7 +23,7 @@ func TestHealthz(t *testing.T) {
 		testLogger(),
 		nil,
 		nil, nil, nil, nil, nil, nil, nil, nil,
-		nil, nil, nil, nil,
+		nil, nil, nil, nil, nil,
 		nil, nil, nil, nil, nil,
 	)
 
@@ -44,7 +44,7 @@ func TestReadyzReturnsServiceUnavailableWhenCheckFails(t *testing.T) {
 			return context.DeadlineExceeded
 		},
 		nil, nil, nil, nil, nil, nil, nil, nil,
-		nil, nil, nil, nil,
+		nil, nil, nil, nil, nil,
 		nil, nil, nil, nil, nil,
 	)
 
@@ -89,7 +89,8 @@ func TestGetExperimentReturnsDetail(t *testing.T) {
 	handler := NewHandler(
 		testLogger(),
 		nil,
-		nil, nil, nil, nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil,
+		nil, nil, nil, nil,
 		nil, nil,
 		stubEngineerReader{
 			detail: research.ExperimentDetail{
@@ -115,8 +116,7 @@ func TestGetExperimentReturnsDetail(t *testing.T) {
 				}},
 			},
 		},
-		nil,
-		nil, nil, nil, nil,
+		nil, nil, nil, nil, nil,
 		nil,
 	)
 
@@ -134,7 +134,8 @@ func TestPauseExperimentReturnsConflictWhenUnsupported(t *testing.T) {
 	handler := NewHandler(
 		testLogger(),
 		nil,
-		nil, nil, nil, nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil,
+		nil, nil, nil, nil,
 		nil, nil, nil,
 		stubEngineerController{pauseErr: providers.ErrPauseUnsupported},
 		nil, nil, nil, nil, nil,
@@ -172,7 +173,7 @@ func TestRunScoutReturnsAsyncJob(t *testing.T) {
 		nil,
 		nil, nil, nil, nil, nil,
 		stubScoutRunner{result: scout.RunResult{Processed: 1, Triaged: 1}},
-		nil, nil,
+		nil, nil, nil,
 		nil, nil, nil, nil,
 		nil, nil, nil, nil,
 		jobManager,
@@ -218,7 +219,7 @@ func TestRunScoutDefaultsToSynchronousExecution(t *testing.T) {
 		nil,
 		nil, nil, nil, nil, nil,
 		stubScoutRunner{result: scout.RunResult{Processed: 1, Triaged: 1}},
-		nil, nil,
+		nil, nil, nil,
 		nil, nil, nil, nil,
 		nil, nil, nil, nil,
 		jobs.NewManager(testLogger()),
@@ -269,7 +270,7 @@ func TestGetJobReturnsSnapshot(t *testing.T) {
 		testLogger(),
 		nil,
 		nil, nil, nil, nil, nil, nil, nil, nil,
-		nil, nil, nil, nil,
+		nil, nil, nil, nil, nil,
 		nil, nil, nil, nil,
 		jobManager,
 	)
@@ -290,7 +291,7 @@ func TestGetJobReturnsServerErrorWhenPersistentStoreFails(t *testing.T) {
 		testLogger(),
 		nil,
 		nil, nil, nil, nil, nil, nil, nil, nil,
-		nil, nil, nil, nil,
+		nil, nil, nil, nil, nil,
 		nil, nil, nil, nil,
 		jobManager,
 	)
@@ -311,7 +312,7 @@ func TestListJobsReturnsServerErrorWhenPersistentStoreFails(t *testing.T) {
 		testLogger(),
 		nil,
 		nil, nil, nil, nil, nil, nil, nil, nil,
-		nil, nil, nil, nil,
+		nil, nil, nil, nil, nil,
 		nil, nil, nil, nil,
 		jobManager,
 	)

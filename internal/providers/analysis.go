@@ -115,6 +115,10 @@ type ProposalReviewRequest struct {
 	FullTextSnippet      string
 	ReviewerRole         string
 	PrimaryAxis          string
+	DeliberationStage    string
+	EscalationSummary    string
+	EscalationReasons    []string
+	PriorReviewSummary   string
 }
 
 type ProposalReviewResult struct {

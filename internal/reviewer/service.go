@@ -146,12 +146,17 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 			result.CouncilEscalations++
 			result.CouncilProposalIDs = append(result.CouncilProposalIDs, candidate.ProposalID)
 			s.logger.Info(
-				"reviewer escalated proposal to council-lite",
+				"reviewer escalated proposal to council",
 				"proposal_id", candidate.ProposalID,
 				"proposal_title", candidate.ProposalTitle,
 				"reasons", councilDecision.Reasons,
 				"summary", councilDecision.Summary,
 			)
+		} else {
+			status, approvedBy := reviewerResolutionStatus(reviewParamsByCandidate)
+			if err := s.research.UpdateProposalStatus(ctx, candidate.ProposalID, status, approvedBy); err != nil {
+				return RunResult{}, fmt.Errorf("apply reviewer resolution to proposal %s: %w", candidate.ProposalID, err)
+			}
 		}
 
 		result.ProposalsUpdated++
@@ -416,6 +421,25 @@ func councilDecisionForCandidate(candidate research.ProposalReviewCandidate, rev
 	}
 
 	return policy.Evaluate(evidence)
+}
+
+func reviewerResolutionStatus(reviews []research.UpsertProposalReviewParams) (string, *string) {
+	decisions := make([]council.ReviewerDecision, 0, len(reviews))
+	for _, review := range reviews {
+		decisions = append(decisions, council.ReviewerDecision{
+			Recommendation: review.Recommendation,
+		})
+	}
+
+	switch council.RecommendedResolution(decisions) {
+	case "approve":
+		approvedBy := "reviewer"
+		return "approved", &approvedBy
+	case "reject":
+		return "rejected", nil
+	default:
+		return "draft", nil
+	}
 }
 
 func estimateProposalBudget(raw json.RawMessage) int64 {

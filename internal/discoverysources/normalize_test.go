@@ -4,6 +4,7 @@ import "testing"
 
 func TestBuildResearchParams(t *testing.T) {
 	item := Item{
+		Kind:         "paper",
 		Source:       "openalex",
 		ExternalID:   "W123",
 		Title:        "Test Paper",
@@ -38,6 +39,32 @@ func TestBuildResearchParams(t *testing.T) {
 	}
 	if docParams.TokenCount == 0 {
 		t.Fatalf("expected token count > 0")
+	}
+}
+
+func TestBuildResearchParamsUsesItemKindForDocumentContentType(t *testing.T) {
+	item := Item{
+		Kind:         "repo",
+		Source:       "github",
+		ExternalID:   "123",
+		Title:        "Test Repo",
+		Summary:      "Repository summary.",
+		CanonicalURL: "https://github.com/example/repo",
+	}
+
+	itemParams, docParams, err := BuildResearchParams(item, "paper", "ai_ml")
+	if err != nil {
+		t.Fatalf("BuildResearchParams returned error: %v", err)
+	}
+
+	if itemParams.Kind != "repo" {
+		t.Fatalf("unexpected kind: %q", itemParams.Kind)
+	}
+	if docParams.ContentType != "readme" {
+		t.Fatalf("unexpected content type: %q", docParams.ContentType)
+	}
+	if docParams.StorageURI == "" || docParams.StorageURI == "inline://github/123/abstract/" {
+		t.Fatalf("expected readme storage uri, got %q", docParams.StorageURI)
 	}
 }
 

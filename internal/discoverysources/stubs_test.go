@@ -3,6 +3,8 @@ package discoverysources_test
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -12,17 +14,41 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources/websearch"
 )
 
-func TestStubSourcesReturnNotImplemented(t *testing.T) {
+func TestWebSearchSourceReturnsNotImplemented(t *testing.T) {
+	source := websearch.NewClient("", time.Second)
+	result, err := source.Discover(context.Background(), discoverysources.DiscoverRequest{})
+	if !errors.Is(err, discoverysources.ErrNotImplemented) {
+		t.Fatalf("expected ErrNotImplemented for %s, got %v", source.Name(), err)
+	}
+	if result.Source != source.Name() {
+		t.Fatalf("expected source name %q, got %q", source.Name(), result.Source)
+	}
+}
+
+func TestHTTPDiscoverySourcesConstructAndRespond(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/github":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"items":[]}`))
+		case "/hf":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
 	sources := []discoverysources.Source{
-		githubsource.NewClient("", time.Second),
-		huggingface.NewClient("", time.Second),
-		websearch.NewClient("", time.Second),
+		githubsource.NewClient(server.URL+"/github", "", time.Second),
+		huggingface.NewClient(server.URL+"/hf", "", time.Second),
 	}
 
 	for _, source := range sources {
-		result, err := source.Discover(context.Background(), discoverysources.DiscoverRequest{})
-		if !errors.Is(err, discoverysources.ErrNotImplemented) {
-			t.Fatalf("expected ErrNotImplemented for %s, got %v", source.Name(), err)
+		result, err := source.Discover(context.Background(), discoverysources.DiscoverRequest{Query: "agents"})
+		if err != nil {
+			t.Fatalf("expected %s discover to succeed, got %v", source.Name(), err)
 		}
 		if result.Source != source.Name() {
 			t.Fatalf("expected source name %q, got %q", source.Name(), result.Source)

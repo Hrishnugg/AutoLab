@@ -8,11 +8,13 @@ import (
 
 	"github.com/Hrishnugg/AutoLab/internal/architect"
 	"github.com/Hrishnugg/AutoLab/internal/chronicler"
+	"github.com/Hrishnugg/AutoLab/internal/council"
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources"
 	"github.com/Hrishnugg/AutoLab/internal/engineer"
 	"github.com/Hrishnugg/AutoLab/internal/ingest"
 	"github.com/Hrishnugg/AutoLab/internal/manifests"
 	"github.com/Hrishnugg/AutoLab/internal/memory"
+	"github.com/Hrishnugg/AutoLab/internal/reviewer"
 	"github.com/Hrishnugg/AutoLab/internal/scout"
 )
 
@@ -22,6 +24,8 @@ type DiscoveryLoop struct {
 	sourceSyncer          discoverysources.DefaultSyncer
 	scoutRunner           scout.Runner
 	architect             architect.Runner
+	reviewer              reviewer.Runner
+	council               council.Runner
 	engineerDispatch      engineer.Dispatcher
 	engineerSync          engineer.Syncer
 	chronicler            chronicler.Runner
@@ -31,6 +35,8 @@ type DiscoveryLoop struct {
 	runOnStartup          bool
 	scoutLimit            int
 	architectLimit        int
+	reviewLimit           int
+	councilLimit          int
 	engineerDispatchLimit int
 	engineerSyncLimit     int
 	memoryEmbedLimit      int
@@ -42,6 +48,8 @@ func NewDiscoveryLoop(
 	sourceSyncer discoverysources.DefaultSyncer,
 	scoutRunner scout.Runner,
 	architectRunner architect.Runner,
+	reviewerRunner reviewer.Runner,
+	councilRunner council.Runner,
 	engineerDispatcher engineer.Dispatcher,
 	engineerSyncer engineer.Syncer,
 	chroniclerRunner chronicler.Runner,
@@ -51,6 +59,8 @@ func NewDiscoveryLoop(
 	runOnStartup bool,
 	scoutLimit int,
 	architectLimit int,
+	reviewLimit int,
+	councilLimit int,
 	engineerDispatchLimit int,
 	engineerSyncLimit int,
 	memoryEmbedLimit int,
@@ -61,6 +71,8 @@ func NewDiscoveryLoop(
 		sourceSyncer:          sourceSyncer,
 		scoutRunner:           scoutRunner,
 		architect:             architectRunner,
+		reviewer:              reviewerRunner,
+		council:               councilRunner,
 		engineerDispatch:      engineerDispatcher,
 		engineerSync:          engineerSyncer,
 		chronicler:            chroniclerRunner,
@@ -70,6 +82,8 @@ func NewDiscoveryLoop(
 		runOnStartup:          runOnStartup,
 		scoutLimit:            scoutLimit,
 		architectLimit:        architectLimit,
+		reviewLimit:           reviewLimit,
+		councilLimit:          councilLimit,
 		engineerDispatchLimit: engineerDispatchLimit,
 		engineerSyncLimit:     engineerSyncLimit,
 		memoryEmbedLimit:      memoryEmbedLimit,
@@ -77,12 +91,14 @@ func NewDiscoveryLoop(
 }
 
 func (d *DiscoveryLoop) Run(ctx context.Context) {
-	if d.arxivSyncer == nil || d.scoutRunner == nil || d.architect == nil || d.engineerDispatch == nil || d.engineerSync == nil || d.chronicler == nil || d.manifestRebuild == nil || d.memoryEmbed == nil || d.interval <= 0 {
+	if d.arxivSyncer == nil || d.scoutRunner == nil || d.architect == nil || d.reviewer == nil || d.council == nil || d.engineerDispatch == nil || d.engineerSync == nil || d.chronicler == nil || d.manifestRebuild == nil || d.memoryEmbed == nil || d.interval <= 0 {
 		d.logger.Warn(
 			"background discovery loop disabled",
 			"has_arxiv_syncer", d.arxivSyncer != nil,
 			"has_scout_runner", d.scoutRunner != nil,
 			"has_architect_runner", d.architect != nil,
+			"has_reviewer_runner", d.reviewer != nil,
+			"has_council_runner", d.council != nil,
 			"has_engineer_dispatcher", d.engineerDispatch != nil,
 			"has_engineer_syncer", d.engineerSync != nil,
 			"has_chronicler_runner", d.chronicler != nil,
@@ -154,6 +170,18 @@ func (d *DiscoveryLoop) runCycle(ctx context.Context) error {
 		return fmt.Errorf("architect run: %w", err)
 	}
 
+	reviewResult, err := d.reviewer.Run(ctx, reviewer.RunRequest{Limit: d.reviewLimit})
+	if err != nil {
+		d.logger.Error("discovery cycle review run failed", "error", err)
+		return fmt.Errorf("review run: %w", err)
+	}
+
+	councilResult, err := d.council.Run(ctx, council.RunRequest{Limit: d.councilLimit})
+	if err != nil {
+		d.logger.Error("discovery cycle council run failed", "error", err)
+		return fmt.Errorf("council run: %w", err)
+	}
+
 	engineerDispatchResult, err := d.engineerDispatch.Dispatch(ctx, engineer.DispatchRequest{Limit: d.engineerDispatchLimit})
 	if err != nil {
 		d.logger.Error("discovery cycle engineer dispatch failed", "error", err)
@@ -198,6 +226,10 @@ func (d *DiscoveryLoop) runCycle(ctx context.Context) error {
 		"scout_triaged", scoutResult.Triaged,
 		"architect_processed", architectResult.Processed,
 		"architect_proposed", architectResult.Proposed,
+		"review_processed", reviewResult.Processed,
+		"review_escalations", reviewResult.CouncilEscalations,
+		"council_processed", councilResult.Processed,
+		"council_resolved", councilResult.Resolved,
 		"engineer_dispatched", engineerDispatchResult.Dispatched,
 		"engineer_synced", engineerSyncResult.Processed,
 		"reports_published", chroniclerResult.Published,

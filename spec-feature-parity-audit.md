@@ -1,6 +1,6 @@
 # Spec Feature Parity Audit
 
-Date: 2026-03-16
+Date: 2026-03-17
 Source of truth: `automated-research-lab-spec.md`
 Audit target: current implementation on `main`
 
@@ -13,44 +13,48 @@ Audit target: current implementation on `main`
 
 ## Executive Summary
 
-AutoLab has solid v1 foundations, but it is not yet at full feature parity with the product spec.
+AutoLab now has a live-validated v1 backbone, but it is not yet at full feature parity with the product spec.
 
 What is already strong:
 
 - Go control plane, Postgres schema, local Docker stack, and background orchestration loop
 - inbox ingestion from Arxiv with selective PDF hydration and full-text extraction
-- the first full internal loop: Scout -> Architect -> Reviewer/manual approval -> Engineer -> Chronicler -> Manifest -> Memory
+- the first full internal loop: Scout -> Architect -> Reviewer/Council -> Engineer -> Chronicler -> Manifest -> Memory
 - provider-backed planning calls with persisted traces
 - Engineer workspaces, local Python execution, and Modal sandbox support
+- durable workflow-backed async planning jobs
+- reviewer resolution plus a real Council workflow with persisted escalation and votes
+- active multi-source discovery sync for OpenAlex, GitHub, and Hugging Face, with web-search scaffolding
+- a live GPT-5.4 plus Modal smoke path that completed end to end
 - retrieval memory over papers and reports
 
 What is still materially below spec:
 
-- no real Council layer yet
-- no multi-model governance or disagreement-driven deliberation
+- no full strategic Council layer yet
+- no deeper disagreement rounds or resource-allocation governance
 - taste function is still a first-pass scorer, not the calibrated system in the spec
-- discovery is still mostly source polling plus inbox triage, not a true scout swarm across the web
+- discovery has broader source foundations now, but it is not yet a true scout swarm across the web
 - working memory manifests are minimal
 - self-improvement loop is not implemented
 - user-facing platform is still API-first with Adminer, not an internal dashboard product
 
-Current rollout position: roughly `late Phase 1` with some selective enablers from later phases. The codebase is ahead of the spec's Phase 1 on execution infrastructure, but still behind on Council, taste maturity, platform UX, and self-improvement.
+Current rollout position: `Phase 1 complete` with meaningful `Phase 2` capabilities in place. The codebase now has a real, live-validated internal research loop with active multi-source sync and a live Council path, but it is still behind on the strategic features that define the spec's identity: deeper Council governance, taste maturity, working-memory manifests, and self-improvement.
 
 ## Section-by-Section Parity
 
 | Spec Area | Status | Current State | Main Gaps |
 |---|---|---|---|
 | 1. Vision / Core Principles | Partial | The repo is aligned with the hierarchical lab concept and emphasis on structured handoffs, memory, and reproducibility. | Not yet a fully autonomous research organization; no recursive self-improvement; no strategic governance layer. |
-| 2.1 High-Level Overview | Partial | The end-to-end pipeline exists and can run in the background. | The loop is still narrow, mostly single-model, and dependent on manual approval. |
-| 2.2 Agent Roles | Partial | Scout, Architect, Engineer, and Chronicler all exist as concrete services. | Each role is still simplified relative to the spec, especially Scout and Architect. |
-| 2.3 Coordination Architecture | Partial | There is a real workflow pipeline and append-only discovery stream. | No root Council planner, no richer escalation routing, no robust retry/dead-letter/error-tolerance framework. |
+| 2.1 High-Level Overview | Partial | The end-to-end pipeline exists, runs asynchronously, and has been validated live with GPT-5.4 and Modal. | The loop is still narrower than the spec and not yet governed by a strategic root planner. |
+| 2.2 Agent Roles | Partial | Scout, Architect, Reviewer, Council, Engineer, and Chronicler all exist as concrete services. | Each role is still simplified relative to the spec, especially Scout and Architect. |
+| 2.3 Coordination Architecture | Partial | There is a real workflow pipeline, append-only discovery stream, and durable persisted job execution. | No root Council planner, no richer escalation routing, no full dead-letter/error-taxonomy framework. |
 | 2.4 Dual Memory System | Partial | Deep memory exists via chunking, embeddings, and retrieval; a global manifest exists. | Working-memory manifests are still thin and mostly global, not an active context layer per thread/proposal. |
-| 3. Council | Not Implemented | Reviewer is acting as council-lite for proposal review. | No separate Council workflow, no heterogeneous models, no disagreement protocol, no resource allocator. |
+| 3. Council | Partial | There is now a separate Council workflow with persisted escalations and council votes. | No disagreement rounds, no strategic budget allocator, no root-planner authority. |
 | 4. Taste Function | Partial | `taste_scores` and versioning exist; Scout produces first-pass scores. | No calibration jobs, backtesting, convergence detection, portfolio allocation, or user-configurable taste priors. |
-| 5. Infrastructure Layer | Partial | Compute abstraction, local execution, Modal integration, artifacts, and reproducibility primitives exist. | Data-source breadth, production experiment tracking depth, and cost governance are below spec. |
+| 5. Infrastructure Layer | Partial | Compute abstraction, local execution, Modal integration, artifacts, and reproducibility primitives exist, and the main execution path is live-validated. | Data-source breadth, production experiment tracking depth, and cost governance are still below spec. |
 | 6. Self-Improvement Loop | Not Implemented | Some versioning primitives exist for prompts and run specs. | No self-improvement proposals, staging, rollout, rollback, or monitoring loop. |
 | 7. User-Facing Platform | Not Implemented | Read APIs and Adminer exist for internal inspection. | No dashboard, no feed, no council UI, no taste controls, no interaction modes. |
-| 8. Phased Rollout | Partial | The implementation has completed most of the practical foundation work and part of the loop. | Phase 2, 3, and 4 capability areas are still largely open. |
+| 8. Phased Rollout | Partial | The implementation has completed the practical foundation loop and now includes active discovery breadth plus a live Council workflow. | Full Phase 2 depth, and Phases 3 and 4 capability areas, are still largely open. |
 | 9. Open Questions / Decision Log | Partial | Several resolved design ideas are reflected in the code. | Some resolved items in the spec still lack implementation, especially Council behavior and taste evaluation. |
 | 10. Technical Stack | Intentional Divergence | The implementation is Go-first and lighter weight than the proposed stack. | No issue here; divergence is deliberate and consistent with the repo direction. |
 
@@ -83,17 +87,19 @@ Implemented:
 - Source ingestion and inbox persistence
 - Scout triage and scoring
 - Architect proposal creation and thread seeding
-- Reviewer pass plus manual approval
+- Reviewer pass plus Council escalation/resolution
 - Engineer dispatch, sync, reporting, and artifact registration
 - Chronicler report generation
 - Global manifest rebuild
 - Retrieval memory embedding and search
 - Background loop to run these stages automatically
+- durable async planning jobs
+- live validation of the planning and execution loop with real providers
 
 Missing:
 
 - No Council-rooted planning layer
-- No autonomous proposal approval path
+- No strategic portfolio approval path above proposal-level decisions
 - No long-lived strategic portfolio management
 
 #### 2.2 Agent Roles
@@ -107,8 +113,10 @@ Scout:
   - provider-backed paper analysis
   - taste score persistence
   - recommendation outputs like `hydrate`, `propose`, `watch`, and `archive`
+  - active source sync for OpenAlex, GitHub, and Hugging Face
+  - source foundation code for web search normalization
 - Missing:
-  - multi-source discovery across web, GitHub, Hugging Face, OpenAlex, Semantic Scholar
+  - full multi-source discovery across web, GitHub, Hugging Face, OpenAlex, Semantic Scholar with source-specialized agents
   - true subagent swarm behavior with source-specialized parallel search
   - source-driven discovery board posting as a first-class behavior
 
@@ -133,11 +141,12 @@ Engineer:
   - Modal sandbox execution path
   - resolved run-spec validation and policy enforcement
   - artifacts, logs, metrics, and patch-bundle persistence
+  - retry and recovery for stuck pre-launch runs
+  - live-validated Modal-backed experiment execution
 - Missing:
   - richer experiment template catalog
   - stronger code-authoring loop inside the workspace
-  - live-verified production Modal workflows
-  - more advanced operator controls, cost accounting, and budget intervention
+  - more advanced operator controls, cost accounting, remote artifact syncing, and budget intervention
 
 Chronicler:
 
@@ -160,6 +169,7 @@ Hierarchy:
 
 - Implemented:
   - there is a sequential control-plane workflow with clear ownership transitions
+  - durable `workflow_runs`-backed async planning
 - Missing:
   - Council as the root planner
   - richer upward/downward structured handoffs
@@ -180,9 +190,10 @@ Error Tolerance:
 - Implemented:
   - idempotent upserts in several places
   - uniqueness constraints on proposals, reviews, manifests, and scores
+  - workflow recovery for interrupted persisted planning jobs
+  - retry of stuck pre-launch experiment runs
 - Missing:
-  - robust retries and dead-letter handling
-  - workflow recovery semantics
+  - dead-letter handling
   - operator-visible failure taxonomy and remediation flows
 
 #### 2.4 Dual Memory System
@@ -208,25 +219,26 @@ Working Memory Manifest:
 
 ### 3. The Council
 
-Status: `Not Implemented`
+Status: `Partial`
 
 What exists today:
 
 - Reviewer runs several fixed review roles.
-- Manual approval exists after review.
+- Reviewer can now resolve non-escalated proposals directly.
 - Provider-backed structured review calls and trace persistence are in place.
+- Council escalation is implemented and persisted.
+- proposals can now move into `council_required`.
+- a separate Council workflow exists for escalated proposals.
+- Council member votes are persisted in `council_votes`.
 
 What is missing relative to the spec:
 
-- no separate Council workflow or service
-- no multi-model composition by role
-- no independent model panel with heterogeneous evaluative lenses
 - no disagreement rounds or escalation protocol
 - no strategic direction setting
 - no resource allocation authority
-- no explicit council audit trail beyond generic review traces
+- no richer council UX or strategic audit views
 
-Current reality: Reviewer is a council-lite proposal-review stage, not the Council described in the spec.
+Current reality: there is now a real proposal-level Council path, but it is still much narrower than the full governing Council described in the spec.
 
 ### 4. The Taste Function
 
@@ -281,14 +293,13 @@ Implemented:
 
 - Arxiv feed ingestion
 - selective PDF fetch and extraction
+- active source sync for OpenAlex, GitHub, and Hugging Face
+- source integration foundation for web search
 
 Missing:
 
 - Semantic Scholar
-- OpenAlex
-- GitHub
-- Hugging Face
-- web-search-based discovery
+- live web-search-based discovery in the main loop
 
 #### 5.3 Experiment Tracking & Reproducibility
 
@@ -349,13 +360,13 @@ Status: `Partial`
 
 Practical assessment:
 
-- `Phase 0`: mostly complete
-- `Phase 1`: substantially underway, with a stronger execution substrate than the original outline
-- `Phase 2`: not truly started in the spec sense, because the real Council is still absent
-- `Phase 3`: not started
+- `Phase 0`: complete in practical terms
+- `Phase 1`: complete in practical terms, including a live-validated end-to-end loop
+- `Phase 2`: started, but only in council-lite and discovery-breadth form
+- `Phase 3`: not started in the spec sense
 - `Phase 4`: not started
 
-This is a key point: the implementation is more mature on control-plane and execution plumbing than the spec's nominal phase number suggests, but still behind on the strategic features that define the system's identity.
+This is the key point: the implementation now has more operational depth than the older phase label suggested, but it is still behind on the strategic features that define the system's identity.
 
 ### 9. Open Questions / Decision Log
 
@@ -399,16 +410,16 @@ If the goal is true parity with the spec's identity rather than just shipping a 
 
 ## Recommended Sequence To Close Parity
 
-1. Run one real end-to-end loop with live analysis and Modal credentials.
-2. Expand Scout into multi-source discovery and hydration selection.
-3. Turn Reviewer into a true Council-lite system with escalation triggers and heterogeneous models.
+1. Build the internal dashboard for operators.
+2. Deepen Scout into source-specialized multi-source discovery and hydration selection.
+3. Deepen the Council path with disagreement rounds and resource governance.
 4. Add richer working-memory manifests and thread summaries.
-5. Build the internal dashboard for operators.
-6. Add taste calibration jobs and only then begin bounded self-improvement work.
+5. Add taste calibration jobs, especially backtesting and convergence detection.
+6. Only then begin bounded self-improvement work.
 
 ## Bottom Line
 
-The repo has strong implementation momentum and a credible v1 backbone, but the current system is still closer to an autonomous research pipeline than to the full autonomous research lab described in the spec. The defining differentiators of the spec are still ahead of the codebase:
+The repo now has a real, live-validated v1 backbone, but the current system is still closer to an autonomous research pipeline with governance scaffolding than to the full autonomous research lab described in the spec. The defining differentiators of the spec are still ahead of the codebase:
 
 - governance via a real Council
 - calibrated taste

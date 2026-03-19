@@ -17,6 +17,7 @@ import (
 )
 
 type OpenAIAnalysisProvider struct {
+	name       string
 	apiKey     string
 	baseURL    string
 	model      string
@@ -34,9 +35,17 @@ type OpenAIAnalysisPolicy struct {
 }
 
 func NewOpenAIAnalysisProvider(apiKey, baseURL, model string, timeout time.Duration, policy OpenAIAnalysisPolicy) *OpenAIAnalysisProvider {
+	return NewNamedOpenAIAnalysisProvider("openai", apiKey, baseURL, model, timeout, policy)
+}
+
+func NewNamedOpenAIAnalysisProvider(name, apiKey, baseURL, model string, timeout time.Duration, policy OpenAIAnalysisPolicy) *OpenAIAnalysisProvider {
 	baseURL = strings.TrimSpace(baseURL)
 	if baseURL == "" {
 		baseURL = "https://api.openai.com/v1"
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = "openai"
 	}
 	model = strings.TrimSpace(model)
 	if model == "" {
@@ -45,6 +54,7 @@ func NewOpenAIAnalysisProvider(apiKey, baseURL, model string, timeout time.Durat
 	policy = normalizeOpenAIAnalysisPolicy(policy)
 
 	return &OpenAIAnalysisProvider{
+		name:    name,
 		apiKey:  strings.TrimSpace(apiKey),
 		baseURL: strings.TrimRight(baseURL, "/"),
 		model:   model,
@@ -56,7 +66,7 @@ func NewOpenAIAnalysisProvider(apiKey, baseURL, model string, timeout time.Durat
 }
 
 func (p *OpenAIAnalysisProvider) Name() string {
-	return "openai"
+	return p.name
 }
 
 func (p *OpenAIAnalysisProvider) AnalyzeResearchItem(ctx context.Context, req ScoutAnalysisRequest) (ScoutAssessment, error) {
@@ -524,7 +534,7 @@ func architectPromptInstructions() string {
 }
 
 func reviewerPromptInstructions() string {
-	return "You are a reviewer in a council-lite planning loop for an autonomous AI/ML research lab. Evaluate the provided proposal on the requested axis and return JSON that exactly matches the schema. Use document availability, tractability, novelty, and strategic fit as part of the judgment."
+	return "You are part of the proposal-governance layer for an autonomous AI/ML research lab. Evaluate the provided proposal on the requested axis and return JSON that exactly matches the schema. If the deliberation stage is council, treat the escalation reasons and prior reviewer context as binding inputs and make a final governance-oriented recommendation."
 }
 
 func buildScoutInput(req ScoutAnalysisRequest) string {
@@ -566,7 +576,7 @@ func buildArchitectInput(req ProposalDraftRequest) string {
 
 func buildReviewerInput(req ProposalReviewRequest) string {
 	return fmt.Sprintf(
-		"Proposal ID: %s\nThread ID: %s\nProposal title: %s\nProposal summary: %s\nHypothesis: %s\nProposal status: %s\nSource title: %s\nCanonical URL: %s\nDomain: %s\nScout key: %s\nTaste score: %.2f\nTaste confidence: %.2f\nHas PDF artifact: %t\nHas full text: %t\nReviewer role: %s\nPrimary axis: %s\nFull text excerpt:\n%s",
+		"Proposal ID: %s\nThread ID: %s\nProposal title: %s\nProposal summary: %s\nHypothesis: %s\nProposal status: %s\nSource title: %s\nCanonical URL: %s\nDomain: %s\nScout key: %s\nTaste score: %.2f\nTaste confidence: %.2f\nHas PDF artifact: %t\nHas full text: %t\nReviewer role: %s\nPrimary axis: %s\nDeliberation stage: %s\nEscalation summary: %s\nEscalation reasons: %s\nPrior review summary: %s\nFull text excerpt:\n%s",
 		req.ProposalID,
 		req.ThreadID,
 		req.ProposalTitle,
@@ -583,8 +593,20 @@ func buildReviewerInput(req ProposalReviewRequest) string {
 		req.HasFullText,
 		req.ReviewerRole,
 		req.PrimaryAxis,
+		defaultPromptString(req.DeliberationStage, "reviewer"),
+		req.EscalationSummary,
+		strings.Join(req.EscalationReasons, ", "),
+		req.PriorReviewSummary,
 		truncatePromptText(req.FullTextSnippet, 8000),
 	)
+}
+
+func defaultPromptString(value, fallback string) string {
+	value = strings.TrimSpace(value)
+	if value != "" {
+		return value
+	}
+	return fallback
 }
 
 func truncatePromptText(value string, max int) string {

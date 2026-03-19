@@ -18,12 +18,9 @@ func BuildResearchParams(item Item, defaultKind string, defaultDomain string) (r
 		return research.UpsertResearchItemParams{}, research.UpsertSourceDocumentParams{}, fmt.Errorf("item external_id is required")
 	}
 
-	if strings.TrimSpace(defaultKind) == "" {
-		defaultKind = "paper"
-	}
-	if strings.TrimSpace(defaultDomain) == "" {
-		defaultDomain = "ai_ml"
-	}
+	defaultKind = normalizedResearchKind(strings.TrimSpace(item.Kind), metadataString(item.Metadata, "kind"), defaultKind)
+	defaultDomain = normalizedMetadataValue(metadataString(item.Metadata, "domain"), defaultDomain, "ai_ml")
+	subdomain := normalizedMetadataValue(metadataString(item.Metadata, "subdomain"), firstOrEmpty(item.Tags), "")
 
 	authorsJSON, err := json.Marshal(item.Authors)
 	if err != nil {
@@ -46,6 +43,7 @@ func BuildResearchParams(item Item, defaultKind string, defaultDomain string) (r
 	}
 
 	summary := strings.TrimSpace(item.Summary)
+	contentType := documentContentType(defaultKind)
 	checksum := sha256.Sum256([]byte(summary))
 	checksumHex := hex.EncodeToString(checksum[:])
 
@@ -59,15 +57,15 @@ func BuildResearchParams(item Item, defaultKind string, defaultDomain string) (r
 		PublishedAt:  item.PublishedAt,
 		Status:       "ingested",
 		Domain:       defaultDomain,
-		Subdomain:    firstOrEmpty(item.Tags),
+		Subdomain:    subdomain,
 		AuthorsJSON:  authorsJSON,
 		TagsJSON:     tagsJSON,
 		MetadataJSON: metadataJSON,
 	}
 
 	documentParams := research.UpsertSourceDocumentParams{
-		ContentType:   "abstract",
-		StorageURI:    fmt.Sprintf("inline://%s/%s/abstract/%s", item.Source, item.ExternalID, checksumHex),
+		ContentType:   contentType,
+		StorageURI:    fmt.Sprintf("inline://%s/%s/%s/%s", item.Source, item.ExternalID, contentType, checksumHex),
 		Checksum:      checksumHex,
 		TokenCount:    estimateTokenCount(summary),
 		ExtractedText: summary,
@@ -89,4 +87,56 @@ func estimateTokenCount(text string) int {
 		return 0
 	}
 	return len(strings.Fields(text))
+}
+
+func metadataString(metadata map[string]any, key string) string {
+	if metadata == nil {
+		return ""
+	}
+	value, ok := metadata[key]
+	if !ok {
+		return ""
+	}
+	typed, ok := value.(string)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(typed)
+}
+
+func normalizedResearchKind(values ...string) string {
+	for _, candidate := range values {
+		value := strings.ToLower(strings.TrimSpace(candidate))
+		switch value {
+		case "paper", "repo", "dataset", "model", "blog_post":
+			return value
+		}
+	}
+
+	return "paper"
+}
+
+func documentContentType(kind string) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "repo":
+		return "readme"
+	case "model":
+		return "model_card"
+	case "dataset":
+		return "dataset_card"
+	default:
+		return "abstract"
+	}
+}
+
+func normalizedMetadataValue(preferred string, fallback string, defaultValue string) string {
+	preferred = strings.TrimSpace(preferred)
+	if preferred != "" {
+		return preferred
+	}
+	fallback = strings.TrimSpace(fallback)
+	if fallback != "" {
+		return fallback
+	}
+	return defaultValue
 }

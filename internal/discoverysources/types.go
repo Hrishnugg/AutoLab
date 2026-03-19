@@ -15,10 +15,11 @@ type Source interface {
 }
 
 type DiscoverRequest struct {
-	Query      string
-	Topics     []string
-	MaxResults int
-	Since      *time.Time
+	Query              string
+	Topics             []string
+	MaxResults         int
+	Since              *time.Time
+	DisableDefaultSince bool
 }
 
 type DiscoverResult struct {
@@ -27,6 +28,7 @@ type DiscoverResult struct {
 }
 
 type Item struct {
+	Kind         string
 	Source       string
 	ExternalID   string
 	Title        string
