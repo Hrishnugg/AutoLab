@@ -32,6 +32,7 @@ type DiscoveryLoop struct {
 	manifestRebuild       manifests.Rebuilder
 	memoryEmbed           memory.Embedder
 	interval              time.Duration
+	webInterval           time.Duration
 	runOnStartup          bool
 	scoutLimit            int
 	architectLimit        int
@@ -40,6 +41,7 @@ type DiscoveryLoop struct {
 	engineerDispatchLimit int
 	engineerSyncLimit     int
 	memoryEmbedLimit      int
+	lastWebSync           time.Time
 }
 
 func NewDiscoveryLoop(
@@ -56,6 +58,7 @@ func NewDiscoveryLoop(
 	manifestRebuilder manifests.Rebuilder,
 	memoryEmbedder memory.Embedder,
 	interval time.Duration,
+	webInterval time.Duration,
 	runOnStartup bool,
 	scoutLimit int,
 	architectLimit int,
@@ -79,6 +82,7 @@ func NewDiscoveryLoop(
 		manifestRebuild:       manifestRebuilder,
 		memoryEmbed:           memoryEmbedder,
 		interval:              interval,
+		webInterval:           webInterval,
 		runOnStartup:          runOnStartup,
 		scoutLimit:            scoutLimit,
 		architectLimit:        architectLimit,
@@ -158,6 +162,21 @@ func (d *DiscoveryLoop) runCycle(ctx context.Context) error {
 		}
 	}
 
+	webFetched := 0
+	webPersisted := 0
+	if d.sourceSyncer != nil && d.webInterval > 0 && (d.lastWebSync.IsZero() || time.Since(d.lastWebSync) >= d.webInterval) {
+		webResults, err := d.sourceSyncer.SyncWebDefaults(ctx)
+		if err != nil {
+			d.logger.Error("discovery cycle web sync failed", "error", err)
+		} else {
+			for _, result := range webResults {
+				webFetched += result.Fetched
+				webPersisted += result.Persisted
+			}
+			d.lastWebSync = time.Now().UTC()
+		}
+	}
+
 	scoutResult, err := d.scoutRunner.Run(ctx, scout.RunRequest{Limit: d.scoutLimit})
 	if err != nil {
 		d.logger.Error("discovery cycle scout run failed", "error", err)
@@ -222,6 +241,8 @@ func (d *DiscoveryLoop) runCycle(ctx context.Context) error {
 		"persisted", syncResult.Persisted,
 		"source_fetched", additionalFetched,
 		"source_persisted", additionalPersisted,
+		"web_fetched", webFetched,
+		"web_persisted", webPersisted,
 		"scout_processed", scoutResult.Processed,
 		"scout_triaged", scoutResult.Triaged,
 		"architect_processed", architectResult.Processed,

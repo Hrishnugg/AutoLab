@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Hrishnugg/AutoLab/internal/discoverysources"
 	"github.com/Hrishnugg/AutoLab/internal/ingest/arxiv"
 	"github.com/Hrishnugg/AutoLab/internal/research"
 )
@@ -125,6 +126,7 @@ func normalizeArxivEntry(entry arxiv.Entry) (research.UpsertResearchItemParams, 
 
 	metadataJSON, err := json.Marshal(map[string]any{
 		"entry_id":   entry.EntryID,
+		"arxiv_id":   entry.EntryID,
 		"updated_at": entry.Updated,
 		"pdf_url":    entry.PDFURL,
 		"abs_url":    entry.AbsURL,
@@ -142,6 +144,7 @@ func normalizeArxivEntry(entry arxiv.Entry) (research.UpsertResearchItemParams, 
 		Kind:         "paper",
 		Source:       "arxiv",
 		ExternalID:   entry.EntryID,
+		CanonicalKey: discoverysources.CanonicalKeyForPaper("", entry.EntryID, entry.AbsURL, "arxiv", entry.EntryID),
 		Title:        strings.TrimSpace(entry.Title),
 		Summary:      summary,
 		CanonicalURL: entry.AbsURL,

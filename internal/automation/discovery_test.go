@@ -43,6 +43,7 @@ func TestDiscoveryLoopRunCycle(t *testing.T) {
 		manifestRebuilder,
 		memoryEmbedder,
 		0,
+		0,
 		false,
 		10,
 		5,

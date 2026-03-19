@@ -15,7 +15,7 @@ import (
 )
 
 func TestWebSearchSourceReturnsNotImplemented(t *testing.T) {
-	source := websearch.NewClient("", time.Second)
+	source := websearch.NewClient("python3", "", "DuckDuckGo", "", "", time.Second, 5)
 	result, err := source.Discover(context.Background(), discoverysources.DiscoverRequest{})
 	if !errors.Is(err, discoverysources.ErrNotImplemented) {
 		t.Fatalf("expected ErrNotImplemented for %s, got %v", source.Name(), err)

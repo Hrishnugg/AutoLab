@@ -1,6 +1,6 @@
 # Spec Feature Parity Audit
 
-Date: 2026-03-17
+Date: 2026-03-18
 Source of truth: `automated-research-lab-spec.md`
 Audit target: current implementation on `main`
 
@@ -38,7 +38,7 @@ What is still materially below spec:
 - self-improvement loop is not implemented
 - user-facing platform is still API-first with Adminer, not an internal dashboard product
 
-Current rollout position: `Phase 1 complete` with meaningful `Phase 2` capabilities in place. The codebase now has a real, live-validated internal research loop with active multi-source sync and a live Council path, but it is still behind on the strategic features that define the spec's identity: deeper Council governance, taste maturity, working-memory manifests, and self-improvement.
+Current rollout position: `Phase 1 complete` with meaningful `Phase 2` capability depth in place. The codebase now has a real, live-validated internal research loop with active multi-source sync and a live Council path, but it is still behind on the strategic features that define the spec's identity: deeper Council governance, taste maturity, working-memory manifests, and self-improvement.
 
 ## Section-by-Section Parity
 
@@ -54,7 +54,7 @@ Current rollout position: `Phase 1 complete` with meaningful `Phase 2` capabilit
 | 5. Infrastructure Layer | Partial | Compute abstraction, local execution, Modal integration, artifacts, and reproducibility primitives exist, and the main execution path is live-validated. | Data-source breadth, production experiment tracking depth, and cost governance are still below spec. |
 | 6. Self-Improvement Loop | Not Implemented | Some versioning primitives exist for prompts and run specs. | No self-improvement proposals, staging, rollout, rollback, or monitoring loop. |
 | 7. User-Facing Platform | Not Implemented | Read APIs and Adminer exist for internal inspection. | No dashboard, no feed, no council UI, no taste controls, no interaction modes. |
-| 8. Phased Rollout | Partial | The implementation has completed the practical foundation loop and now includes active discovery breadth plus a live Council workflow. | Full Phase 2 depth, and Phases 3 and 4 capability areas, are still largely open. |
+| 8. Phased Rollout | Partial | The implementation has completed the practical foundation loop and now includes active discovery breadth plus a live Council workflow. | Full Phase 2 depth is still incomplete, and Phases 3 and 4 capability areas are still largely open. |
 | 9. Open Questions / Decision Log | Partial | Several resolved design ideas are reflected in the code. | Some resolved items in the spec still lack implementation, especially Council behavior and taste evaluation. |
 | 10. Technical Stack | Intentional Divergence | The implementation is Go-first and lighter weight than the proposed stack. | No issue here; divergence is deliberate and consistent with the repo direction. |
 
@@ -362,7 +362,7 @@ Practical assessment:
 
 - `Phase 0`: complete in practical terms
 - `Phase 1`: complete in practical terms, including a live-validated end-to-end loop
-- `Phase 2`: started, but only in council-lite and discovery-breadth form
+- `Phase 2`: underway, with active discovery breadth and a real proposal-level Council path
 - `Phase 3`: not started in the spec sense
 - `Phase 4`: not started
 
@@ -410,11 +410,11 @@ If the goal is true parity with the spec's identity rather than just shipping a 
 
 ## Recommended Sequence To Close Parity
 
-1. Build the internal dashboard for operators.
-2. Deepen Scout into source-specialized multi-source discovery and hydration selection.
-3. Deepen the Council path with disagreement rounds and resource governance.
-4. Add richer working-memory manifests and thread summaries.
-5. Add taste calibration jobs, especially backtesting and convergence detection.
+1. Deepen Scout into source-specialized multi-source discovery and hydration selection.
+2. Deepen the Council path with disagreement rounds and resource governance.
+3. Add richer working-memory manifests and thread summaries.
+4. Add taste calibration jobs, especially backtesting and convergence detection.
+5. Implement the internal dashboard once the Paper design is ready.
 6. Only then begin bounded self-improvement work.
 
 ## Bottom Line

@@ -80,8 +80,8 @@ func (c *Client) Discover(ctx context.Context, req discoverysources.DiscoverRequ
 	}
 
 	items := make([]discoverysources.Item, 0, len(payload))
-	for _, entry := range payload {
-		item := normalizeModel(entry)
+	for index, entry := range payload {
+		item := normalizeModel(entry, index)
 		if req.Since != nil && item.UpdatedAt != nil && item.UpdatedAt.Before(req.Since.UTC()) {
 			continue
 		}
@@ -89,8 +89,11 @@ func (c *Client) Discover(ctx context.Context, req discoverysources.DiscoverRequ
 	}
 
 	return discoverysources.DiscoverResult{
-		Source: c.Name(),
-		Items:  items,
+		Source:     c.Name(),
+		TopicShard: strings.TrimSpace(req.TopicShard),
+		RunMode:    req.RunMode,
+		Query:      strings.TrimSpace(req.Query),
+		Items:      items,
 	}, nil
 }
 
@@ -118,7 +121,7 @@ func (c *Client) buildURL(query string, topics []string, maxResults int) (string
 	return parsed.String(), nil
 }
 
-func normalizeModel(entry model) discoverysources.Item {
+func normalizeModel(entry model, rank int) discoverysources.Item {
 	title := strings.TrimSpace(entry.ModelID)
 	summary := strings.TrimSpace(entry.CardData.Summary)
 	if summary == "" {
@@ -134,12 +137,14 @@ func normalizeModel(entry model) discoverysources.Item {
 	}
 
 	metadata := map[string]any{
-		"kind":         "model",
-		"pipeline_tag": strings.TrimSpace(entry.PipelineTag),
-		"downloads":    entry.Downloads,
-		"likes":        entry.Likes,
-		"sha":          strings.TrimSpace(entry.SHA),
-		"gated":        entry.Gated,
+		"kind":               "model",
+		"model_id":           title,
+		"pipeline_tag":       strings.TrimSpace(entry.PipelineTag),
+		"downloads":          entry.Downloads,
+		"likes":              entry.Likes,
+		"sha":                strings.TrimSpace(entry.SHA),
+		"gated":              entry.Gated,
+		"rank_within_source": rank + 1,
 	}
 
 	return discoverysources.Item{
@@ -205,7 +210,7 @@ type model struct {
 	SHA          string   `json:"sha"`
 	Downloads    int      `json:"downloads"`
 	Likes        int      `json:"likes"`
-		Gated        any      `json:"gated"`
+	Gated        any      `json:"gated"`
 	CreatedAt    string   `json:"createdAt"`
 	LastModified string   `json:"lastModified"`
 	Tags         []string `json:"tags"`

@@ -44,6 +44,7 @@ type PromptVersion struct {
 
 type ScoutCandidate struct {
 	ID              string
+	Kind            string
 	Source          string
 	Title           string
 	Summary         string
@@ -54,6 +55,7 @@ type ScoutCandidate struct {
 	PDFStorageURI   string
 	HasFullText     bool
 	FullTextSnippet string
+	Observations    []ResearchItemObservation
 }
 
 type ArchitectCandidate struct {
@@ -88,6 +90,18 @@ type ScoutFinding struct {
 	Rationale      string    `json:"rationale"`
 	CreatedAt      time.Time `json:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+type ListScoutCandidatesParams struct {
+	Limit      int
+	Source     string
+	TopicShard string
+}
+
+type ListScoutFindingsParams struct {
+	Limit      int
+	Source     string
+	TopicShard string
 }
 
 type UpsertScoutFindingParams struct {
@@ -134,6 +148,7 @@ type UpsertResearchItemParams struct {
 	Kind         string
 	Source       string
 	ExternalID   string
+	CanonicalKey string
 	Title        string
 	Summary      string
 	CanonicalURL string
@@ -153,6 +168,48 @@ type UpsertSourceDocumentParams struct {
 	TokenCount    int
 	ExtractedText string
 	MetadataJSON  json.RawMessage
+}
+
+type ResearchItemObservation struct {
+	ID               string          `json:"id"`
+	ResearchItemID   string          `json:"research_item_id"`
+	Source           string          `json:"source"`
+	ExternalID       string          `json:"external_id"`
+	Kind             string          `json:"kind"`
+	CanonicalKey     string          `json:"canonical_key"`
+	Query            string          `json:"query"`
+	TopicShard       string          `json:"topic_shard"`
+	RunMode          string          `json:"run_mode"`
+	AuthProfile      string          `json:"auth_profile"`
+	AllowlistProfile string          `json:"allowlist_profile"`
+	RankWithinSource int             `json:"rank_within_source"`
+	Title            string          `json:"title"`
+	Summary          string          `json:"summary"`
+	CanonicalURL     string          `json:"canonical_url"`
+	PublishedAt      *time.Time      `json:"published_at,omitempty"`
+	Authors          []string        `json:"authors"`
+	Tags             []string        `json:"tags"`
+	MetadataJSON     json.RawMessage `json:"metadata"`
+}
+
+type UpsertResearchObservationParams struct {
+	Source           string
+	ExternalID       string
+	Kind             string
+	CanonicalKey     string
+	Query            string
+	TopicShard       string
+	RunMode          string
+	AuthProfile      string
+	AllowlistProfile string
+	RankWithinSource int
+	Title            string
+	Summary          string
+	CanonicalURL     string
+	PublishedAt      *time.Time
+	AuthorsJSON      json.RawMessage
+	TagsJSON         json.RawMessage
+	MetadataJSON     json.RawMessage
 }
 
 type Thread struct {
@@ -562,6 +619,28 @@ func (s *Store) UpsertResearchItemWithDocument(
 	item UpsertResearchItemParams,
 	document UpsertSourceDocumentParams,
 ) (string, error) {
+	observation := UpsertResearchObservationParams{
+		Source:       item.Source,
+		ExternalID:   item.ExternalID,
+		Kind:         item.Kind,
+		CanonicalKey: item.CanonicalKey,
+		Title:        item.Title,
+		Summary:      item.Summary,
+		CanonicalURL: item.CanonicalURL,
+		PublishedAt:  item.PublishedAt,
+		AuthorsJSON:  item.AuthorsJSON,
+		TagsJSON:     item.TagsJSON,
+		MetadataJSON: item.MetadataJSON,
+	}
+	return s.UpsertObservedResearchItemWithDocument(ctx, item, document, observation)
+}
+
+func (s *Store) UpsertObservedResearchItemWithDocument(
+	ctx context.Context,
+	item UpsertResearchItemParams,
+	document UpsertSourceDocumentParams,
+	observation UpsertResearchObservationParams,
+) (string, error) {
 	if s.db == nil {
 		return "", fmt.Errorf("database not configured")
 	}
@@ -571,6 +650,9 @@ func (s *Store) UpsertResearchItemWithDocument(
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		itemID, err := s.upsertResearchItem(ctx, tx, item)
 		if err != nil {
+			return err
+		}
+		if err := s.upsertResearchObservation(ctx, tx, itemID, observation); err != nil {
 			return err
 		}
 
@@ -825,14 +907,18 @@ func (s *Store) UpsertTasteScore(ctx context.Context, params UpsertTasteScorePar
 	return nil
 }
 
-func (s *Store) ListScoutCandidates(ctx context.Context, limit int) ([]ScoutCandidate, error) {
+func (s *Store) ListScoutCandidates(ctx context.Context, params ListScoutCandidatesParams) ([]ScoutCandidate, error) {
 	if s.db == nil {
 		return nil, fmt.Errorf("database not configured")
+	}
+	if params.Limit <= 0 {
+		params.Limit = 25
 	}
 
 	rows, err := s.db.Query(ctx, `
 		SELECT
 			ri.id::text,
+			ri.kind,
 			ri.source,
 			ri.title,
 			ri.summary,
@@ -861,27 +947,49 @@ func (s *Store) ListScoutCandidates(ctx context.Context, limit int) ([]ScoutCand
 			ORDER BY sd.created_at DESC
 			LIMIT 1
 		) ft ON TRUE
-		WHERE ri.status = 'ingested'
-		   OR NOT EXISTS (
+		WHERE (
+			ri.status = 'ingested'
+			OR NOT EXISTS (
 				SELECT 1
 				FROM taste_scores ts
 				WHERE ts.target_kind = 'research_item'
 				  AND ts.target_id = ri.id
-		   )
+			)
+		)
+		  AND (
+			$1 = ''
+			OR EXISTS (
+				SELECT 1
+				FROM research_item_observations rio
+				WHERE rio.research_item_id = ri.id
+				  AND rio.source = $1
+			)
+		  )
+		  AND (
+			$2 = ''
+			OR EXISTS (
+				SELECT 1
+				FROM research_item_observations rio
+				WHERE rio.research_item_id = ri.id
+				  AND rio.topic_shard = $2
+			)
+		  )
 		ORDER BY ri.created_at DESC
-		LIMIT $1
-	`, limit)
+		LIMIT $3
+	`, params.Source, params.TopicShard, params.Limit)
 	if err != nil {
 		return nil, fmt.Errorf("list scout candidates: %w", err)
 	}
 	defer rows.Close()
 
 	out := make([]ScoutCandidate, 0)
+	itemIDs := make([]string, 0)
 	for rows.Next() {
 		var candidate ScoutCandidate
 		var tagsJSON []byte
 		if err := rows.Scan(
 			&candidate.ID,
+			&candidate.Kind,
 			&candidate.Source,
 			&candidate.Title,
 			&candidate.Summary,
@@ -901,10 +1009,19 @@ func (s *Store) ListScoutCandidates(ctx context.Context, limit int) ([]ScoutCand
 			}
 		}
 		out = append(out, candidate)
+		itemIDs = append(itemIDs, candidate.ID)
 	}
 
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate scout candidates: %w", err)
+	}
+
+	observationsByItem, err := s.loadObservationsByResearchItem(ctx, itemIDs, params.Source, params.TopicShard)
+	if err != nil {
+		return nil, err
+	}
+	for index := range out {
+		out[index].Observations = observationsByItem[out[index].ID]
 	}
 
 	return out, nil
@@ -938,6 +1055,7 @@ func (s *Store) ListArchitectCandidates(ctx context.Context, limit int) ([]Archi
 			SELECT scout_key, recommendation
 			FROM scout_findings sf
 			WHERE sf.research_item_id = ri.id
+			  AND sf.scout_key = 'merged__all'
 			ORDER BY sf.updated_at DESC
 			LIMIT 1
 		) sf ON TRUE
@@ -1078,9 +1196,12 @@ func (s *Store) UpsertScoutFinding(ctx context.Context, params UpsertScoutFindin
 	return nil
 }
 
-func (s *Store) ListScoutFindings(ctx context.Context, limit int) ([]ScoutFinding, error) {
+func (s *Store) ListScoutFindings(ctx context.Context, params ListScoutFindingsParams) ([]ScoutFinding, error) {
 	if s.db == nil {
 		return nil, fmt.Errorf("database not configured")
+	}
+	if params.Limit <= 0 {
+		params.Limit = 25
 	}
 
 	rows, err := s.db.Query(ctx, `
@@ -1098,9 +1219,17 @@ func (s *Store) ListScoutFindings(ctx context.Context, limit int) ([]ScoutFindin
 			created_at,
 			updated_at
 		FROM scout_findings
+		WHERE (
+			$1 = ''
+			OR COALESCE(signals->>'source', '') = $1
+		)
+		  AND (
+			$2 = ''
+			OR COALESCE(signals->>'topic_shard', '') = $2
+		)
 		ORDER BY updated_at DESC
-		LIMIT $1
-	`, limit)
+		LIMIT $3
+	`, params.Source, params.TopicShard, params.Limit)
 	if err != nil {
 		return nil, fmt.Errorf("list scout findings: %w", err)
 	}
@@ -1130,6 +1259,90 @@ func (s *Store) ListScoutFindings(ctx context.Context, limit int) ([]ScoutFindin
 
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate scout findings: %w", err)
+	}
+
+	return out, nil
+}
+
+func (s *Store) loadObservationsByResearchItem(ctx context.Context, researchItemIDs []string, source string, topicShard string) (map[string][]ResearchItemObservation, error) {
+	if len(researchItemIDs) == 0 {
+		return map[string][]ResearchItemObservation{}, nil
+	}
+
+	rows, err := s.db.Query(ctx, `
+		SELECT
+			id::text,
+			research_item_id::text,
+			source,
+			external_id,
+			kind,
+			canonical_key,
+			query,
+			topic_shard,
+			run_mode,
+			auth_profile,
+			allowlist_profile,
+			rank_within_source,
+			title,
+			summary,
+			canonical_url,
+			published_at,
+			authors,
+			tags,
+			metadata
+		FROM research_item_observations
+		WHERE research_item_id::text = ANY($1::text[])
+		  AND ($2 = '' OR source = $2)
+		  AND ($3 = '' OR topic_shard = $3)
+		ORDER BY research_item_id, source, topic_shard, rank_within_source ASC, updated_at DESC
+	`, researchItemIDs, source, topicShard)
+	if err != nil {
+		return nil, fmt.Errorf("load research item observations: %w", err)
+	}
+	defer rows.Close()
+
+	out := make(map[string][]ResearchItemObservation, len(researchItemIDs))
+	for rows.Next() {
+		var observation ResearchItemObservation
+		var authorsJSON []byte
+		var tagsJSON []byte
+		if err := rows.Scan(
+			&observation.ID,
+			&observation.ResearchItemID,
+			&observation.Source,
+			&observation.ExternalID,
+			&observation.Kind,
+			&observation.CanonicalKey,
+			&observation.Query,
+			&observation.TopicShard,
+			&observation.RunMode,
+			&observation.AuthProfile,
+			&observation.AllowlistProfile,
+			&observation.RankWithinSource,
+			&observation.Title,
+			&observation.Summary,
+			&observation.CanonicalURL,
+			&observation.PublishedAt,
+			&authorsJSON,
+			&tagsJSON,
+			&observation.MetadataJSON,
+		); err != nil {
+			return nil, fmt.Errorf("scan research item observation: %w", err)
+		}
+		if len(authorsJSON) > 0 {
+			if err := json.Unmarshal(authorsJSON, &observation.Authors); err != nil {
+				return nil, fmt.Errorf("unmarshal observation authors: %w", err)
+			}
+		}
+		if len(tagsJSON) > 0 {
+			if err := json.Unmarshal(tagsJSON, &observation.Tags); err != nil {
+				return nil, fmt.Errorf("unmarshal observation tags: %w", err)
+			}
+		}
+		out[observation.ResearchItemID] = append(out[observation.ResearchItemID], observation)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate research item observations: %w", err)
 	}
 
 	return out, nil
@@ -2817,12 +3030,62 @@ func translateExperimentStatus(status string) string {
 
 func (s *Store) upsertResearchItem(ctx context.Context, tx pgx.Tx, params UpsertResearchItemParams) (string, error) {
 	var id string
+	if params.CanonicalKey == "" {
+		params.CanonicalKey = fmt.Sprintf("source:%s:%s", params.Source, params.ExternalID)
+	}
 
 	err := tx.QueryRow(ctx, `
+		SELECT id::text
+		FROM research_items
+		WHERE source = $1
+		  AND external_id = $2
+		LIMIT 1
+	`, params.Source, params.ExternalID).Scan(&id)
+	if err == nil {
+		_, err = tx.Exec(ctx, `
+			UPDATE research_items
+			SET
+				kind = $2,
+				canonical_key = $3,
+				title = $4,
+				summary = $5,
+				canonical_url = $6,
+				published_at = $7,
+				domain = $8,
+				subdomain = $9,
+				authors = $10,
+				tags = $11,
+				metadata = research_items.metadata || $12
+			WHERE id = $1::uuid
+		`,
+			id,
+			params.Kind,
+			params.CanonicalKey,
+			params.Title,
+			params.Summary,
+			params.CanonicalURL,
+			params.PublishedAt,
+			params.Domain,
+			params.Subdomain,
+			params.AuthorsJSON,
+			params.TagsJSON,
+			params.MetadataJSON,
+		)
+		if err != nil {
+			return "", fmt.Errorf("update research item by source/external id: %w", err)
+		}
+		return id, nil
+	}
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("lookup research item by source/external id: %w", err)
+	}
+
+	err = tx.QueryRow(ctx, `
 		INSERT INTO research_items (
 			kind,
 			source,
 			external_id,
+			canonical_key,
 			title,
 			summary,
 			canonical_url,
@@ -2834,11 +3097,11 @@ func (s *Store) upsertResearchItem(ctx context.Context, tx pgx.Tx, params Upsert
 			tags,
 			metadata
 		) VALUES (
-			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
+			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
 		)
-		ON CONFLICT (source, external_id)
+		ON CONFLICT (kind, canonical_key)
+		WHERE canonical_key <> ''
 		DO UPDATE SET
-			kind = EXCLUDED.kind,
 			title = EXCLUDED.title,
 			summary = EXCLUDED.summary,
 			canonical_url = EXCLUDED.canonical_url,
@@ -2848,12 +3111,13 @@ func (s *Store) upsertResearchItem(ctx context.Context, tx pgx.Tx, params Upsert
 			subdomain = EXCLUDED.subdomain,
 			authors = EXCLUDED.authors,
 			tags = EXCLUDED.tags,
-			metadata = EXCLUDED.metadata
+			metadata = research_items.metadata || EXCLUDED.metadata
 		RETURNING id::text
 	`,
 		params.Kind,
 		params.Source,
 		params.ExternalID,
+		params.CanonicalKey,
 		params.Title,
 		params.Summary,
 		params.CanonicalURL,
@@ -2870,6 +3134,81 @@ func (s *Store) upsertResearchItem(ctx context.Context, tx pgx.Tx, params Upsert
 	}
 
 	return id, nil
+}
+
+func (s *Store) upsertResearchObservation(
+	ctx context.Context,
+	tx pgx.Tx,
+	researchItemID string,
+	params UpsertResearchObservationParams,
+) error {
+	_, err := tx.Exec(ctx, `
+		INSERT INTO research_item_observations (
+			research_item_id,
+			source,
+			external_id,
+			kind,
+			canonical_key,
+			query,
+			topic_shard,
+			run_mode,
+			auth_profile,
+			allowlist_profile,
+			rank_within_source,
+			title,
+			summary,
+			canonical_url,
+			published_at,
+			authors,
+			tags,
+			metadata
+		) VALUES (
+			$1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18
+		)
+		ON CONFLICT (source, external_id, topic_shard)
+		DO UPDATE SET
+			research_item_id = EXCLUDED.research_item_id,
+			kind = EXCLUDED.kind,
+			canonical_key = EXCLUDED.canonical_key,
+			query = EXCLUDED.query,
+			topic_shard = EXCLUDED.topic_shard,
+			run_mode = EXCLUDED.run_mode,
+			auth_profile = EXCLUDED.auth_profile,
+			allowlist_profile = EXCLUDED.allowlist_profile,
+			rank_within_source = EXCLUDED.rank_within_source,
+			title = EXCLUDED.title,
+			summary = EXCLUDED.summary,
+			canonical_url = EXCLUDED.canonical_url,
+			published_at = EXCLUDED.published_at,
+			authors = EXCLUDED.authors,
+			tags = EXCLUDED.tags,
+			metadata = EXCLUDED.metadata,
+			last_seen_at = NOW()
+	`,
+		researchItemID,
+		params.Source,
+		params.ExternalID,
+		params.Kind,
+		params.CanonicalKey,
+		params.Query,
+		params.TopicShard,
+		params.RunMode,
+		params.AuthProfile,
+		params.AllowlistProfile,
+		params.RankWithinSource,
+		params.Title,
+		params.Summary,
+		params.CanonicalURL,
+		params.PublishedAt,
+		params.AuthorsJSON,
+		params.TagsJSON,
+		params.MetadataJSON,
+	)
+	if err != nil {
+		return fmt.Errorf("upsert research observation: %w", err)
+	}
+
+	return nil
 }
 
 func (s *Store) upsertSourceDocument(

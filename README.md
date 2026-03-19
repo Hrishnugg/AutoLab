@@ -23,9 +23,11 @@ The current repo contains:
 The app now supports a built-in background discovery loop. When enabled, it will:
 
 - poll Arxiv on `DISCOVERY_INTERVAL`
-- optionally sync additional discovery sources like OpenAlex, GitHub, and Hugging Face
+- sync API discovery sources like OpenAlex, GitHub, and Hugging Face by `source + topic_shard`
+- run Browser Use powered web discovery on the slower `WEB_DISCOVERY_INTERVAL`
 - ingest new papers, repos, and models into the inbox
-- immediately run Scout triage over newly ingested items
+- preserve per-source observations and canonicalize cross-source duplicates into one `research_item`
+- immediately run source-specialized Scout triage over newly ingested items
 - generate draft Architect proposals for items Scout escalates
 - run Reviewer on new draft proposals
 - escalate disputed proposals into Council when needed
@@ -40,7 +42,9 @@ Relevant env vars:
 - `HTTP_REQUEST_TIMEOUT`
 - `ENABLE_BACKGROUND_JOBS`
 - `DISCOVERY_INTERVAL`
+- `WEB_DISCOVERY_INTERVAL`
 - `DISCOVERY_RUN_ON_STARTUP`
+- `DISCOVERY_TOPIC_SHARDS`
 - `SCOUT_RUN_LIMIT`
 - `ARCHITECT_RUN_LIMIT`
 - `REVIEW_RUN_LIMIT`
@@ -85,11 +89,36 @@ Relevant env vars:
 - `HUGGINGFACE_QUERY`
 - `HUGGINGFACE_MAX_RESULTS`
 - `HUGGINGFACE_TOKEN`
+- `ENABLE_WEB_DISCOVERY`
+- `WEB_DISCOVERY_QUERY`
+- `WEB_DISCOVERY_MAX_RESULTS`
+- `BROWSER_USE_PYTHON_BIN`
+- `BROWSER_USE_WORKER_PATH`
+- `BROWSER_USE_SEARCH_ENGINE`
+- `BROWSER_USE_ALLOWLIST_PROFILE_PATH`
+- `BROWSER_USE_AUTH_PROFILE_DIR`
+- `BROWSER_USE_TASK_TIMEOUT`
+- `BROWSER_USE_MAX_PAGES_PER_TASK`
 - `WORKSPACES_DIR`
 - `LOCAL_PYTHON_BIN`
 - `LOCAL_EXEC_TIMEOUT`
 - `LOCAL_PROMOTION_MAX_RUNTIME`
 - `LOCAL_PROMOTION_MAX_BUDGET_CENTS`
+
+### Browser Use Web Scout
+
+The web Scout path is a dedicated local Python worker under [workers/browser_use_scout/worker.py](/Users/hrishihari/Projects/AutoLab/workers/browser_use_scout/worker.py). It is intentionally scoped to logged-in read-only browsing:
+
+- search-engine driven discovery, defaulting to `DuckDuckGo`
+- allowlist-based page access via [workers/browser_use_scout/allowlists/default.json](/Users/hrishihari/Projects/AutoLab/workers/browser_use_scout/allowlists/default.json)
+- no write actions, submissions, or account mutations
+
+To enable it locally, install [workers/browser_use_scout/requirements.txt](/Users/hrishihari/Projects/AutoLab/workers/browser_use_scout/requirements.txt) and run the Browser Use browser install step once:
+
+```bash
+uv pip install -r workers/browser_use_scout/requirements.txt
+uvx browser-use install
+```
 
 ### Adminer
 
@@ -130,6 +159,7 @@ The local Compose stack includes Adminer for database inspection.
 - `POST /api/v1/experiments/{id}/cancel`
 - `POST /api/v1/experiments/{id}/pause`
 - `POST /api/v1/admin/ingest/arxiv`
+- `POST /api/v1/admin/discovery/sync`
 - `POST /api/v1/admin/scout/run`
 - `POST /api/v1/admin/architect/run`
 - `POST /api/v1/admin/review/run`

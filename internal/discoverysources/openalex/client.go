@@ -77,13 +77,16 @@ func (c *Client) Discover(ctx context.Context, req discoverysources.DiscoverRequ
 	}
 
 	items := make([]discoverysources.Item, 0, len(payload.Results))
-	for _, result := range payload.Results {
-		items = append(items, normalizeWork(result))
+	for index, result := range payload.Results {
+		items = append(items, normalizeWork(result, index))
 	}
 
 	return discoverysources.DiscoverResult{
-		Source: c.Name(),
-		Items:  items,
+		Source:     c.Name(),
+		TopicShard: strings.TrimSpace(req.TopicShard),
+		RunMode:    req.RunMode,
+		Query:      strings.TrimSpace(req.Query),
+		Items:      items,
 	}, nil
 }
 
@@ -114,7 +117,7 @@ func (c *Client) buildURL(query string, topics []string, since *time.Time, maxRe
 	return parsed.String(), nil
 }
 
-func normalizeWork(work rawWork) discoverysources.Item {
+func normalizeWork(work rawWork, rank int) discoverysources.Item {
 	publishedAt := parseDate(work.PublicationDate)
 	updatedAt := parseDate(work.UpdatedDate)
 	openAlexID := strings.TrimSpace(work.ID)
@@ -146,21 +149,25 @@ func normalizeWork(work rawWork) discoverysources.Item {
 	}
 
 	metadata := map[string]any{
-		"openalex_id":       openAlexID,
-		"doi":               strings.TrimSpace(work.DOI),
-		"cited_by_count":    work.CitedByCount,
-		"publication_year":  work.PublicationYear,
-		"publication_date":  strings.TrimSpace(work.PublicationDate),
-		"updated_date":      strings.TrimSpace(work.UpdatedDate),
-		"type":              strings.TrimSpace(work.Type),
-		"primary_topic":     strings.TrimSpace(work.PrimaryTopic.DisplayName),
-		"relevance_score":   work.RelevanceScore,
-		"best_oa_pdf_url":   strings.TrimSpace(work.BestOALocation.PDFURL),
-		"landing_page_url":  strings.TrimSpace(work.PrimaryLocation.LandingPageURL),
-		"open_access_is_oa": work.OpenAccess.IsOA,
+		"kind":               "paper",
+		"openalex_id":        openAlexID,
+		"doi":                strings.TrimSpace(work.DOI),
+		"arxiv_id":           extractArxivID(firstNonEmpty(canonicalURL, pdfURL)),
+		"cited_by_count":     work.CitedByCount,
+		"publication_year":   work.PublicationYear,
+		"publication_date":   strings.TrimSpace(work.PublicationDate),
+		"updated_date":       strings.TrimSpace(work.UpdatedDate),
+		"type":               strings.TrimSpace(work.Type),
+		"primary_topic":      strings.TrimSpace(work.PrimaryTopic.DisplayName),
+		"relevance_score":    work.RelevanceScore,
+		"best_oa_pdf_url":    strings.TrimSpace(work.BestOALocation.PDFURL),
+		"landing_page_url":   strings.TrimSpace(work.PrimaryLocation.LandingPageURL),
+		"open_access_is_oa":  work.OpenAccess.IsOA,
+		"rank_within_source": rank + 1,
 	}
 
 	return discoverysources.Item{
+		Kind:         "paper",
 		Source:       "openalex",
 		ExternalID:   extractExternalID(openAlexID),
 		Title:        collapseWhitespace(work.DisplayName),
@@ -217,6 +224,37 @@ func nonEmpty(in []string) []string {
 		}
 	}
 	return out
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func extractArxivID(value string) string {
+	value = strings.TrimSpace(strings.ToLower(value))
+	if !strings.Contains(value, "arxiv.org/") {
+		return ""
+	}
+	if idx := strings.Index(value, "/abs/"); idx >= 0 {
+		return normalizeArxivID(value[idx+5:])
+	}
+	if idx := strings.Index(value, "/pdf/"); idx >= 0 {
+		return normalizeArxivID(value[idx+5:])
+	}
+	return ""
+}
+
+func normalizeArxivID(value string) string {
+	value = strings.TrimSpace(strings.ToLower(value))
+	value = strings.TrimPrefix(value, "arxiv:")
+	value = strings.TrimSuffix(value, ".pdf")
+	return value
 }
 
 func reconstructAbstract(inverted map[string][]int) string {

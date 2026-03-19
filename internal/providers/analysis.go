@@ -15,6 +15,10 @@ type DocumentAttachment struct {
 type ScoutAnalysisRequest struct {
 	ResearchItemID  string
 	Source          string
+	ScoutKey        string
+	ScoutLabel      string
+	TopicShard      string
+	DiscoveryQuery  string
 	Title           string
 	Summary         string
 	Domain          string
@@ -24,6 +28,18 @@ type ScoutAnalysisRequest struct {
 	HasFullText     bool
 	PDF             *DocumentAttachment
 	FullTextSnippet string
+	SourceEvidence  []SourceEvidence
+}
+
+type SourceEvidence struct {
+	Source           string
+	TopicShard       string
+	Query            string
+	RankWithinSource int
+	Title            string
+	Summary          string
+	CanonicalURL     string
+	Tags             []string
 }
 
 type ScoutAssessment struct {

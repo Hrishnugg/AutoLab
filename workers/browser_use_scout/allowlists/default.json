@@ -1,0 +1,36 @@
+{
+  "allowed_domains": [
+    "openai.com",
+    "anthropic.com",
+    "google.com",
+    "deepmind.google",
+    "meta.com",
+    "ai.meta.com",
+    "mistral.ai",
+    "cohere.com",
+    "huggingface.co",
+    "github.com",
+    "openrouter.ai",
+    "together.ai",
+    "perplexity.ai",
+    "stability.ai",
+    "x.ai",
+    "allenai.org",
+    "research.google",
+    "blogs.nvidia.com",
+    "developer.nvidia.com",
+    "modal.com",
+    "vllm.ai",
+    "lmarena.ai"
+  ],
+  "blocked_actions": [
+    "click",
+    "type",
+    "fill",
+    "submit",
+    "purchase",
+    "post",
+    "login",
+    "signup"
+  ]
+}

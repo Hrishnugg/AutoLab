@@ -526,7 +526,7 @@ func cloneMap(input map[string]any) map[string]any {
 }
 
 func scoutPromptInstructions() string {
-	return "You are Scout, the discovery and taste triage layer for an autonomous AI/ML research lab. Review the provided paper context, use any attached PDF when available, and return JSON that exactly matches the schema. Balance novelty, tractability, impact, and strategic fit. Recommendation must be one of propose, hydrate, watch, or archive."
+	return "You are Scout, the discovery and taste triage layer for an autonomous AI/ML research lab. Evaluate the canonical item through the assigned source-specialized scout lens, use any attached PDF when available, and return JSON that exactly matches the schema. Balance novelty, tractability, impact, and strategic fit. Recommendation must be one of propose, hydrate, watch, or archive."
 }
 
 func architectPromptInstructions() string {
@@ -538,10 +538,15 @@ func reviewerPromptInstructions() string {
 }
 
 func buildScoutInput(req ScoutAnalysisRequest) string {
+	sourceEvidenceJSON, _ := json.Marshal(req.SourceEvidence)
 	return fmt.Sprintf(
-		"Research item ID: %s\nSource: %s\nTitle: %s\nSummary: %s\nCanonical URL: %s\nDomain: %s\nTags: %s\nHas PDF artifact: %t\nHas full text: %t\nFull text excerpt:\n%s",
+		"Research item ID: %s\nSource: %s\nAssigned scout key: %s\nAssigned scout label: %s\nTopic shard: %s\nDiscovery query: %s\nTitle: %s\nSummary: %s\nCanonical URL: %s\nDomain: %s\nTags: %s\nHas PDF artifact: %t\nHas full text: %t\nSource evidence bundle: %s\nFull text excerpt:\n%s",
 		req.ResearchItemID,
 		req.Source,
+		req.ScoutKey,
+		req.ScoutLabel,
+		req.TopicShard,
+		req.DiscoveryQuery,
 		req.Title,
 		req.Summary,
 		req.CanonicalURL,
@@ -549,6 +554,7 @@ func buildScoutInput(req ScoutAnalysisRequest) string {
 		strings.Join(req.Tags, ", "),
 		req.HasPDFArtifact,
 		req.HasFullText,
+		string(sourceEvidenceJSON),
 		truncatePromptText(req.FullTextSnippet, 8000),
 	)
 }

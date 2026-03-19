@@ -44,6 +44,12 @@ func (p *MockAnalysisProvider) Name() string {
 func (p *MockAnalysisProvider) AnalyzeResearchItem(_ context.Context, req ScoutAnalysisRequest) (ScoutAssessment, error) {
 	text := normalizedAnalysisText(req.Title, req.Summary, strings.Join(req.Tags, " "), req.FullTextSnippet)
 	profile, matches := matchAnalysisProfile(text)
+	if strings.TrimSpace(req.ScoutKey) != "" {
+		profile.Key = strings.TrimSpace(req.ScoutKey)
+	}
+	if strings.TrimSpace(req.ScoutLabel) != "" {
+		profile.Label = strings.TrimSpace(req.ScoutLabel)
+	}
 
 	relevance := 54.0 + float64(matches*12)
 	if req.Domain == "ai_ml" {
@@ -156,6 +162,8 @@ func (p *MockAnalysisProvider) AnalyzeResearchItem(_ context.Context, req ScoutA
 		Confidence:        confidence,
 		Signals: map[string]any{
 			"matched_profile":  profile.Key,
+			"topic_shard":      req.TopicShard,
+			"discovery_query":  req.DiscoveryQuery,
 			"keyword_matches":  matches,
 			"has_pdf_artifact": req.HasPDFArtifact,
 			"has_full_text":    req.HasFullText,

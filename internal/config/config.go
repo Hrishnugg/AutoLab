@@ -18,6 +18,7 @@ type Config struct {
 	ShutdownTimeout                time.Duration
 	EnableBackgroundJobs           bool
 	DiscoveryInterval              time.Duration
+	WebDiscoveryInterval           time.Duration
 	DiscoveryRunOnStartup          bool
 	ScoutRunLimit                  int
 	ArchitectRunLimit              int
@@ -63,6 +64,17 @@ type Config struct {
 	HuggingFaceQuery               string
 	HuggingFaceMaxResults          int
 	HuggingFaceToken               string
+	EnableWebDiscovery             bool
+	WebSearchQuery                 string
+	WebSearchMaxResults            int
+	DiscoveryTopicShards           []string
+	BrowserUsePythonBin            string
+	BrowserUseWorkerPath           string
+	BrowserUseSearchEngine         string
+	BrowserUseAllowlistProfilePath string
+	BrowserUseAuthProfileDir       string
+	BrowserUseTaskTimeout          time.Duration
+	BrowserUseMaxPagesPerTask      int
 	OpenAICouncilPrimaryModel      string
 	OpenAICouncilCriticModel       string
 	OpenAICouncilResourceModel     string
@@ -98,6 +110,10 @@ func Load() (Config, error) {
 	discoveryInterval, err := time.ParseDuration(envOrDefault("DISCOVERY_INTERVAL", "30m"))
 	if err != nil {
 		return Config{}, fmt.Errorf("parse DISCOVERY_INTERVAL: %w", err)
+	}
+	webDiscoveryInterval, err := time.ParseDuration(envOrDefault("WEB_DISCOVERY_INTERVAL", "4h"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse WEB_DISCOVERY_INTERVAL: %w", err)
 	}
 
 	scoutRunLimit, err := parsePositiveInt("SCOUT_RUN_LIMIT", 25)
@@ -166,6 +182,14 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	webSearchMaxResults, err := parsePositiveInt("WEB_DISCOVERY_MAX_RESULTS", 8)
+	if err != nil {
+		return Config{}, err
+	}
+	browserUseMaxPagesPerTask, err := parsePositiveInt("BROWSER_USE_MAX_PAGES_PER_TASK", 5)
+	if err != nil {
+		return Config{}, err
+	}
 
 	pdfHTTPTimeout, err := time.ParseDuration(envOrDefault("PDF_HTTP_TIMEOUT", "60s"))
 	if err != nil {
@@ -175,6 +199,10 @@ func Load() (Config, error) {
 	openAIAnalysisTimeout, err := time.ParseDuration(envOrDefault("OPENAI_ANALYSIS_TIMEOUT", "10m"))
 	if err != nil {
 		return Config{}, fmt.Errorf("parse OPENAI_ANALYSIS_TIMEOUT: %w", err)
+	}
+	browserUseTaskTimeout, err := time.ParseDuration(envOrDefault("BROWSER_USE_TASK_TIMEOUT", "3m"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse BROWSER_USE_TASK_TIMEOUT: %w", err)
 	}
 
 	openAIAnalysisReasoningEffort, err := parseOpenAIReasoningEffort("OPENAI_ANALYSIS_REASONING_EFFORT", "xhigh")
@@ -261,6 +289,7 @@ func Load() (Config, error) {
 		ShutdownTimeout:                shutdownTimeout,
 		EnableBackgroundJobs:           parseBool("ENABLE_BACKGROUND_JOBS", true),
 		DiscoveryInterval:              discoveryInterval,
+		WebDiscoveryInterval:           webDiscoveryInterval,
 		DiscoveryRunOnStartup:          parseBool("DISCOVERY_RUN_ON_STARTUP", true),
 		ScoutRunLimit:                  scoutRunLimit,
 		ArchitectRunLimit:              architectRunLimit,
@@ -306,6 +335,17 @@ func Load() (Config, error) {
 		HuggingFaceQuery:               envOrDefault("HUGGINGFACE_QUERY", "agent"),
 		HuggingFaceMaxResults:          huggingFaceMaxResults,
 		HuggingFaceToken:               strings.TrimSpace(os.Getenv("HUGGINGFACE_TOKEN")),
+		EnableWebDiscovery:             parseBool("ENABLE_WEB_DISCOVERY", false),
+		WebSearchQuery:                 envOrDefault("WEB_DISCOVERY_QUERY", "latest ai research releases benchmarks model announcements"),
+		WebSearchMaxResults:            webSearchMaxResults,
+		DiscoveryTopicShards:           parseCSV(envOrDefault("DISCOVERY_TOPIC_SHARDS", "agents,foundation_models,multimodal,ml_systems,open_source_repos,model_releases")),
+		BrowserUsePythonBin:            envOrDefault("BROWSER_USE_PYTHON_BIN", "python3"),
+		BrowserUseWorkerPath:           envOrDefault("BROWSER_USE_WORKER_PATH", "workers/browser_use_scout/worker.py"),
+		BrowserUseSearchEngine:         envOrDefault("BROWSER_USE_SEARCH_ENGINE", "DuckDuckGo"),
+		BrowserUseAllowlistProfilePath: envOrDefault("BROWSER_USE_ALLOWLIST_PROFILE_PATH", "workers/browser_use_scout/allowlists/default.json"),
+		BrowserUseAuthProfileDir:       envOrDefault("BROWSER_USE_AUTH_PROFILE_DIR", ".data/browser_profiles"),
+		BrowserUseTaskTimeout:          browserUseTaskTimeout,
+		BrowserUseMaxPagesPerTask:      browserUseMaxPagesPerTask,
 		OpenAICouncilPrimaryModel:      envOrDefault("OPENAI_COUNCIL_PRIMARY_MODEL", envOrDefault("OPENAI_ANALYSIS_MODEL", "gpt-5.4")),
 		OpenAICouncilCriticModel:       envOrDefault("OPENAI_COUNCIL_CRITIC_MODEL", envOrDefault("OPENAI_ANALYSIS_MODEL", "gpt-5.4")),
 		OpenAICouncilResourceModel:     envOrDefault("OPENAI_COUNCIL_RESOURCE_MODEL", envOrDefault("OPENAI_ANALYSIS_MODEL", "gpt-5.4")),

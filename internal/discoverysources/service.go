@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Hrishnugg/AutoLab/internal/research"
@@ -14,6 +15,9 @@ import (
 
 type SyncResult struct {
 	Source          string   `json:"source"`
+	TopicShard      string   `json:"topic_shard,omitempty"`
+	RunMode         string   `json:"run_mode,omitempty"`
+	Query           string   `json:"query,omitempty"`
 	Fetched         int      `json:"fetched"`
 	Persisted       int      `json:"persisted"`
 	Failed          int      `json:"failed"`
@@ -23,6 +27,7 @@ type SyncResult struct {
 
 type DefaultSyncer interface {
 	SyncDefaults(context.Context) ([]SyncResult, error)
+	SyncWebDefaults(context.Context) ([]SyncResult, error)
 	SyncSource(context.Context, string, DiscoverRequest) (SyncResult, error)
 }
 
@@ -33,9 +38,16 @@ type Service struct {
 	defaultRequests map[string]DiscoverRequest
 	defaultKind     string
 	defaultDomain   string
+	topicShards     []TopicShard
 }
 
-func NewService(logger *slog.Logger, researchStore *research.Store, defaultKind string, defaultDomain string, defaultRequests map[string]DiscoverRequest, sources ...Source) *Service {
+type TopicShard struct {
+	Key          string
+	Query        string
+	SourceFilter map[string]bool
+}
+
+func NewService(logger *slog.Logger, researchStore *research.Store, defaultKind string, defaultDomain string, topicShards []string, defaultRequests map[string]DiscoverRequest, sources ...Source) *Service {
 	registered := make(map[string]Source, len(sources))
 	for _, source := range sources {
 		if source == nil {
@@ -58,35 +70,16 @@ func NewService(logger *slog.Logger, researchStore *research.Store, defaultKind 
 		defaultRequests: defaultRequests,
 		defaultKind:     defaultKind,
 		defaultDomain:   defaultDomain,
+		topicShards:     buildTopicShards(topicShards),
 	}
 }
 
 func (s *Service) SyncDefaults(ctx context.Context) ([]SyncResult, error) {
-	if s.researchStore == nil {
-		return nil, fmt.Errorf("discovery source service not configured")
-	}
+	return s.syncByMode(ctx, "api")
+}
 
-	sourceNames := make([]string, 0, len(s.defaultRequests))
-	for sourceName := range s.defaultRequests {
-		sourceNames = append(sourceNames, sourceName)
-	}
-	sort.Strings(sourceNames)
-
-	results := make([]SyncResult, 0, len(sourceNames))
-	for _, sourceName := range sourceNames {
-		request := s.defaultRequests[sourceName]
-		result, err := s.SyncSource(ctx, sourceName, request)
-		if err != nil {
-			results = append(results, SyncResult{
-				Source: sourceName,
-				Failed: 1,
-				Errors: []string{err.Error()},
-			})
-			continue
-		}
-		results = append(results, result)
-	}
-	return results, nil
+func (s *Service) SyncWebDefaults(ctx context.Context) ([]SyncResult, error) {
+	return s.syncByMode(ctx, "interactive_web")
 }
 
 func (s *Service) SyncSource(ctx context.Context, sourceName string, request DiscoverRequest) (SyncResult, error) {
@@ -104,13 +97,120 @@ func (s *Service) SyncSource(ctx context.Context, sourceName string, request Dis
 		request.Since = &defaultSince
 	}
 
+	tasks := []DiscoveryTask{s.discoveryTask(sourceName, request)}
+	if strings.TrimSpace(request.TopicShard) == "" {
+		tasks = s.defaultTasksForSource(sourceName, request)
+	}
+
+	results := make([]SyncResult, 0, len(tasks))
+	for _, task := range tasks {
+		result, err := s.syncTask(ctx, source, task)
+		if err != nil {
+			results = append(results, SyncResult{
+				Source:     source.Name(),
+				TopicShard: task.TopicShard,
+				RunMode:    task.RunMode,
+				Query:      task.Query,
+				Failed:     1,
+				Errors:     []string{err.Error()},
+			})
+			continue
+		}
+		results = append(results, result)
+	}
+	return aggregateSyncResults(source.Name(), results), nil
+}
+
+func (s *Service) syncByMode(ctx context.Context, runMode string) ([]SyncResult, error) {
+	if s.researchStore == nil {
+		return nil, fmt.Errorf("discovery source service not configured")
+	}
+
+	sourceNames := make([]string, 0, len(s.defaultRequests))
+	for sourceName, request := range s.defaultRequests {
+		if normalizedRunMode(request.RunMode) != normalizedRunMode(runMode) {
+			continue
+		}
+		sourceNames = append(sourceNames, sourceName)
+	}
+	sort.Strings(sourceNames)
+
+	type taskResult struct {
+		result SyncResult
+	}
+	results := make([]SyncResult, 0)
+	outCh := make(chan taskResult, len(sourceNames)*maxInt(len(s.topicShards), 1))
+	var wg sync.WaitGroup
+	for _, sourceName := range sourceNames {
+		source, ok := s.sources[sourceName]
+		if !ok {
+			continue
+		}
+		for _, task := range s.defaultTasksForSource(sourceName, s.defaultRequests[sourceName]) {
+			source := source
+			task := task
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				result, err := s.syncTask(ctx, source, task)
+				if err != nil {
+					outCh <- taskResult{result: SyncResult{
+						Source:     source.Name(),
+						TopicShard: task.TopicShard,
+						RunMode:    task.RunMode,
+						Query:      task.Query,
+						Failed:     1,
+						Errors:     []string{err.Error()},
+					}}
+					return
+				}
+				outCh <- taskResult{result: result}
+			}()
+		}
+	}
+	wg.Wait()
+	close(outCh)
+	for out := range outCh {
+		results = append(results, out.result)
+	}
+	sort.SliceStable(results, func(i, j int) bool {
+		if results[i].Source == results[j].Source {
+			return results[i].TopicShard < results[j].TopicShard
+		}
+		return results[i].Source < results[j].Source
+	})
+	return results, nil
+}
+
+func (s *Service) syncTask(ctx context.Context, source Source, task DiscoveryTask) (SyncResult, error) {
+	if task.Since == nil && normalizedRunMode(task.RunMode) == "api" {
+		defaultSince := time.Now().Add(-14 * 24 * time.Hour).UTC()
+		task.Since = &defaultSince
+	}
+	request := DiscoverRequest{
+		Query:               task.Query,
+		Source:              task.Source,
+		TopicShard:          task.TopicShard,
+		RunMode:             task.RunMode,
+		AuthProfile:         task.AuthProfile,
+		AllowlistProfile:    task.AllowlistProfile,
+		SearchEngine:        task.SearchEngine,
+		MaxPages:            task.MaxPages,
+		MaxResults:          task.MaxResults,
+		Since:               task.Since,
+		DisableDefaultSince: task.Since == nil,
+	}
+
 	discovered, err := source.Discover(ctx, request)
 	if err != nil {
-		return SyncResult{}, fmt.Errorf("discover from %s: %w", sourceName, err)
+		return SyncResult{}, fmt.Errorf("discover from %s: %w", source.Name(), err)
 	}
 
 	result := SyncResult{
 		Source:          source.Name(),
+		TopicShard:      task.TopicShard,
+		RunMode:         task.RunMode,
+		Query:           task.Query,
 		Fetched:         len(discovered.Items),
 		ResearchItemIDs: make([]string, 0, len(discovered.Items)),
 	}
@@ -121,12 +221,18 @@ func (s *Service) SyncSource(ctx context.Context, sourceName string, request Dis
 			result.Errors = append(result.Errors, err.Error())
 			continue
 		}
-		researchItemID, err := s.researchStore.UpsertResearchItemWithDocument(ctx, itemParams, docParams)
+		observationParams, err := BuildObservationParams(item, request)
+		if err != nil {
+			result.Failed++
+			result.Errors = append(result.Errors, err.Error())
+			continue
+		}
+		researchItemID, err := s.researchStore.UpsertObservedResearchItemWithDocument(ctx, itemParams, docParams, observationParams)
 		if err != nil {
 			result.Failed++
 			result.Errors = append(result.Errors, err.Error())
 			if s.logger != nil {
-				s.logger.Error("failed to persist discovered item", "source", source.Name(), "external_id", item.ExternalID, "error", err)
+				s.logger.Error("failed to persist discovered item", "source", source.Name(), "external_id", item.ExternalID, "topic_shard", task.TopicShard, "error", err)
 			}
 			continue
 		}
@@ -149,6 +255,8 @@ func (s *Service) insertDiscoveryEntry(ctx context.Context, result SyncResult, r
 	payloadJSON, err := json.Marshal(map[string]any{
 		"source":             result.Source,
 		"query":              strings.TrimSpace(request.Query),
+		"topic_shard":        strings.TrimSpace(request.TopicShard),
+		"run_mode":           normalizedRunMode(request.RunMode),
 		"topics":             request.Topics,
 		"fetched":            result.Fetched,
 		"persisted":          result.Persisted,
@@ -180,4 +288,126 @@ func (s *Service) insertDiscoveryEntry(ctx context.Context, result SyncResult, r
 		Body:           body,
 		PayloadJSON:    payloadJSON,
 	})
+}
+
+func (s *Service) defaultTasksForSource(sourceName string, request DiscoverRequest) []DiscoveryTask {
+	if strings.TrimSpace(request.TopicShard) != "" {
+		return []DiscoveryTask{s.discoveryTask(sourceName, request)}
+	}
+
+	runMode := normalizedRunMode(request.RunMode)
+	if len(s.topicShards) == 0 || runMode == "interactive_web" && sourceName == "websearch" && len(s.topicShards) == 0 {
+		return []DiscoveryTask{s.discoveryTask(sourceName, request)}
+	}
+
+	out := make([]DiscoveryTask, 0, len(s.topicShards))
+	for _, shard := range s.topicShards {
+		if len(shard.SourceFilter) > 0 && !shard.SourceFilter[sourceName] {
+			continue
+		}
+		shardRequest := request
+		shardRequest.TopicShard = shard.Key
+		shardRequest.Query = buildTaskQuery(request.Query, shard.Query)
+		out = append(out, s.discoveryTask(sourceName, shardRequest))
+	}
+	if len(out) == 0 {
+		return []DiscoveryTask{s.discoveryTask(sourceName, request)}
+	}
+	return out
+}
+
+func (s *Service) discoveryTask(sourceName string, request DiscoverRequest) DiscoveryTask {
+	return DiscoveryTask{
+		Source:           sourceName,
+		TopicShard:       strings.TrimSpace(request.TopicShard),
+		Query:            strings.TrimSpace(request.Query),
+		MaxResults:       request.MaxResults,
+		Since:            request.Since,
+		RunMode:          normalizedRunMode(request.RunMode),
+		AuthProfile:      strings.TrimSpace(request.AuthProfile),
+		AllowlistProfile: strings.TrimSpace(request.AllowlistProfile),
+		SearchEngine:     strings.TrimSpace(request.SearchEngine),
+		MaxPages:         request.MaxPages,
+	}
+}
+
+func buildTaskQuery(baseQuery string, shardQuery string) string {
+	baseQuery = strings.TrimSpace(baseQuery)
+	shardQuery = strings.TrimSpace(shardQuery)
+	switch {
+	case baseQuery == "":
+		return shardQuery
+	case shardQuery == "":
+		return baseQuery
+	default:
+		return baseQuery + " " + shardQuery
+	}
+}
+
+func normalizedRunMode(value string) string {
+	if strings.EqualFold(strings.TrimSpace(value), "interactive_web") {
+		return "interactive_web"
+	}
+	return "api"
+}
+
+func maxInt(values ...int) int {
+	best := 0
+	for _, value := range values {
+		if value > best {
+			best = value
+		}
+	}
+	return best
+}
+
+func buildTopicShards(keys []string) []TopicShard {
+	if len(keys) == 0 {
+		keys = []string{"agents", "foundation_models", "multimodal", "ml_systems", "open_source_repos", "model_releases"}
+	}
+
+	definitions := map[string]TopicShard{
+		"agents":            {Key: "agents", Query: "agents autonomous reasoning tool use", SourceFilter: map[string]bool{"arxiv": true, "openalex": true, "github": true, "huggingface": true, "websearch": true}},
+		"foundation_models": {Key: "foundation_models", Query: "foundation models llm transformer alignment", SourceFilter: map[string]bool{"arxiv": true, "openalex": true, "github": true, "huggingface": true, "websearch": true}},
+		"multimodal":        {Key: "multimodal", Query: "multimodal vision audio video", SourceFilter: map[string]bool{"arxiv": true, "openalex": true, "github": true, "huggingface": true, "websearch": true}},
+		"ml_systems":        {Key: "ml_systems", Query: "ml systems inference serving optimization", SourceFilter: map[string]bool{"arxiv": true, "openalex": true, "github": true, "websearch": true}},
+		"open_source_repos": {Key: "open_source_repos", Query: "open source ai repositories releases frameworks", SourceFilter: map[string]bool{"github": true, "websearch": true}},
+		"model_releases":    {Key: "model_releases", Query: "model releases checkpoints benchmarks", SourceFilter: map[string]bool{"huggingface": true, "websearch": true, "github": true}},
+	}
+
+	out := make([]TopicShard, 0, len(keys))
+	seen := make(map[string]struct{}, len(keys))
+	for _, key := range keys {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		if shard, ok := definitions[key]; ok {
+			out = append(out, shard)
+			seen[key] = struct{}{}
+			continue
+		}
+		out = append(out, TopicShard{Key: key, Query: key})
+		seen[key] = struct{}{}
+	}
+	return out
+}
+
+func aggregateSyncResults(source string, results []SyncResult) SyncResult {
+	aggregated := SyncResult{
+		Source:          source,
+		ResearchItemIDs: make([]string, 0),
+		Errors:          make([]string, 0),
+	}
+	for _, result := range results {
+		aggregated.Fetched += result.Fetched
+		aggregated.Persisted += result.Persisted
+		aggregated.Failed += result.Failed
+		aggregated.ResearchItemIDs = append(aggregated.ResearchItemIDs, result.ResearchItemIDs...)
+		aggregated.Errors = append(aggregated.Errors, result.Errors...)
+	}
+	return aggregated
 }

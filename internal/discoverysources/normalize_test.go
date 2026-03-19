@@ -68,6 +68,28 @@ func TestBuildResearchParamsUsesItemKindForDocumentContentType(t *testing.T) {
 	}
 }
 
+func TestBuildResearchParamsDerivesCanonicalKeyForPapers(t *testing.T) {
+	item := Item{
+		Kind:         "paper",
+		Source:       "openalex",
+		ExternalID:   "W123",
+		Title:        "Merged Paper",
+		Summary:      "Summary",
+		CanonicalURL: "https://arxiv.org/abs/2501.12345",
+		Metadata: map[string]any{
+			"doi": "",
+		},
+	}
+
+	itemParams, _, err := BuildResearchParams(item, "paper", "ai_ml")
+	if err != nil {
+		t.Fatalf("BuildResearchParams returned error: %v", err)
+	}
+	if itemParams.CanonicalKey != "arxiv:2501.12345" {
+		t.Fatalf("unexpected canonical key: %q", itemParams.CanonicalKey)
+	}
+}
+
 func TestBuildResearchParamsValidatesRequiredFields(t *testing.T) {
 	_, _, err := BuildResearchParams(Item{ExternalID: "id-only"}, "paper", "ai_ml")
 	if err == nil {

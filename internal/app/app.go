@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -24,6 +25,7 @@ import (
 	githubsource "github.com/Hrishnugg/AutoLab/internal/discoverysources/github"
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources/huggingface"
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources/openalex"
+	"github.com/Hrishnugg/AutoLab/internal/discoverysources/websearch"
 	"github.com/Hrishnugg/AutoLab/internal/engineer"
 	"github.com/Hrishnugg/AutoLab/internal/fulltext"
 	"github.com/Hrishnugg/AutoLab/internal/httpserver"
@@ -162,6 +164,53 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 				return scoutRunner.Run(ctx, request)
 			})
 		}
+		if discoverySourceSyncer != nil {
+			jobManager.Register("discovery_sync", func(ctx context.Context, payload json.RawMessage) (any, error) {
+				var request struct {
+					Source     string   `json:"source"`
+					Query      string   `json:"query"`
+					Topics     []string `json:"topics"`
+					TopicShard string   `json:"topic_shard"`
+					MaxResults int      `json:"max_results"`
+				}
+				if len(payload) > 0 {
+					if err := json.Unmarshal(payload, &request); err != nil {
+						return nil, err
+					}
+				}
+				if strings.TrimSpace(request.Source) != "" {
+					return discoverySourceSyncer.SyncSource(ctx, strings.TrimSpace(request.Source), discoverysources.DiscoverRequest{
+						Query:      strings.TrimSpace(request.Query),
+						Topics:     request.Topics,
+						TopicShard: strings.TrimSpace(request.TopicShard),
+						MaxResults: request.MaxResults,
+					})
+				}
+				return discoverySourceSyncer.SyncDefaults(ctx)
+			})
+			jobManager.Register("web_discovery", func(ctx context.Context, payload json.RawMessage) (any, error) {
+				var request struct {
+					Source     string `json:"source"`
+					Query      string `json:"query"`
+					TopicShard string `json:"topic_shard"`
+					MaxResults int    `json:"max_results"`
+				}
+				if len(payload) > 0 {
+					if err := json.Unmarshal(payload, &request); err != nil {
+						return nil, err
+					}
+				}
+				if strings.TrimSpace(request.Source) != "" {
+					return discoverySourceSyncer.SyncSource(ctx, strings.TrimSpace(request.Source), discoverysources.DiscoverRequest{
+						Query:      strings.TrimSpace(request.Query),
+						TopicShard: strings.TrimSpace(request.TopicShard),
+						MaxResults: request.MaxResults,
+						RunMode:    "interactive_web",
+					})
+				}
+				return discoverySourceSyncer.SyncWebDefaults(ctx)
+			})
+		}
 		if architectRunner != nil {
 			jobManager.Register("architect", func(ctx context.Context, payload json.RawMessage) (any, error) {
 				var request architect.RunRequest
@@ -211,6 +260,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 				manifestRebuilder,
 				memoryEmbedder,
 				cfg.DiscoveryInterval,
+				cfg.WebDiscoveryInterval,
 				cfg.DiscoveryRunOnStartup,
 				cfg.ScoutRunLimit,
 				cfg.ArchitectRunLimit,
@@ -244,7 +294,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 }
 
 func buildDiscoverySourceSyncer(logger *slog.Logger, researchStore *research.Store, cfg config.Config) discoverysources.DefaultSyncer {
-	sources := make([]discoverysources.Source, 0, 3)
+	sources := make([]discoverysources.Source, 0, 4)
 	defaultRequests := map[string]discoverysources.DiscoverRequest{}
 
 	if cfg.EnableOpenAlexDiscovery {
@@ -269,11 +319,32 @@ func buildDiscoverySourceSyncer(logger *slog.Logger, researchStore *research.Sto
 			DisableDefaultSince: true,
 		}
 	}
+	if cfg.EnableWebDiscovery {
+		sources = append(sources, websearch.NewClient(
+			cfg.BrowserUsePythonBin,
+			cfg.BrowserUseWorkerPath,
+			cfg.BrowserUseSearchEngine,
+			cfg.BrowserUseAllowlistProfilePath,
+			cfg.BrowserUseAuthProfileDir,
+			cfg.BrowserUseTaskTimeout,
+			cfg.BrowserUseMaxPagesPerTask,
+		))
+		defaultRequests["websearch"] = discoverysources.DiscoverRequest{
+			Query:               cfg.WebSearchQuery,
+			MaxResults:          cfg.WebSearchMaxResults,
+			RunMode:             "interactive_web",
+			DisableDefaultSince: true,
+			SearchEngine:        cfg.BrowserUseSearchEngine,
+			AuthProfile:         cfg.BrowserUseAuthProfileDir,
+			AllowlistProfile:    cfg.BrowserUseAllowlistProfilePath,
+			MaxPages:            cfg.BrowserUseMaxPagesPerTask,
+		}
+	}
 	if len(sources) == 0 {
 		return nil
 	}
 
-	return discoverysources.NewService(logger, researchStore, "paper", "ai_ml", defaultRequests, sources...)
+	return discoverysources.NewService(logger, researchStore, "paper", "ai_ml", cfg.DiscoveryTopicShards, defaultRequests, sources...)
 }
 
 func newCouncilService(logger *slog.Logger, researchStore *research.Store, cfg config.Config) council.Runner {

@@ -38,9 +38,9 @@ The repository currently has:
 
 ## Progress Snapshot
 
-- Practical V1 core-loop progress: about `85-90%`
-- Practical V1 productization/hardening progress: about `65-75%`
-- Final-vision progress: about `40-45%`
+- Practical V1 core-loop progress: about `88-92%`
+- Practical V1 productization/hardening progress: about `70-80%`
+- Final-vision progress: about `45-50%`
 
 Interpretation:
 
@@ -64,7 +64,7 @@ V1 is complete when the system can run a usable internal research loop:
 
 ### Next Up
 
-1. build the internal dashboard for inbox, findings, proposals, experiments, manifests, and LLM traces
+1. wait for the Paper design pass, then implement the internal dashboard for inbox, findings, proposals, experiments, manifests, and LLM traces
 2. deepen Scout from active multi-source sync into real source-specialized subagents
 3. harden the multi-model Council path with stronger disagreement handling and resource governance
 4. generate richer working-memory manifests at thread and proposal scope
@@ -75,7 +75,7 @@ V1 is complete when the system can run a usable internal research loop:
 
 ### Discovery
 
-- deepen non-Arxiv discovery sources in the live loop
+- move from active multi-source sync into source-specialized Scout subagents
 - Scout-driven hydration recommendations tied to source-specific discovery
 - LLM-backed Scout subagents working in parallel by topic/source
 
@@ -90,7 +90,7 @@ V1 is complete when the system can run a usable internal research loop:
 - proposal revision loop
 - richer multi-model council workflow beyond the initial live path
 - richer reviewer/council UX
-- approval queue UI
+- approval queue UI and operator overrides where desired
 - prompt/version management UI for provider-backed planning
 
 ### Execution
@@ -112,7 +112,7 @@ V1 is complete when the system can run a usable internal research loop:
 
 ### Product/Operations
 
-- richer UI
+- dashboard implementation once the Paper design is ready
 - integration tests
 - deploy scripts
 - observability and audit coverage across workflows
@@ -167,11 +167,11 @@ The final system goes beyond V1 into a continuously running autonomous research 
 
 ## Execution Order
 
-The fastest path remains:
+The fastest path from here is:
 
-1. build the operator dashboard
-2. deepen active multi-source Scout discovery into source-specialized subagents
-3. mature the Council path with stronger disagreement and allocation logic
-4. deepen working-memory manifests and retrieval shaping
-5. add taste calibration/backtesting
+1. deepen active multi-source Scout discovery into source-specialized subagents
+2. mature the Council path with stronger disagreement and allocation logic
+3. deepen working-memory manifests and retrieval shaping
+4. add taste calibration/backtesting
+5. implement the dashboard once the Paper design is ready
 6. then add safe self-improvement

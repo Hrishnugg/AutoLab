@@ -230,6 +230,7 @@ func (h *Handler) ListResearchItems(w http.ResponseWriter, r *http.Request) {
 			SELECT scout_key, recommendation
 			FROM scout_findings sf
 			WHERE sf.research_item_id = research_items.id
+			  AND sf.scout_key = 'merged__all'
 			ORDER BY sf.updated_at DESC
 			LIMIT 1
 		) sf ON TRUE
@@ -830,7 +831,9 @@ func (h *Handler) TriggerDiscoverySync(w http.ResponseWriter, r *http.Request) {
 		Source     string   `json:"source"`
 		Query      string   `json:"query"`
 		Topics     []string `json:"topics"`
+		TopicShard string   `json:"topic_shard"`
 		MaxResults int      `json:"max_results"`
+		Async      *bool    `json:"async"`
 	}
 
 	var request requestBody
@@ -845,10 +848,30 @@ func (h *Handler) TriggerDiscoverySync(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	async := request.Async != nil && *request.Async
+
+	if async && h.jobs != nil {
+		jobKind := "discovery_sync"
+		if strings.EqualFold(strings.TrimSpace(request.Source), "websearch") {
+			jobKind = "web_discovery"
+		}
+		job, err := h.jobs.SubmitPersisted(r.Context(), jobKind, request)
+		if err != nil {
+			if !errors.Is(err, jobs.ErrPersistentStoreNotConfigured) {
+				h.serverError(w, err)
+				return
+			}
+		} else {
+			writeJSON(w, http.StatusAccepted, map[string]any{"job": job})
+			return
+		}
+	}
+
 	if source := strings.TrimSpace(request.Source); source != "" {
 		result, err := h.discoverySync.SyncSource(r.Context(), source, discoverysources.DiscoverRequest{
 			Query:      strings.TrimSpace(request.Query),
 			Topics:     request.Topics,
+			TopicShard: strings.TrimSpace(request.TopicShard),
 			MaxResults: request.MaxResults,
 		})
 		if err != nil {
@@ -1252,7 +1275,11 @@ func (h *Handler) ListScoutFindings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	items, err := h.research.ListScoutFindings(r.Context(), parseLimit(r))
+	items, err := h.research.ListScoutFindings(r.Context(), research.ListScoutFindingsParams{
+		Limit:      parseLimit(r),
+		Source:     strings.TrimSpace(r.URL.Query().Get("source")),
+		TopicShard: strings.TrimSpace(r.URL.Query().Get("topic_shard")),
+	})
 	if err != nil {
 		h.serverError(w, err)
 		return
@@ -1313,8 +1340,10 @@ func (h *Handler) GetJob(w http.ResponseWriter, r *http.Request) {
 
 func decodeScoutRunRequest(w http.ResponseWriter, r *http.Request) (scout.RunRequest, bool, bool) {
 	var request struct {
-		Limit int   `json:"limit"`
-		Async *bool `json:"async"`
+		Limit      int    `json:"limit"`
+		Source     string `json:"source"`
+		TopicShard string `json:"topic_shard"`
+		Async      *bool  `json:"async"`
 	}
 
 	if !decodeJSONBody(w, r, &request) {
@@ -1326,7 +1355,11 @@ func decodeScoutRunRequest(w http.ResponseWriter, r *http.Request) (scout.RunReq
 		async = *request.Async
 	}
 
-	return scout.RunRequest{Limit: request.Limit}, async, true
+	return scout.RunRequest{
+		Limit:      request.Limit,
+		Source:     strings.TrimSpace(request.Source),
+		TopicShard: strings.TrimSpace(request.TopicShard),
+	}, async, true
 }
 
 func decodeArchitectRunRequest(w http.ResponseWriter, r *http.Request) (architect.RunRequest, bool, bool) {

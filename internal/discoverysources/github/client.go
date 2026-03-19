@@ -82,13 +82,16 @@ func (c *Client) Discover(ctx context.Context, req discoverysources.DiscoverRequ
 	}
 
 	items := make([]discoverysources.Item, 0, len(payload.Items))
-	for _, repo := range payload.Items {
-		items = append(items, normalizeRepository(repo))
+	for index, repo := range payload.Items {
+		items = append(items, normalizeRepository(repo, index))
 	}
 
 	return discoverysources.DiscoverResult{
-		Source: c.Name(),
-		Items:  items,
+		Source:     c.Name(),
+		TopicShard: strings.TrimSpace(req.TopicShard),
+		RunMode:    req.RunMode,
+		Query:      strings.TrimSpace(req.Query),
+		Items:      items,
 	}, nil
 }
 
@@ -118,7 +121,7 @@ func (c *Client) buildURL(query string, topics []string, since *time.Time, maxRe
 	return parsed.String(), nil
 }
 
-func normalizeRepository(repo repository) discoverysources.Item {
+func normalizeRepository(repo repository, rank int) discoverysources.Item {
 	publishedAt := parseTime(repo.CreatedAt)
 	updatedAt := parseTime(repo.UpdatedAt)
 	tags := append([]string{}, repo.Topics...)
@@ -127,17 +130,18 @@ func normalizeRepository(repo repository) discoverysources.Item {
 	}
 
 	metadata := map[string]any{
-		"kind":              "repo",
-		"full_name":         strings.TrimSpace(repo.FullName),
-		"default_branch":    strings.TrimSpace(repo.DefaultBranch),
-		"language":          strings.TrimSpace(repo.Language),
-		"stargazers_count":  repo.StargazersCount,
-		"forks_count":       repo.ForksCount,
-		"watchers_count":    repo.WatchersCount,
-		"open_issues_count": repo.OpenIssuesCount,
-		"archived":          repo.Archived,
-		"disabled":          repo.Disabled,
-		"license":           strings.TrimSpace(repo.License.Key),
+		"kind":               "repo",
+		"full_name":          strings.TrimSpace(repo.FullName),
+		"default_branch":     strings.TrimSpace(repo.DefaultBranch),
+		"language":           strings.TrimSpace(repo.Language),
+		"stargazers_count":   repo.StargazersCount,
+		"forks_count":        repo.ForksCount,
+		"watchers_count":     repo.WatchersCount,
+		"open_issues_count":  repo.OpenIssuesCount,
+		"archived":           repo.Archived,
+		"disabled":           repo.Disabled,
+		"license":            strings.TrimSpace(repo.License.Key),
+		"rank_within_source": rank + 1,
 	}
 
 	authors := []string{}
