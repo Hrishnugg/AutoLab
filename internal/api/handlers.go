@@ -828,12 +828,16 @@ func (h *Handler) TriggerDiscoverySync(w http.ResponseWriter, r *http.Request) {
 	}
 
 	type requestBody struct {
-		Source     string   `json:"source"`
-		Query      string   `json:"query"`
-		Topics     []string `json:"topics"`
-		TopicShard string   `json:"topic_shard"`
-		MaxResults int      `json:"max_results"`
-		Async      *bool    `json:"async"`
+		Source           string   `json:"source"`
+		Query            string   `json:"query"`
+		Topics           []string `json:"topics"`
+		TopicShard       string   `json:"topic_shard"`
+		MaxResults       int      `json:"max_results"`
+		SearchEngine     string   `json:"search_engine"`
+		AllowlistProfile string   `json:"allowlist_profile"`
+		AuthProfile      string   `json:"auth_profile"`
+		MaxPages         int      `json:"max_pages"`
+		Async            *bool    `json:"async"`
 	}
 
 	var request requestBody
@@ -869,10 +873,14 @@ func (h *Handler) TriggerDiscoverySync(w http.ResponseWriter, r *http.Request) {
 
 	if source := strings.TrimSpace(request.Source); source != "" {
 		result, err := h.discoverySync.SyncSource(r.Context(), source, discoverysources.DiscoverRequest{
-			Query:      strings.TrimSpace(request.Query),
-			Topics:     request.Topics,
-			TopicShard: strings.TrimSpace(request.TopicShard),
-			MaxResults: request.MaxResults,
+			Query:            strings.TrimSpace(request.Query),
+			Topics:           request.Topics,
+			TopicShard:       strings.TrimSpace(request.TopicShard),
+			MaxResults:       request.MaxResults,
+			SearchEngine:     strings.TrimSpace(request.SearchEngine),
+			AllowlistProfile: strings.TrimSpace(request.AllowlistProfile),
+			AuthProfile:      strings.TrimSpace(request.AuthProfile),
+			MaxPages:         request.MaxPages,
 		})
 		if err != nil {
 			h.serverError(w, err)

@@ -51,16 +51,16 @@ type DiscoveryTask struct {
 }
 
 type Item struct {
-	Kind         string
-	Source       string
-	ExternalID   string
-	Title        string
-	Summary      string
-	CanonicalURL string
-	PDFURL       string
-	PublishedAt  *time.Time
-	UpdatedAt    *time.Time
-	Authors      []string
-	Tags         []string
-	Metadata     map[string]any
+	Kind         string         `json:"kind"`
+	Source       string         `json:"source"`
+	ExternalID   string         `json:"external_id"`
+	Title        string         `json:"title"`
+	Summary      string         `json:"summary"`
+	CanonicalURL string         `json:"canonical_url"`
+	PDFURL       string         `json:"pdf_url"`
+	PublishedAt  *time.Time     `json:"published_at,omitempty"`
+	UpdatedAt    *time.Time     `json:"updated_at,omitempty"`
+	Authors      []string       `json:"authors,omitempty"`
+	Tags         []string       `json:"tags,omitempty"`
+	Metadata     map[string]any `json:"metadata,omitempty"`
 }
