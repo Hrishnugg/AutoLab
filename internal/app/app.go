@@ -91,9 +91,6 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 					ScoutReasoningEffort:     cfg.OpenAIScoutReasoningEffort,
 					ArchitectReasoningEffort: cfg.OpenAIArchitectReasoningEffort,
 					ReviewerReasoningEffort:  cfg.OpenAIReviewerReasoningEffort,
-					ScoutMaxOutputTokens:     cfg.OpenAIScoutMaxOutputTokens,
-					ArchitectMaxOutputTokens: cfg.OpenAIArchitectMaxOutputTokens,
-					ReviewerMaxOutputTokens:  cfg.OpenAIReviewerMaxOutputTokens,
 				},
 			))
 		}
@@ -104,10 +101,9 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 				cfg.AnthropicCouncilModel,
 				cfg.AnthropicAnalysisTimeout,
 				providers.AnthropicAnalysisPolicy{
-					ThinkingType:    cfg.AnthropicCouncilThinkingType,
-					ThinkingEffort:  cfg.AnthropicCouncilThinkingEffort,
-					ThinkingBudget:  cfg.AnthropicCouncilThinkingBudget,
-					MaxOutputTokens: cfg.AnthropicCouncilMaxOutputTokens,
+					ThinkingType:   cfg.AnthropicCouncilThinkingType,
+					ThinkingEffort: cfg.AnthropicCouncilThinkingEffort,
+					ThinkingBudget: cfg.AnthropicCouncilThinkingBudget,
 				},
 			))
 		}
@@ -118,9 +114,8 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 				cfg.GeminiCouncilModel,
 				cfg.GeminiAnalysisTimeout,
 				providers.GeminiAnalysisPolicy{
-					ThinkingLevel:   cfg.GeminiCouncilThinkingLevel,
-					ThinkingBudget:  cfg.GeminiCouncilThinkingBudget,
-					MaxOutputTokens: cfg.GeminiCouncilMaxOutputTokens,
+					ThinkingLevel:  cfg.GeminiCouncilThinkingLevel,
+					ThinkingBudget: cfg.GeminiCouncilThinkingBudget,
 				},
 			))
 		}
@@ -400,11 +395,8 @@ func buildCouncilMembers(cfg config.Config) ([]council.Member, string) {
 				cfg.OpenAIAnalysisTimeout,
 				providers.OpenAIAnalysisPolicy{
 					ReviewerReasoningEffort:  cfg.OpenAICouncilPrimaryReasoning,
-					ReviewerMaxOutputTokens:  cfg.OpenAICouncilMaxOutputTokens,
 					ScoutReasoningEffort:     cfg.OpenAIScoutReasoningEffort,
 					ArchitectReasoningEffort: cfg.OpenAIArchitectReasoningEffort,
-					ScoutMaxOutputTokens:     cfg.OpenAIScoutMaxOutputTokens,
-					ArchitectMaxOutputTokens: cfg.OpenAIArchitectMaxOutputTokens,
 				},
 			),
 		})
@@ -423,10 +415,9 @@ func buildCouncilMembers(cfg config.Config) ([]council.Member, string) {
 				cfg.AnthropicCouncilModel,
 				cfg.AnthropicAnalysisTimeout,
 				providers.AnthropicAnalysisPolicy{
-					ThinkingType:    cfg.AnthropicCouncilThinkingType,
-					ThinkingEffort:  cfg.AnthropicCouncilThinkingEffort,
-					ThinkingBudget:  cfg.AnthropicCouncilThinkingBudget,
-					MaxOutputTokens: cfg.AnthropicCouncilMaxOutputTokens,
+					ThinkingType:   cfg.AnthropicCouncilThinkingType,
+					ThinkingEffort: cfg.AnthropicCouncilThinkingEffort,
+					ThinkingBudget: cfg.AnthropicCouncilThinkingBudget,
 				},
 			),
 		})
@@ -445,9 +436,8 @@ func buildCouncilMembers(cfg config.Config) ([]council.Member, string) {
 				cfg.GeminiCouncilModel,
 				cfg.GeminiAnalysisTimeout,
 				providers.GeminiAnalysisPolicy{
-					ThinkingLevel:   cfg.GeminiCouncilThinkingLevel,
-					ThinkingBudget:  cfg.GeminiCouncilThinkingBudget,
-					MaxOutputTokens: cfg.GeminiCouncilMaxOutputTokens,
+					ThinkingLevel:  cfg.GeminiCouncilThinkingLevel,
+					ThinkingBudget: cfg.GeminiCouncilThinkingBudget,
 				},
 			),
 		})

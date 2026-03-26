@@ -288,3 +288,68 @@ func TestOpenAIAnalysisProviderUsesRoleSpecificPolicy(t *testing.T) {
 		t.Fatalf("expected 3 calls, got %d", call)
 	}
 }
+
+func TestOpenAIAnalysisProviderRetriesIncompleteWithoutTokenCap(t *testing.T) {
+	call := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		call++
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatalf("read request body: %v", err)
+		}
+
+		var payload map[string]any
+		if err := json.Unmarshal(body, &payload); err != nil {
+			t.Fatalf("decode request body: %v", err)
+		}
+
+		switch call {
+		case 1:
+			if payload["max_output_tokens"] != float64(2500) {
+				t.Fatalf("expected first request to include max_output_tokens, got %v", payload["max_output_tokens"])
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"id":"resp_incomplete",
+				"model":"gpt-5.4",
+				"status":"incomplete",
+				"usage":{"input_tokens":10,"output_tokens":2500},
+				"output":[]
+			}`))
+		case 2:
+			if _, ok := payload["max_output_tokens"]; ok {
+				t.Fatalf("did not expect retry request to include max_output_tokens")
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"id":"resp_retry",
+				"model":"gpt-5.4",
+				"usage":{"input_tokens":12,"output_tokens":32},
+				"output":[{"type":"message","content":[{"type":"output_text","text":"{\"recommendation\":\"approve\",\"axis_score\":90,\"summary\":\"ok\",\"checks\":[],\"disagreement_flags\":{\"needs_human_check\":false,\"axis\":\"feasibility\",\"concerns\":[]},\"scores\":{\"axis_score\":90},\"reasoning\":{\"summary\":\"ok\"}}"}]}]
+			}`))
+		default:
+			t.Fatalf("unexpected call %d", call)
+		}
+	}))
+	defer server.Close()
+
+	provider := NewOpenAIAnalysisProvider("test-key", server.URL, "gpt-5.4", 5*time.Second, OpenAIAnalysisPolicy{
+		ReviewerReasoningEffort: "medium",
+		ReviewerMaxOutputTokens: 2500,
+	})
+
+	result, err := provider.ReviewProposal(context.Background(), ProposalReviewRequest{
+		ProposalID:    "proposal-1",
+		ProposalTitle: "Proposal title",
+		PrimaryAxis:   "feasibility",
+	})
+	if err != nil {
+		t.Fatalf("ReviewProposal returned error: %v", err)
+	}
+	if result.Recommendation != "approve" {
+		t.Fatalf("expected approve after retry, got %s", result.Recommendation)
+	}
+	if call != 2 {
+		t.Fatalf("expected 2 calls, got %d", call)
+	}
+}

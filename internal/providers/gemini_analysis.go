@@ -218,7 +218,7 @@ func normalizeGeminiAnalysisPolicy(policy GeminiAnalysisPolicy) GeminiAnalysisPo
 		policy.ThinkingBudget = 0
 	}
 	if policy.MaxOutputTokens <= 0 {
-		policy.MaxOutputTokens = 4000
+		policy.MaxOutputTokens = 6000
 	}
 	return policy
 }
@@ -242,7 +242,7 @@ func (p *GeminiAnalysisProvider) runStructuredJSON(ctx context.Context, req gemi
 
 	generationConfig := map[string]any{
 		"responseMimeType": "application/json",
-		"responseSchema":   req.Schema,
+		"responseSchema":   sanitizeGeminiSchema(req.Schema),
 		"maxOutputTokens":  req.MaxOutputTokens,
 	}
 	if thinkingConfig := buildGeminiThinkingConfig(p.policy); len(thinkingConfig) > 0 {
@@ -379,6 +379,28 @@ func extractGeminiUsageInt(payload map[string]any, key string) int {
 		return value
 	default:
 		return 0
+	}
+}
+
+func sanitizeGeminiSchema(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		cleaned := make(map[string]any, len(typed))
+		for key, nested := range typed {
+			if key == "additionalProperties" {
+				continue
+			}
+			cleaned[key] = sanitizeGeminiSchema(nested)
+		}
+		return cleaned
+	case []any:
+		cleaned := make([]any, 0, len(typed))
+		for _, nested := range typed {
+			cleaned = append(cleaned, sanitizeGeminiSchema(nested))
+		}
+		return cleaned
+	default:
+		return value
 	}
 }
 

@@ -223,7 +223,7 @@ func normalizeAnthropicAnalysisPolicy(policy AnthropicAnalysisPolicy) AnthropicA
 		policy.ThinkingBudget = 0
 	}
 	if policy.MaxOutputTokens <= 0 {
-		policy.MaxOutputTokens = 4000
+		policy.MaxOutputTokens = 6000
 	}
 	return policy
 }
@@ -259,13 +259,9 @@ func (p *AnthropicAnalysisProvider) runStructuredJSON(ctx context.Context, req a
 		"output_config": map[string]any{
 			"format": map[string]any{
 				"type":   "json_schema",
-				"name":   req.SchemaName,
-				"schema": req.Schema,
+				"schema": sanitizeAnthropicSchema(req.Schema),
 			},
 		},
-	}
-	if p.policy.ThinkingEffort != "" {
-		body["effort"] = p.policy.ThinkingEffort
 	}
 	if thinking := buildAnthropicThinking(p.policy); len(thinking) > 0 {
 		body["thinking"] = thinking
@@ -399,4 +395,28 @@ func extractAnthropicOutputText(payload map[string]any) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("anthropic response missing text content")
+}
+
+func sanitizeAnthropicSchema(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		cleaned := make(map[string]any, len(typed))
+		for key, nested := range typed {
+			switch key {
+			case "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum":
+				continue
+			default:
+				cleaned[key] = sanitizeAnthropicSchema(nested)
+			}
+		}
+		return cleaned
+	case []any:
+		cleaned := make([]any, 0, len(typed))
+		for _, nested := range typed {
+			cleaned = append(cleaned, sanitizeAnthropicSchema(nested))
+		}
+		return cleaned
+	default:
+		return value
+	}
 }

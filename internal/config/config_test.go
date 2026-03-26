@@ -10,9 +10,6 @@ func TestLoadOpenAIRolePolicyDefaults(t *testing.T) {
 	t.Setenv("OPENAI_SCOUT_REASONING_EFFORT", "")
 	t.Setenv("OPENAI_ARCHITECT_REASONING_EFFORT", "")
 	t.Setenv("OPENAI_REVIEWER_REASONING_EFFORT", "")
-	t.Setenv("OPENAI_SCOUT_MAX_OUTPUT_TOKENS", "")
-	t.Setenv("OPENAI_ARCHITECT_MAX_OUTPUT_TOKENS", "")
-	t.Setenv("OPENAI_REVIEWER_MAX_OUTPUT_TOKENS", "")
 
 	cfg, err := Load()
 	if err != nil {
@@ -28,15 +25,6 @@ func TestLoadOpenAIRolePolicyDefaults(t *testing.T) {
 	if cfg.OpenAIReviewerReasoningEffort != "xhigh" {
 		t.Fatalf("expected reviewer reasoning xhigh, got %q", cfg.OpenAIReviewerReasoningEffort)
 	}
-	if cfg.OpenAIScoutMaxOutputTokens != 1500 {
-		t.Fatalf("expected scout max tokens 1500, got %d", cfg.OpenAIScoutMaxOutputTokens)
-	}
-	if cfg.OpenAIArchitectMaxOutputTokens != 8000 {
-		t.Fatalf("expected architect max tokens 8000, got %d", cfg.OpenAIArchitectMaxOutputTokens)
-	}
-	if cfg.OpenAIReviewerMaxOutputTokens != 3000 {
-		t.Fatalf("expected reviewer max tokens 3000, got %d", cfg.OpenAIReviewerMaxOutputTokens)
-	}
 }
 
 func TestLoadOpenAIRolePolicyOverrides(t *testing.T) {
@@ -44,9 +32,6 @@ func TestLoadOpenAIRolePolicyOverrides(t *testing.T) {
 	t.Setenv("OPENAI_SCOUT_REASONING_EFFORT", "low")
 	t.Setenv("OPENAI_ARCHITECT_REASONING_EFFORT", "medium")
 	t.Setenv("OPENAI_REVIEWER_REASONING_EFFORT", "xhigh")
-	t.Setenv("OPENAI_SCOUT_MAX_OUTPUT_TOKENS", "700")
-	t.Setenv("OPENAI_ARCHITECT_MAX_OUTPUT_TOKENS", "4500")
-	t.Setenv("OPENAI_REVIEWER_MAX_OUTPUT_TOKENS", "2200")
 
 	cfg, err := Load()
 	if err != nil {
@@ -61,15 +46,6 @@ func TestLoadOpenAIRolePolicyOverrides(t *testing.T) {
 	}
 	if cfg.OpenAIReviewerReasoningEffort != "xhigh" {
 		t.Fatalf("expected reviewer reasoning xhigh, got %q", cfg.OpenAIReviewerReasoningEffort)
-	}
-	if cfg.OpenAIScoutMaxOutputTokens != 700 {
-		t.Fatalf("expected scout max tokens 700, got %d", cfg.OpenAIScoutMaxOutputTokens)
-	}
-	if cfg.OpenAIArchitectMaxOutputTokens != 4500 {
-		t.Fatalf("expected architect max tokens 4500, got %d", cfg.OpenAIArchitectMaxOutputTokens)
-	}
-	if cfg.OpenAIReviewerMaxOutputTokens != 2200 {
-		t.Fatalf("expected reviewer max tokens 2200, got %d", cfg.OpenAIReviewerMaxOutputTokens)
 	}
 }
 

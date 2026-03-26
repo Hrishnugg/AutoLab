@@ -44,6 +44,15 @@ func TestGeminiAnalysisProviderReviewProposal(t *testing.T) {
 		if generationConfig["responseSchema"] == nil {
 			t.Fatal("expected response schema")
 		}
+		schema := generationConfig["responseSchema"].(map[string]any)
+		if _, ok := schema["additionalProperties"]; ok {
+			t.Fatal("did not expect additionalProperties at schema root")
+		}
+		properties := schema["properties"].(map[string]any)
+		disagreement := properties["disagreement_flags"].(map[string]any)
+		if _, ok := disagreement["additionalProperties"]; ok {
+			t.Fatal("did not expect nested additionalProperties in gemini schema")
+		}
 
 		contents := payload["contents"].([]any)
 		parts := contents[0].(map[string]any)["parts"].([]any)

@@ -220,6 +220,10 @@ type openAIAnalysisRequest struct {
 }
 
 func (p *OpenAIAnalysisProvider) runStructuredJSON(ctx context.Context, req openAIAnalysisRequest, output any) (*AnalysisCall, error) {
+	return p.runStructuredJSONAttempt(ctx, req, output, true)
+}
+
+func (p *OpenAIAnalysisProvider) runStructuredJSONAttempt(ctx context.Context, req openAIAnalysisRequest, output any, allowRetry bool) (*AnalysisCall, error) {
 	if strings.TrimSpace(p.apiKey) == "" {
 		return nil, fmt.Errorf("openai api key not configured")
 	}
@@ -332,6 +336,11 @@ func (p *OpenAIAnalysisProvider) runStructuredJSON(ctx context.Context, req open
 		return nil, fmt.Errorf("openai responses api error: %s", call.Error)
 	}
 	if strings.EqualFold(strings.TrimSpace(stringValue(responsePayload["status"])), "incomplete") {
+		if allowRetry && req.MaxOutputTokens > 0 {
+			retryReq := req
+			retryReq.MaxOutputTokens = 0
+			return p.runStructuredJSONAttempt(ctx, retryReq, output, false)
+		}
 		call.Status = "failed"
 		call.Error = "openai response incomplete before structured output was emitted"
 		return nil, fmt.Errorf("%s", call.Error)
@@ -376,13 +385,7 @@ func normalizeOpenAIAnalysisPolicy(policy OpenAIAnalysisPolicy) OpenAIAnalysisPo
 	policy.ArchitectReasoningEffort = normalizedEffort(policy.ArchitectReasoningEffort, "xhigh")
 	policy.ReviewerReasoningEffort = normalizedEffort(policy.ReviewerReasoningEffort, "xhigh")
 	if policy.ScoutMaxOutputTokens <= 0 {
-		policy.ScoutMaxOutputTokens = 1500
-	}
-	if policy.ArchitectMaxOutputTokens <= 0 {
-		policy.ArchitectMaxOutputTokens = 8000
-	}
-	if policy.ReviewerMaxOutputTokens <= 0 {
-		policy.ReviewerMaxOutputTokens = 3000
+		policy.ScoutMaxOutputTokens = 6000
 	}
 	return policy
 }

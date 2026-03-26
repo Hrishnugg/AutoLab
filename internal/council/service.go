@@ -335,16 +335,14 @@ func (s *Service) blockConfiguration(ctx context.Context, candidate research.Cou
 }
 
 func (s *Service) markCandidateForRetry(ctx context.Context, candidate research.CouncilCandidate, cause error) error {
-	evidenceJSON, err := json.Marshal(map[string]any{
-		"error": cause.Error(),
-	})
+	evidenceJSON, err := mergeCouncilRetryEvidence(candidate.EscalationEvidenceJSON, cause)
 	if err != nil {
 		return fmt.Errorf("marshal retry evidence: %w", err)
 	}
 	if err := s.research.UpdateCouncilEscalationStatus(ctx, research.UpdateCouncilEscalationStatusParams{
 		EscalationID: candidate.EscalationID,
 		Status:       "pending",
-		Summary:      fmt.Sprintf("Council processing failed and will be retried: %s", cause.Error()),
+		Summary:      "",
 		EvidenceJSON: evidenceJSON,
 	}); err != nil {
 		return fmt.Errorf("update escalation for retry: %w", err)
@@ -354,6 +352,28 @@ func (s *Service) markCandidateForRetry(ctx context.Context, candidate research.
 		"escalation_id": candidate.EscalationID,
 		"error":         cause.Error(),
 	})
+}
+
+func mergeCouncilRetryEvidence(existing json.RawMessage, cause error) (json.RawMessage, error) {
+	merged := map[string]any{}
+	if len(existing) > 0 {
+		if err := json.Unmarshal(existing, &merged); err != nil {
+			merged = map[string]any{}
+		}
+	}
+
+	retryCount := 0
+	switch value := merged["retry_count"].(type) {
+	case float64:
+		retryCount = int(value)
+	case int:
+		retryCount = value
+	}
+
+	merged["retry_count"] = retryCount + 1
+	merged["last_retry_error"] = cause.Error()
+
+	return json.Marshal(merged)
 }
 
 func (s *Service) insertRoundTwoDiscoveryEntry(ctx context.Context, candidate research.CouncilCandidate, triggerReasons []string, roundOneVotes []MemberVote) error {

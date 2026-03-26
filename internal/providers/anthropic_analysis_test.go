@@ -51,6 +51,15 @@ func TestAnthropicAnalysisProviderReviewProposal(t *testing.T) {
 		if format["type"] != "json_schema" {
 			t.Fatalf("unexpected format type %v", format["type"])
 		}
+		schema := format["schema"].(map[string]any)
+		properties := schema["properties"].(map[string]any)
+		axisScore := properties["axis_score"].(map[string]any)
+		if _, ok := axisScore["minimum"]; ok {
+			t.Fatal("did not expect minimum in anthropic schema")
+		}
+		if _, ok := axisScore["maximum"]; ok {
+			t.Fatal("did not expect maximum in anthropic schema")
+		}
 
 		messages := payload["messages"].([]any)
 		content := messages[0].(map[string]any)["content"].([]any)

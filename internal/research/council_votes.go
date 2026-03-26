@@ -264,20 +264,20 @@ func (s *Store) ListCouncilVotes(ctx context.Context, params ListCouncilVotesPar
 
 	rows, err := s.db.Query(ctx, `
 		SELECT
-			id::text,
-			escalation_id::text,
-			proposal_id::text,
-			round,
-			council_role,
-			model_provider,
-			model_name,
-			recommendation,
-			confidence,
-			summary,
-			reasoning,
-			scores,
-			CASE WHEN llm_run_id IS NULL THEN NULL ELSE llm_run_id::text END,
-			created_at
+			cv.id::text,
+			cv.escalation_id::text,
+			cv.proposal_id::text,
+			cv.round,
+			cv.council_role,
+			cv.model_provider,
+			cv.model_name,
+			cv.recommendation,
+			cv.confidence,
+			cv.summary,
+			cv.reasoning,
+			cv.scores,
+			CASE WHEN cv.llm_run_id IS NULL THEN NULL ELSE cv.llm_run_id::text END,
+			cv.created_at
 		FROM council_votes cv
 		JOIN council_escalations ce ON ce.id = cv.escalation_id
 		WHERE ($1 = '' OR cv.proposal_id = $1::uuid)
