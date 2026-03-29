@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/Hrishnugg/AutoLab/internal/llmtrace"
+	"github.com/Hrishnugg/AutoLab/internal/manifests"
 	"github.com/Hrishnugg/AutoLab/internal/providers"
 	"github.com/Hrishnugg/AutoLab/internal/research"
 )
@@ -44,12 +45,18 @@ type Service struct {
 	profiles         map[string]profile
 	tasteVersionName string
 	tasteVersionDesc string
+	refresher        manifests.RefreshScheduler
 }
 
 type profile struct {
 	Key      string
 	Label    string
 	Keywords []string
+}
+
+func (s *Service) WithManifestRefresher(refresher manifests.RefreshScheduler) *Service {
+	s.refresher = refresher
+	return s
 }
 
 type scoutSignal struct {
@@ -187,6 +194,12 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 			result.WatchCount++
 		case "archive":
 			result.ArchiveCount++
+		}
+
+		if s.refresher != nil {
+			if err := s.refresher.ScheduleForResearchItem(ctx, out.candidate.ID, "scout_updated_linked_source_item"); err != nil {
+				return RunResult{}, fmt.Errorf("schedule manifest refresh from scout: %w", err)
+			}
 		}
 	}
 

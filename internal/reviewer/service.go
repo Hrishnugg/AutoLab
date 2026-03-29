@@ -10,6 +10,7 @@ import (
 
 	"github.com/Hrishnugg/AutoLab/internal/council"
 	"github.com/Hrishnugg/AutoLab/internal/llmtrace"
+	"github.com/Hrishnugg/AutoLab/internal/manifests"
 	"github.com/Hrishnugg/AutoLab/internal/providers"
 	"github.com/Hrishnugg/AutoLab/internal/research"
 )
@@ -42,11 +43,23 @@ type Service struct {
 	profiles  []profile
 	provider  string
 	modelName string
+	refresher manifests.RefreshScheduler
+	contexts  manifests.ContextBuilder
 }
 
 type profile struct {
 	Role        string
 	PrimaryAxis string
+}
+
+func (s *Service) WithManifestRefresher(refresher manifests.RefreshScheduler) *Service {
+	s.refresher = refresher
+	return s
+}
+
+func (s *Service) WithContextBuilder(builder manifests.ContextBuilder) *Service {
+	s.contexts = builder
+	return s
 }
 
 func NewService(logger *slog.Logger, researchStore *research.Store, analyzers ...providers.AnalysisProvider) *Service {
@@ -143,6 +156,11 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 			if err := s.research.UpdateProposalStatus(ctx, candidate.ProposalID, "council_required", nil); err != nil {
 				return RunResult{}, fmt.Errorf("update proposal status to council_required: %w", err)
 			}
+			if s.refresher != nil {
+				if err := s.refresher.ScheduleProposalAndThread(ctx, candidate.ProposalID, candidate.ThreadID, "reviewer_escalated_proposal"); err != nil {
+					return RunResult{}, fmt.Errorf("schedule manifest refresh from reviewer escalation: %w", err)
+				}
+			}
 			result.CouncilEscalations++
 			result.CouncilProposalIDs = append(result.CouncilProposalIDs, candidate.ProposalID)
 			s.logger.Info(
@@ -156,6 +174,11 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 			status, approvedBy := reviewerResolutionStatus(reviewParamsByCandidate)
 			if err := s.research.UpdateProposalStatus(ctx, candidate.ProposalID, status, approvedBy); err != nil {
 				return RunResult{}, fmt.Errorf("apply reviewer resolution to proposal %s: %w", candidate.ProposalID, err)
+			}
+			if s.refresher != nil {
+				if err := s.refresher.ScheduleProposalAndThread(ctx, candidate.ProposalID, candidate.ThreadID, "reviewer_updated_proposal"); err != nil {
+					return RunResult{}, fmt.Errorf("schedule manifest refresh from reviewer resolution: %w", err)
+				}
 			}
 		}
 
@@ -175,6 +198,18 @@ func (s *Service) buildReview(ctx context.Context, candidate research.ProposalRe
 }
 
 func (s *Service) buildReviewWithProvider(ctx context.Context, candidate research.ProposalReviewCandidate, profile profile) (research.UpsertProposalReviewParams, error) {
+	workingContext := ""
+	if s.contexts != nil {
+		if contextResult, err := s.contexts.AssembleContext(ctx, manifests.ContextRequest{
+			Scope:      "proposal",
+			ThreadID:   &candidate.ThreadID,
+			ProposalID: &candidate.ProposalID,
+			Query:      strings.TrimSpace(candidate.ProposalTitle + " " + candidate.SourceTitle),
+		}); err == nil {
+			workingContext = contextResult.AssembledText
+		}
+	}
+
 	review, err := s.analyzer.ReviewProposal(ctx, providers.ProposalReviewRequest{
 		ProposalID:           candidate.ProposalID,
 		ThreadID:             candidate.ThreadID,
@@ -195,6 +230,7 @@ func (s *Service) buildReviewWithProvider(ctx context.Context, candidate researc
 		PDF:                  reviewDocument(candidate.PDFStorageURI, "source_pdf", "application/pdf", "Seed paper PDF"),
 		ReviewerRole:         profile.Role,
 		PrimaryAxis:          profile.PrimaryAxis,
+		WorkingContext:       workingContext,
 	})
 	if err != nil {
 		return research.UpsertProposalReviewParams{}, fmt.Errorf("review proposal: %w", err)

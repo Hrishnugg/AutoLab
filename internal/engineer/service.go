@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Hrishnugg/AutoLab/internal/manifests"
 	"github.com/Hrishnugg/AutoLab/internal/providers"
 	"github.com/Hrishnugg/AutoLab/internal/research"
 	"github.com/Hrishnugg/AutoLab/internal/storage"
@@ -67,6 +68,7 @@ type Service struct {
 	providers *providers.Registry
 	storage   *storage.LocalStore
 	config    ServiceConfig
+	refresher manifests.RefreshScheduler
 }
 
 func NewService(
@@ -99,6 +101,11 @@ func NewService(
 		storage:   artifactStore,
 		config:    config,
 	}
+}
+
+func (s *Service) WithManifestRefresher(refresher manifests.RefreshScheduler) *Service {
+	s.refresher = refresher
+	return s
 }
 
 func (s *Service) Dispatch(ctx context.Context, req DispatchRequest) (DispatchResult, error) {
@@ -135,6 +142,11 @@ func (s *Service) Dispatch(ctx context.Context, req DispatchRequest) (DispatchRe
 		result.Dispatched++
 		result.ExperimentIDs = append(result.ExperimentIDs, experimentID)
 		result.RunIDs = append(result.RunIDs, runIDs...)
+		if s.refresher != nil {
+			if err := s.refresher.ScheduleProposalAndThread(ctx, candidate.ProposalID, candidate.ThreadID, "engineer_dispatch_created_experiment_state"); err != nil {
+				return DispatchResult{}, fmt.Errorf("schedule manifest refresh from engineer dispatch: %w", err)
+			}
+		}
 	}
 
 	return result, nil
@@ -214,6 +226,12 @@ func (s *Service) Sync(ctx context.Context, req SyncRequest) (SyncResult, error)
 		default:
 			result.Running++
 		}
+
+		if s.refresher != nil {
+			if err := s.refresher.ScheduleProposalAndThread(ctx, candidate.ProposalID, candidate.ThreadID, "engineer_sync_updated_run_state"); err != nil {
+				return SyncResult{}, fmt.Errorf("schedule manifest refresh from engineer sync: %w", err)
+			}
+		}
 	}
 
 	return result, nil
@@ -249,7 +267,7 @@ func (s *Service) Cancel(ctx context.Context, experimentID string) error {
 		"cancelled_by": "operator",
 		"provider":     run.ProviderName,
 	})
-	return s.research.ApplyExperimentRunSync(ctx, research.ApplyExperimentRunSyncParams{
+	if err := s.research.ApplyExperimentRunSync(ctx, research.ApplyExperimentRunSyncParams{
 		ExperimentID:         detail.Experiment.ID,
 		RunID:                run.ID,
 		Status:               "cancelled",
@@ -257,7 +275,15 @@ func (s *Service) Cancel(ctx context.Context, experimentID string) error {
 		FailureSummary:       "Run cancelled by operator.",
 		ProviderMetadataJSON: metadataJSON,
 		FinishedAt:           timePointer(time.Now().UTC()),
-	})
+	}); err != nil {
+		return err
+	}
+	if s.refresher != nil {
+		if err := s.refresher.ScheduleProposalAndThread(ctx, detail.Experiment.ProposalID, detail.Experiment.ThreadID, "engineer_cancelled_run"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Service) Pause(ctx context.Context, experimentID string) error {

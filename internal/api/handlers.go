@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,7 +13,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Hrishnugg/AutoLab/internal/architect"
@@ -64,23 +64,6 @@ const listExperimentsQuery = `
 	) latest_run ON TRUE
 	ORDER BY experiments.updated_at DESC
 	LIMIT $1
-`
-
-const currentManifestQuery = `
-	SELECT
-		id::text,
-		scope,
-		CASE WHEN thread_id IS NULL THEN NULL ELSE thread_id::text END,
-		version,
-		status,
-		summary,
-		storage_uri,
-		created_at
-	FROM manifests
-	WHERE status = 'published'
-	  AND scope = 'global'
-	ORDER BY version DESC, created_at DESC
-	LIMIT 1
 `
 
 type Handler struct {
@@ -317,6 +300,7 @@ func (h *Handler) ListThreads(w http.ResponseWriter, r *http.Request) {
 			slug,
 			title,
 			status,
+			CASE WHEN current_manifest_id IS NULL THEN NULL ELSE current_manifest_id::text END,
 			priority,
 			updated_at
 		FROM research_threads
@@ -334,6 +318,7 @@ func (h *Handler) ListThreads(w http.ResponseWriter, r *http.Request) {
 		Slug      string    `json:"slug"`
 		Title     string    `json:"title"`
 		Status    string    `json:"status"`
+		CurrentManifestID *string `json:"current_manifest_id"`
 		Priority  int       `json:"priority"`
 		UpdatedAt time.Time `json:"updated_at"`
 	}
@@ -346,6 +331,7 @@ func (h *Handler) ListThreads(w http.ResponseWriter, r *http.Request) {
 			&item.Slug,
 			&item.Title,
 			&item.Status,
+			&item.CurrentManifestID,
 			&item.Priority,
 			&item.UpdatedAt,
 		); err != nil {
@@ -378,6 +364,7 @@ func (h *Handler) ListProposals(w http.ResponseWriter, r *http.Request) {
 			title,
 			status,
 			COALESCE(approved_by, '') AS approved_by,
+			CASE WHEN current_manifest_id IS NULL THEN NULL ELSE current_manifest_id::text END AS current_manifest_id,
 			(
 				SELECT COUNT(*)
 				FROM proposal_reviews pr
@@ -402,6 +389,7 @@ func (h *Handler) ListProposals(w http.ResponseWriter, r *http.Request) {
 		Title                string    `json:"title"`
 		Status               string    `json:"status"`
 		ApprovedBy           string    `json:"approved_by"`
+		CurrentManifestID    *string   `json:"current_manifest_id"`
 		ReviewCount          int       `json:"review_count"`
 		CreatedAt            time.Time `json:"created_at"`
 		UpdatedAt            time.Time `json:"updated_at"`
@@ -417,6 +405,7 @@ func (h *Handler) ListProposals(w http.ResponseWriter, r *http.Request) {
 			&item.Title,
 			&item.Status,
 			&item.ApprovedBy,
+			&item.CurrentManifestID,
 			&item.ReviewCount,
 			&item.CreatedAt,
 			&item.UpdatedAt,
@@ -694,44 +683,99 @@ func (h *Handler) SearchMemory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) CurrentManifest(w http.ResponseWriter, r *http.Request) {
-	if !h.requireDB(w) {
+	if h.research == nil {
+		notImplemented(w, "current manifest")
 		return
 	}
 
-	type manifest struct {
-		ID         string    `json:"id"`
-		Scope      string    `json:"scope"`
-		ThreadID   *string   `json:"thread_id"`
-		Version    int       `json:"version"`
-		Status     string    `json:"status"`
-		Summary    string    `json:"summary"`
-		StorageURI string    `json:"storage_uri"`
-		CreatedAt  time.Time `json:"created_at"`
-	}
-
-	var current manifest
-	err := h.db.QueryRow(r.Context(), currentManifestQuery).Scan(
-		&current.ID,
-		&current.Scope,
-		&current.ThreadID,
-		&current.Version,
-		&current.Status,
-		&current.Summary,
-		&current.StorageURI,
-		&current.CreatedAt,
-	)
+	current, ok, err := h.research.GetLatestManifest(r.Context(), "global", nil, nil)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeJSON(w, http.StatusOK, map[string]any{"manifest": nil})
-			return
-		}
 		h.serverError(w, err)
+		return
+	}
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{"manifest": nil})
 		return
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"manifest": current,
 	})
+}
+
+func (h *Handler) GetManifest(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "manifest detail")
+		return
+	}
+
+	manifestID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if manifestID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_manifest_id"})
+		return
+	}
+
+	manifest, ok, err := h.research.GetManifest(r.Context(), manifestID)
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "manifest_not_found"})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"manifest": manifest})
+}
+
+func (h *Handler) GetThreadManifest(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "thread manifest")
+		return
+	}
+
+	threadID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if threadID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_thread_id"})
+		return
+	}
+
+	manifest, ok, err := h.research.GetLatestManifest(r.Context(), "thread", &threadID, nil)
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{"manifest": nil})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"manifest": manifest})
+}
+
+func (h *Handler) GetProposalManifest(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "proposal manifest")
+		return
+	}
+
+	proposalID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if proposalID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_proposal_id"})
+		return
+	}
+
+	manifest, ok, err := h.research.GetLatestManifest(r.Context(), "proposal", nil, &proposalID)
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{"manifest": nil})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"manifest": manifest})
 }
 
 func (h *Handler) ListProposalReviews(w http.ResponseWriter, r *http.Request) {
@@ -1278,6 +1322,14 @@ func (h *Handler) ApproveProposal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if threadID, err := h.lookupProposalThreadID(r.Context(), proposalID); err == nil {
+		refresher := manifests.NewPersistedRefresher(h.research)
+		if err := refresher.ScheduleProposalAndThread(r.Context(), proposalID, threadID, "human_approved_proposal"); err != nil {
+			h.serverError(w, err)
+			return
+		}
+	}
+
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"proposal_id": proposalID,
 		"status":      "approved",
@@ -1328,6 +1380,14 @@ func (h *Handler) ResolveCouncilEscalation(w http.ResponseWriter, r *http.Reques
 	}); err != nil {
 		h.serverError(w, err)
 		return
+	}
+
+	if proposalID, threadID, err := h.lookupCouncilEscalationTargets(r.Context(), escalationID); err == nil {
+		refresher := manifests.NewPersistedRefresher(h.research)
+		if err := refresher.ScheduleProposalAndThread(r.Context(), proposalID, threadID, "human_resolved_council_escalation"); err != nil {
+			h.serverError(w, err)
+			return
+		}
 	}
 
 	writeJSON(w, http.StatusAccepted, map[string]any{
@@ -1572,4 +1632,36 @@ func parseLimit(r *http.Request) int {
 	}
 
 	return value
+}
+
+func (h *Handler) lookupProposalThreadID(ctx context.Context, proposalID string) (string, error) {
+	if h.db == nil {
+		return "", fmt.Errorf("database not configured")
+	}
+	var threadID string
+	if err := h.db.QueryRow(ctx, `
+		SELECT thread_id::text
+		FROM proposals
+		WHERE id = $1::uuid
+	`, proposalID).Scan(&threadID); err != nil {
+		return "", err
+	}
+	return threadID, nil
+}
+
+func (h *Handler) lookupCouncilEscalationTargets(ctx context.Context, escalationID string) (string, string, error) {
+	if h.db == nil {
+		return "", "", fmt.Errorf("database not configured")
+	}
+	var proposalID string
+	var threadID string
+	if err := h.db.QueryRow(ctx, `
+		SELECT ce.proposal_id::text, p.thread_id::text
+		FROM council_escalations ce
+		JOIN proposals p ON p.id = ce.proposal_id
+		WHERE ce.id = $1::uuid
+	`, escalationID).Scan(&proposalID, &threadID); err != nil {
+		return "", "", err
+	}
+	return proposalID, threadID, nil
 }

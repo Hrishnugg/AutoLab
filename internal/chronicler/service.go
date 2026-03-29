@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Hrishnugg/AutoLab/internal/manifests"
 	"github.com/Hrishnugg/AutoLab/internal/research"
 	"github.com/Hrishnugg/AutoLab/internal/storage"
 )
@@ -34,6 +35,7 @@ type Service struct {
 	logger   *slog.Logger
 	research *research.Store
 	storage  *storage.LocalStore
+	refresher manifests.RefreshScheduler
 }
 
 func NewService(logger *slog.Logger, researchStore *research.Store, artifactStore *storage.LocalStore) *Service {
@@ -42,6 +44,11 @@ func NewService(logger *slog.Logger, researchStore *research.Store, artifactStor
 		research: researchStore,
 		storage:  artifactStore,
 	}
+}
+
+func (s *Service) WithManifestRefresher(refresher manifests.RefreshScheduler) *Service {
+	s.refresher = refresher
+	return s
 }
 
 func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
@@ -110,6 +117,15 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 
 		result.Published++
 		result.ReportIDs = append(result.ReportIDs, report.ID)
+
+		if s.refresher != nil {
+			if err := s.refresher.ScheduleProposalAndThread(ctx, candidate.ProposalID, candidate.ThreadID, "chronicler_published_report"); err != nil {
+				return RunResult{}, fmt.Errorf("schedule scoped manifest refresh from chronicler: %w", err)
+			}
+			if err := s.refresher.ScheduleGlobal(ctx, "chronicler_published_report"); err != nil {
+				return RunResult{}, fmt.Errorf("schedule global manifest refresh from chronicler: %w", err)
+			}
+		}
 	}
 
 	return result, nil

@@ -80,6 +80,8 @@ Move from proposal-level Council resolution into a stronger governance layer wit
 
 ## Workstream 3: Working Memory Manifests
 
+Status: `implementation landed`
+
 ### Goal
 
 Turn memory from mostly durable storage plus retrieval into active context shaping for threads and proposals.
@@ -88,7 +90,9 @@ Turn memory from mostly durable storage plus retrieval into active context shapi
 
 - full text, reports, and memory chunks are stored
 - semantic search works
-- a global manifest exists
+- global, thread, and proposal manifests now exist
+- manifest refresh runs as persisted `manifest_refresh` jobs on workflow events
+- Reviewer and Council can now consume proposal-scoped working context built manifest-first
 
 ### Target State
 
@@ -99,10 +103,11 @@ Turn memory from mostly durable storage plus retrieval into active context shapi
 
 ### Main Deliverables
 
-1. Thread manifest generation.
-2. Proposal manifest generation.
-3. Manifest refresh triggers after Scout, Architect, Engineer, and Chronicler events.
-4. Retrieval layering that uses manifests before broader semantic search.
+1. Thread manifest generation. Implemented.
+2. Proposal manifest generation. Implemented.
+3. Manifest refresh triggers after Scout, Architect, Engineer, and Chronicler events. Implemented.
+4. Retrieval layering that uses manifests before broader semantic search. Implemented.
+5. Remaining: broaden manifest consumption and improve adaptive trimming/citation behavior.
 
 ### Open Questions
 
@@ -147,6 +152,8 @@ Turn the first-pass taste scorer into an evaluated and tunable system.
 2. Workstream 2: Council Depth
 3. Workstream 3: Working Memory Manifests
 4. Workstream 4: Taste Calibration
+
+Current next focus: `Workstream 4: Taste Calibration`
 
 ## Item 1 Deliberation Starter
 

@@ -1,6 +1,6 @@
 # Spec Feature Parity Audit
 
-Date: 2026-03-18
+Date: 2026-03-29
 Source of truth: `automated-research-lab-spec.md`
 Audit target: current implementation on `main`
 
@@ -28,6 +28,7 @@ What is already strong:
 - active multi-source discovery sync for OpenAlex, GitHub, and Hugging Face, with web-search scaffolding
 - a live GPT-5.4 plus Modal smoke path that completed end to end
 - retrieval memory over papers and reports
+- working-memory manifests at global, thread, and proposal scope with event-driven refresh and manifest-first context assembly
 
 What is still materially below spec:
 
@@ -35,11 +36,11 @@ What is still materially below spec:
 - no thread-level or portfolio-level Council authority yet
 - taste function is still a first-pass scorer, not the calibrated system in the spec
 - discovery has broader source foundations now, but it is not yet a true scout swarm across the web
-- working memory manifests are minimal
+- working memory manifests now exist, but they are still early and not yet deeply consumed by every agent role
 - self-improvement loop is not implemented
 - user-facing platform is still API-first with Adminer, not an internal dashboard product
 
-Current rollout position: `Phase 1 complete` with substantial `Phase 2` capability depth in place. The codebase now has a real, live-validated internal research loop with active multi-source sync and a materially deeper proposal-level Council path, but it is still behind on the strategic features that define the spec's identity: strategic Council authority, taste maturity, working-memory manifests, and self-improvement.
+Current rollout position: `Phase 1 complete` with substantial `Phase 2` capability depth in place. The codebase now has a real, live-validated internal research loop with active multi-source sync, a materially deeper proposal-level Council path, and scoped working-memory manifests, but it is still behind on the strategic features that define the spec's identity: strategic Council authority, taste maturity, and self-improvement.
 
 ## Section-by-Section Parity
 
@@ -49,7 +50,7 @@ Current rollout position: `Phase 1 complete` with substantial `Phase 2` capabili
 | 2.1 High-Level Overview | Partial | The end-to-end pipeline exists, runs asynchronously, and has been validated live with GPT-5.4 and Modal. | The loop is still narrower than the spec and not yet governed by a strategic root planner. |
 | 2.2 Agent Roles | Partial | Scout, Architect, Reviewer, Council, Engineer, and Chronicler all exist as concrete services. | Each role is still simplified relative to the spec, especially Scout and Architect. |
 | 2.3 Coordination Architecture | Partial | There is a real workflow pipeline, append-only discovery stream, and durable persisted job execution. | No root Council planner, no richer escalation routing, no full dead-letter/error-taxonomy framework. |
-| 2.4 Dual Memory System | Partial | Deep memory exists via chunking, embeddings, and retrieval; a global manifest exists. | Working-memory manifests are still thin and mostly global, not an active context layer per thread/proposal. |
+| 2.4 Dual Memory System | Partial | Deep memory exists via chunking, embeddings, retrieval, and manifest-first working memory at global/thread/proposal scope. | Manifest consumption is still early, and working memory is not yet deeply adaptive or agent-specific across the full lab. |
 | 3. Council | Partial | There is now a separate Council workflow with persisted escalations, round-specific council votes, three-provider seat composition, and human-gate handling. | No strategic budget allocator, no thread or portfolio authority, no root-planner role. |
 | 4. Taste Function | Partial | `taste_scores` and versioning exist; Scout produces first-pass scores. | No calibration jobs, backtesting, convergence detection, portfolio allocation, or user-configurable taste priors. |
 | 5. Infrastructure Layer | Partial | Compute abstraction, local execution, Modal integration, artifacts, and reproducibility primitives exist, and the main execution path is live-validated. | Data-source breadth, production experiment tracking depth, and cost governance are still below spec. |
@@ -212,11 +213,14 @@ Deep Memory:
 Working Memory Manifest:
 
 - Implemented:
-  - global manifest exists as a synthesized view over reports, discoveries, and threads
+  - global, thread, and proposal manifests now exist
+  - manifests carry structured `payload` plus markdown artifacts
+  - manifest refresh is event-driven through persisted `manifest_refresh` jobs
+  - proposal and thread context assembly is manifest-first, with retrieval as a smaller tail
 - Missing:
-  - per-thread and per-proposal manifests in active use
-  - automatic promotion of high-value information into working memory
-  - agent-specific active context assembly from manifests
+  - broader consumption across all agent roles
+  - smarter promotion/compaction heuristics
+  - richer adaptive context shaping and citation management
 
 ### 3. The Council
 

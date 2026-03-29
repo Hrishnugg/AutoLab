@@ -3,6 +3,8 @@ package providers
 import (
 	"context"
 	"fmt"
+
+	"github.com/Hrishnugg/AutoLab/internal/research"
 )
 
 type DocumentAttachment struct {
@@ -135,6 +137,7 @@ type ProposalReviewRequest struct {
 	EscalationSummary                string
 	EscalationReasons                []string
 	PriorReviewSummary               string
+	WorkingContext                   string
 	CouncilRound                     int
 	PriorCouncilVotes                []CouncilVoteContext
 	PriorCouncilRecommendationCounts map[string]int
@@ -174,11 +177,28 @@ type AnalysisCall struct {
 	Error            string
 }
 
+type ManifestComposeRequest struct {
+	Scope               string
+	ScopeRef            map[string]string
+	DeterministicBundle research.ManifestDeterministicBundle
+}
+
+type ManifestComposition struct {
+	Summary         string
+	KeyFacts        []string
+	Risks           []string
+	OpenQuestions   []string
+	RecentLearnings []string
+	NextActions     []string
+	Call            *AnalysisCall
+}
+
 type AnalysisProvider interface {
 	Name() string
 	AnalyzeResearchItem(context.Context, ScoutAnalysisRequest) (ScoutAssessment, error)
 	DraftProposal(context.Context, ProposalDraftRequest) (ProposalDraft, error)
 	ReviewProposal(context.Context, ProposalReviewRequest) (ProposalReviewResult, error)
+	ComposeManifest(context.Context, ManifestComposeRequest) (ManifestComposition, error)
 }
 
 type AnalysisRegistry struct {

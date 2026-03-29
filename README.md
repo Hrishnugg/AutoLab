@@ -157,6 +157,7 @@ The local Compose stack includes Adminer for database inspection.
 - `GET /api/v1/scout/findings`
 - `GET /api/v1/threads`
 - `GET /api/v1/proposals`
+- `GET /api/v1/proposals/{id}/manifest`
 - `GET /api/v1/reports`
 - `GET /api/v1/proposal-reviews`
 - `GET /api/v1/council/escalations`
@@ -167,7 +168,9 @@ The local Compose stack includes Adminer for database inspection.
 - `GET /api/v1/experiments/{id}`
 - `GET /api/v1/discovery`
 - `GET /api/v1/memory/search`
+- `GET /api/v1/manifests/{id}`
 - `GET /api/v1/manifests/current`
+- `GET /api/v1/threads/{id}/manifest`
 - `POST /api/v1/experiments/{id}/cancel`
 - `POST /api/v1/experiments/{id}/pause`
 - `POST /api/v1/admin/ingest/arxiv`
@@ -207,10 +210,17 @@ Scout discovery is now split conceptually:
 - `POST /api/v1/admin/engineer/dispatch` now creates the experiment row first, materializes a per-run workspace under `WORKSPACES_DIR`, stores a `workspace_manifest` artifact, and auto-routes the run to `local_python` or `modal`
 - `POST /api/v1/admin/engineer/sync` syncs active runs into metrics, run-summary/stdout/stderr/eval-log artifacts, patch bundles, and discovery entries
 - `POST /api/v1/admin/chronicler/run` converts succeeded experiments into published reports and report artifacts
-- `POST /api/v1/admin/manifests/rebuild` rebuilds the current global manifest from reports and discovery entries
+- `POST /api/v1/admin/manifests/rebuild` rebuilds a `global`, `thread`, or `proposal` manifest on demand
+- `GET /api/v1/threads/{id}/manifest`, `GET /api/v1/proposals/{id}/manifest`, and `GET /api/v1/manifests/{id}` expose the latest working-memory manifests and their structured payloads
 - `GET /api/v1/discovery` shows the discovery board stream, including Engineer results
 - `POST /api/v1/admin/memory/embed` chunks and embeds stored paper/report text into `memory_chunks`
 - `GET /api/v1/memory/search?q=...` retrieves semantically similar paper chunks plus matching reports
+
+Working-memory manifests are now event-driven:
+
+- Architect, Scout, full-text hydration, Reviewer, Council, human approval, Engineer, and Chronicler all schedule persisted `manifest_refresh` jobs
+- manifests exist at `global`, `thread`, and `proposal` scope
+- proposal- and thread-scoped planning can assemble context manifest-first, then add a smaller retrieval tail for citations and missing evidence
 
 The planning layer now uses a provider-backed structured-analysis interface:
 

@@ -199,6 +199,37 @@ func (p *GeminiAnalysisProvider) ReviewProposal(ctx context.Context, req Proposa
 	}, nil
 }
 
+func (p *GeminiAnalysisProvider) ComposeManifest(ctx context.Context, req ManifestComposeRequest) (ManifestComposition, error) {
+	var output struct {
+		Summary         string   `json:"summary"`
+		KeyFacts        []string `json:"key_facts"`
+		Risks           []string `json:"risks"`
+		OpenQuestions   []string `json:"open_questions"`
+		RecentLearnings []string `json:"recent_learnings"`
+		NextActions     []string `json:"next_actions"`
+	}
+
+	call, err := p.runStructuredJSON(ctx, geminiAnalysisRequest{
+		Instructions:    manifestPromptInstructions(),
+		UserText:        buildManifestInput(req),
+		Schema:          manifestStructuredSchema(),
+		MaxOutputTokens: p.policy.MaxOutputTokens,
+	}, &output)
+	if err != nil {
+		return ManifestComposition{}, err
+	}
+
+	return ManifestComposition{
+		Summary:         output.Summary,
+		KeyFacts:        output.KeyFacts,
+		Risks:           output.Risks,
+		OpenQuestions:   output.OpenQuestions,
+		RecentLearnings: output.RecentLearnings,
+		NextActions:     output.NextActions,
+		Call:            call,
+	}, nil
+}
+
 type geminiAnalysisRequest struct {
 	Instructions    string
 	UserText        string

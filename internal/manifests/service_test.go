@@ -1,51 +1,77 @@
 package manifests
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Hrishnugg/AutoLab/internal/research"
 )
 
-func TestBuildManifestArtifacts(t *testing.T) {
-	service := NewService(nil, nil, nil)
-	now := time.Now()
-	reportID := "report-1"
-	experimentID := "experiment-1"
+func TestDeterministicSynthesisIncludesScope(t *testing.T) {
+	result := deterministicSynthesis(research.ManifestDeterministicBundle{
+		Scope: "proposal",
+		ScopeRef: map[string]string{
+			"proposal_id": "proposal-1",
+			"thread_id":   "thread-1",
+		},
+		SourceRefs: []research.ManifestSourceRef{
+			{Kind: "proposal", ID: "proposal-1"},
+			{Kind: "thread", ID: "thread-1"},
+		},
+		LinkedEntities: map[string]any{
+			"proposal_id": "proposal-1",
+		},
+	})
 
-	markdown, payloadJSON, sourceRefsJSON, metadataJSON, err := service.buildManifestArtifacts(
-		3,
-		"Manifest summary",
-		[]research.Report{{
-			ID:           reportID,
-			ExperimentID: &experimentID,
-			Title:        "Report title",
-			Summary:      "Report summary",
-			Status:       "published",
-			CreatedAt:    now,
-		}},
-		[]research.DiscoveryEntry{{
-			ID:             "entry-1",
-			SourceWorkflow: "engineer",
-			EntryType:      "result",
-			Title:          "Discovery title",
-			Body:           "Discovery body",
-			CreatedAt:      now,
-		}},
-		[]research.ThreadSummary{{
-			ID:    "thread-1",
-			Slug:  "thread-1",
-			Title: "Thread title",
-		}},
-	)
+	if !strings.Contains(strings.ToLower(result.Summary), "proposal") {
+		t.Fatalf("expected scope in summary, got %q", result.Summary)
+	}
+	if len(result.KeyFacts) == 0 {
+		t.Fatal("expected key facts")
+	}
+}
+
+func TestBuildArtifactPayloadIncludesSections(t *testing.T) {
+	service := NewService(nil, nil, nil)
+	markdown, metadataJSON, sourceRefsJSON, err := service.buildArtifactPayload(2, ManifestPayload{
+		Scope:   "thread",
+		Summary: "Thread summary",
+		SourceRefs: []research.ManifestSourceRef{
+			{Kind: "thread", ID: "thread-1"},
+		},
+		KeyFacts:        []string{"fact"},
+		Risks:           []string{"risk"},
+		OpenQuestions:   []string{"question"},
+		RecentLearnings: []string{"learning"},
+		NextActions:     []string{"action"},
+		ScopeRef:        map[string]string{"thread_id": "thread-1"},
+	}, "unit_test")
 	if err != nil {
-		t.Fatalf("buildManifestArtifacts returned error: %v", err)
+		t.Fatalf("buildArtifactPayload returned error: %v", err)
 	}
-	if len(payloadJSON) == 0 || len(sourceRefsJSON) == 0 || len(metadataJSON) == 0 {
-		t.Fatal("expected serialized manifest outputs")
+	if !strings.Contains(markdown, "Thread Manifest v2") {
+		t.Fatalf("expected thread manifest header, got %q", markdown)
 	}
-	if !strings.Contains(markdown, "Global Manifest v3") {
-		t.Fatalf("expected versioned markdown header, got %q", markdown)
+	if len(metadataJSON) == 0 || len(sourceRefsJSON) == 0 {
+		t.Fatal("expected metadata and source refs json")
+	}
+}
+
+func TestManifestSeedQueryUsesRetrievalSeeds(t *testing.T) {
+	payloadJSON, err := json.Marshal(ManifestPayload{
+		Summary: "fallback summary",
+		RetrievalSeeds: []research.ManifestRetrievalSeed{
+			{Query: "alpha"},
+			{Query: "beta"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+
+	query := manifestSeedQuery(payloadJSON)
+	if !strings.Contains(query, "alpha") || !strings.Contains(query, "beta") {
+		t.Fatalf("expected retrieval seeds in query, got %q", query)
 	}
 }

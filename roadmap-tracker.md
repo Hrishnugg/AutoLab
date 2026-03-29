@@ -20,6 +20,12 @@ The repository currently has:
 - reviewer pass with proposal reviews, direct resolution, and Council escalation when needed
 - three-provider Council with OpenAI, Anthropic, and Gemini seats
 - Council round-2 deliberation, veto handling, blocked-configuration fail-closed behavior, and `human_gate_required` proposals
+- working-memory manifests at:
+  - `global`
+  - `thread`
+  - `proposal`
+- event-driven manifest refresh jobs persisted through `workflow_runs`
+- manifest-first context assembly for proposal- and thread-scoped planning
 - Engineer V1.5 with:
   - pre-launch experiment/run persistence
   - per-run workspaces under `.data/workspaces`
@@ -30,7 +36,7 @@ The repository currently has:
   - launch recovery for stuck pre-provider runs
   - richer run artifacts (`workspace_manifest`, `run_summary`, `metrics_json`, `stdout_log`, `stderr_log`, `patch_bundle`)
   - cancel/pause/detail experiment APIs
-- Chronicler report generation plus global manifest rebuild
+- Chronicler report generation plus manifest refresh scheduling
 - memory chunking plus retrieval across papers and reports
 - provider-backed Scout/Architect/Reviewer/Council analysis contracts
 - persisted `prompt_versions` and `llm_runs` traces for provider-backed planning calls
@@ -40,15 +46,15 @@ The repository currently has:
 
 ## Progress Snapshot
 
-- Practical V1 core-loop progress: about `90-93%`
-- Practical V1 productization/hardening progress: about `72-82%`
-- Final-vision progress: about `50-55%`
+- Practical V1 core-loop progress: about `93-95%`
+- Practical V1 productization/hardening progress: about `78-85%`
+- Final-vision progress: about `58-62%`
 
 Interpretation:
 
 - the internal research loop is now real and has been exercised live
-- the main remaining V1 work is product surface, Scout swarm depth, memory depth, and ops hardening
-- the largest remaining final-vision gaps are deeper Council governance, taste maturity, scout-swarm behavior, and self-improvement
+- the main remaining V1 work is taste calibration, product surface, and ops hardening
+- the largest remaining final-vision gaps are strategic Council authority, taste maturity, and self-improvement
 
 ## V1 Goal
 
@@ -66,12 +72,10 @@ V1 is complete when the system can run a usable internal research loop:
 
 ### Next Up
 
-1. wait for the Paper design pass, then implement the internal dashboard for inbox, findings, proposals, experiments, manifests, and LLM traces
-2. deepen Scout from active multi-source sync into real source-specialized subagents
-3. generate richer working-memory manifests at thread and proposal scope
-4. add taste calibration and backtesting jobs
-5. improve run cost accounting, remote artifact sync, and operator controls
-6. add dashboard implementation once the Paper design is ready
+1. add taste calibration and backtesting jobs
+2. improve run cost accounting, remote artifact sync, and operator controls
+3. deepen Scout further from source-specialized sync into stronger autonomous query planning
+4. wait for the Paper design pass, then implement the internal dashboard for inbox, findings, proposals, experiments, manifests, and LLM traces
 
 ## Remaining Work For V1
 
@@ -105,7 +109,8 @@ V1 is complete when the system can run a usable internal research loop:
 ### Memory
 
 - deeper retrieval ranking over papers and reports
-- working memory manifest generation at thread/proposal scope
+- broader manifest consumption across more agent roles
+- citation and retrieval-tail quality improvements
 
 ### Reporting
 
@@ -171,9 +176,8 @@ The final system goes beyond V1 into a continuously running autonomous research 
 
 The fastest path from here is:
 
-1. deepen active multi-source Scout discovery into source-specialized subagents
-2. deepen working-memory manifests and retrieval shaping
-3. add taste calibration/backtesting
-4. improve operator controls, cost accounting, and remote artifact handling
-5. implement the dashboard once the Paper design is ready
-6. then add safe self-improvement
+1. add taste calibration/backtesting
+2. improve operator controls, cost accounting, and remote artifact handling
+3. deepen Scout autonomy and query planning
+4. implement the dashboard once the Paper design is ready
+5. then add safe self-improvement

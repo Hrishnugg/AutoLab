@@ -202,6 +202,38 @@ func (p *AnthropicAnalysisProvider) ReviewProposal(ctx context.Context, req Prop
 	}, nil
 }
 
+func (p *AnthropicAnalysisProvider) ComposeManifest(ctx context.Context, req ManifestComposeRequest) (ManifestComposition, error) {
+	var output struct {
+		Summary         string   `json:"summary"`
+		KeyFacts        []string `json:"key_facts"`
+		Risks           []string `json:"risks"`
+		OpenQuestions   []string `json:"open_questions"`
+		RecentLearnings []string `json:"recent_learnings"`
+		NextActions     []string `json:"next_actions"`
+	}
+
+	call, err := p.runStructuredJSON(ctx, anthropicAnalysisRequest{
+		Instructions:    manifestPromptInstructions(),
+		UserText:        buildManifestInput(req),
+		SchemaName:      "working_memory_manifest",
+		Schema:          manifestStructuredSchema(),
+		MaxOutputTokens: p.policy.MaxOutputTokens,
+	}, &output)
+	if err != nil {
+		return ManifestComposition{}, err
+	}
+
+	return ManifestComposition{
+		Summary:         output.Summary,
+		KeyFacts:        output.KeyFacts,
+		Risks:           output.Risks,
+		OpenQuestions:   output.OpenQuestions,
+		RecentLearnings: output.RecentLearnings,
+		NextActions:     output.NextActions,
+		Call:            call,
+	}, nil
+}
+
 type anthropicAnalysisRequest struct {
 	Instructions    string
 	UserText        string

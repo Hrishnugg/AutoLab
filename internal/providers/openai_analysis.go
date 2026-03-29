@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -206,6 +207,39 @@ func (p *OpenAIAnalysisProvider) ReviewProposal(ctx context.Context, req Proposa
 		Scores:            output.Scores,
 		Reasoning:         output.Reasoning,
 		Call:              call,
+	}, nil
+}
+
+func (p *OpenAIAnalysisProvider) ComposeManifest(ctx context.Context, req ManifestComposeRequest) (ManifestComposition, error) {
+	var output struct {
+		Summary         string   `json:"summary"`
+		KeyFacts        []string `json:"key_facts"`
+		Risks           []string `json:"risks"`
+		OpenQuestions   []string `json:"open_questions"`
+		RecentLearnings []string `json:"recent_learnings"`
+		NextActions     []string `json:"next_actions"`
+	}
+
+	call, err := p.runStructuredJSON(ctx, openAIAnalysisRequest{
+		Instructions:    manifestPromptInstructions(),
+		UserText:        buildManifestInput(req),
+		SchemaName:      "working_memory_manifest",
+		Schema:          manifestStructuredSchema(),
+		ReasoningEffort: p.policy.ReviewerReasoningEffort,
+		MaxOutputTokens: 0,
+	}, &output)
+	if err != nil {
+		return ManifestComposition{}, err
+	}
+
+	return ManifestComposition{
+		Summary:         output.Summary,
+		KeyFacts:        output.KeyFacts,
+		Risks:           output.Risks,
+		OpenQuestions:   output.OpenQuestions,
+		RecentLearnings: output.RecentLearnings,
+		NextActions:     output.NextActions,
+		Call:            call,
 	}, nil
 }
 
@@ -527,6 +561,10 @@ func reviewerPromptInstructions() string {
 	return "You are part of the proposal-governance layer for an autonomous AI/ML research lab. Evaluate the provided proposal on the requested axis and return JSON that exactly matches the schema. If the deliberation stage is council, treat the escalation reasons and prior reviewer context as binding inputs and make a final governance-oriented recommendation."
 }
 
+func manifestPromptInstructions() string {
+	return "You are the working-memory synthesis layer for an autonomous AI/ML research lab. You will receive deterministic lab state for one scope. Preserve authoritative facts, statuses, identifiers, and timestamps, but synthesize a useful compact working-memory summary, risks, open questions, recent learnings, and next actions. Return JSON that exactly matches the schema."
+}
+
 func buildScoutInput(req ScoutAnalysisRequest) string {
 	sourceEvidenceJSON, _ := json.Marshal(req.SourceEvidence)
 	return fmt.Sprintf(
@@ -574,7 +612,7 @@ func buildReviewerInput(req ProposalReviewRequest) string {
 	priorCouncilVotesJSON, _ := json.Marshal(req.PriorCouncilVotes)
 	priorCouncilCountsJSON, _ := json.Marshal(req.PriorCouncilRecommendationCounts)
 	return fmt.Sprintf(
-		"Proposal ID: %s\nThread ID: %s\nProposal title: %s\nProposal summary: %s\nHypothesis: %s\nProposal status: %s\nSource title: %s\nCanonical URL: %s\nDomain: %s\nScout key: %s\nTaste score: %.2f\nTaste confidence: %.2f\nHas PDF artifact: %t\nHas full text: %t\nReviewer role: %s\nPrimary axis: %s\nDeliberation stage: %s\nCouncil round: %d\nEscalation summary: %s\nEscalation reasons: %s\nPrior review summary: %s\nPrior council recommendation counts: %s\nPrior council votes: %s\nFull text excerpt:\n%s",
+		"Proposal ID: %s\nThread ID: %s\nProposal title: %s\nProposal summary: %s\nHypothesis: %s\nProposal status: %s\nSource title: %s\nCanonical URL: %s\nDomain: %s\nScout key: %s\nTaste score: %.2f\nTaste confidence: %.2f\nHas PDF artifact: %t\nHas full text: %t\nReviewer role: %s\nPrimary axis: %s\nDeliberation stage: %s\nCouncil round: %d\nEscalation summary: %s\nEscalation reasons: %s\nPrior review summary: %s\nPrior council recommendation counts: %s\nPrior council votes: %s\nWorking context:\n%s\nFull text excerpt:\n%s",
 		req.ProposalID,
 		req.ThreadID,
 		req.ProposalTitle,
@@ -598,8 +636,14 @@ func buildReviewerInput(req ProposalReviewRequest) string {
 		req.PriorReviewSummary,
 		string(priorCouncilCountsJSON),
 		string(priorCouncilVotesJSON),
+		truncatePromptText(req.WorkingContext, 10000),
 		truncatePromptText(req.FullTextSnippet, 8000),
 	)
+}
+
+func buildManifestInput(req ManifestComposeRequest) string {
+	bundleJSON, _ := json.MarshalIndent(req.DeterministicBundle, "", "  ")
+	return fmt.Sprintf("Manifest scope: %s\nScope ref: %s\nDeterministic bundle:\n%s", req.Scope, marshalScopeRef(req.ScopeRef), string(bundleJSON))
 }
 
 func defaultPromptString(value, fallback string) string {
@@ -712,6 +756,22 @@ func proposalReviewStructuredSchema() map[string]any {
 	}
 }
 
+func manifestStructuredSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"summary": map[string]any{"type": "string"},
+			"key_facts": stringArraySchema(),
+			"risks": stringArraySchema(),
+			"open_questions": stringArraySchema(),
+			"recent_learnings": stringArraySchema(),
+			"next_actions": stringArraySchema(),
+		},
+		"required":             []string{"summary", "key_facts", "risks", "open_questions", "recent_learnings", "next_actions"},
+		"additionalProperties": false,
+	}
+}
+
 func scoutSignalsSchema() map[string]any {
 	return map[string]any{
 		"type": "object",
@@ -798,6 +858,19 @@ func stringArraySchema() map[string]any {
 			"type": "string",
 		},
 	}
+}
+
+func marshalScopeRef(scopeRef map[string]string) string {
+	keys := make([]string, 0, len(scopeRef))
+	for key := range scopeRef {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, key := range keys {
+		parts = append(parts, fmt.Sprintf("%s=%s", key, scopeRef[key]))
+	}
+	return strings.Join(parts, ", ")
 }
 
 func looseObjectSchema() map[string]any {

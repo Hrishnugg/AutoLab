@@ -219,15 +219,7 @@ func (d *DiscoveryLoop) runCycle(ctx context.Context) error {
 		return fmt.Errorf("chronicler run: %w", err)
 	}
 
-	manifestPublished := false
-	if chroniclerResult.Published > 0 {
-		manifestResult, err := d.manifestRebuild.Rebuild(ctx, manifests.RebuildRequest{Scope: "global"})
-		if err != nil {
-			d.logger.Error("discovery cycle manifest rebuild failed", "error", err)
-			return fmt.Errorf("manifest rebuild: %w", err)
-		}
-		manifestPublished = manifestResult.Published
-	}
+	manifestPublished := chroniclerResult.Published > 0
 
 	memoryResult, err := d.memoryEmbed.Run(ctx, memory.RunRequest{Limit: d.memoryEmbedLimit})
 	if err != nil {

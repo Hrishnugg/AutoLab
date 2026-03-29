@@ -145,17 +145,24 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 			cfg.ArxivCategories,
 			cfg.ArxivMaxResults,
 		)
-		fullTextHydrator = fulltext.NewService(
+		fullTextService := fulltext.NewService(
 			logger,
 			researchStore,
 			artifactStore,
 			cfg.PDFHTTPTimeout,
 			cfg.PDFMaxBytes,
 		)
-		scoutRunner = scout.NewService(logger, researchStore, analysisProvider)
-		architectRunner = architect.NewService(logger, researchStore, analysisProvider)
-		reviewerRunner = reviewer.NewService(logger, researchStore, analysisProvider)
-		councilRunner = newCouncilService(logger, researchStore, cfg)
+		memoryService := memory.NewService(researchStore)
+		memoryEmbedder = memoryService
+		memorySearcher = memoryService
+		manifestService := manifests.NewService(logger, researchStore, artifactStore, analysisProvider, memorySearcher)
+		manifestRebuilder = manifestService
+		manifestRefresher := manifests.NewPersistedRefresher(researchStore)
+		fullTextHydrator = fullTextService.WithManifestRefresher(manifestRefresher)
+		scoutRunner = scout.NewService(logger, researchStore, analysisProvider).WithManifestRefresher(manifestRefresher)
+		architectRunner = architect.NewService(logger, researchStore, analysisProvider).WithManifestRefresher(manifestRefresher)
+		reviewerRunner = reviewer.NewService(logger, researchStore, analysisProvider).WithManifestRefresher(manifestRefresher).WithContextBuilder(manifestService)
+		councilRunner = newCouncilService(logger, researchStore, cfg).WithManifestRefresher(manifestRefresher).WithContextBuilder(manifestService)
 		engineerService := engineer.NewService(logger, researchStore, providerRegistry, artifactStore, engineer.ServiceConfig{
 			WorkspacesDir:                cfg.WorkspacesDir,
 			DefaultProvider:              cfg.DefaultComputeProvider,
@@ -165,15 +172,12 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 			LocalPromotionMaxRuntime:     cfg.LocalPromotionMaxRuntime,
 			LocalPromotionMaxBudgetCents: cfg.LocalPromotionMaxBudgetCents,
 		})
+		engineerService = engineerService.WithManifestRefresher(manifestRefresher)
 		engineerDispatcher = engineerService
 		engineerSyncer = engineerService
 		engineerReader = engineerService
 		engineerController = engineerService
-		chroniclerRunner = chronicler.NewService(logger, researchStore, artifactStore)
-		manifestRebuilder = manifests.NewService(logger, researchStore, artifactStore)
-		memoryService := memory.NewService(researchStore)
-		memoryEmbedder = memoryService
-		memorySearcher = memoryService
+		chroniclerRunner = chronicler.NewService(logger, researchStore, artifactStore).WithManifestRefresher(manifestRefresher)
 		discoverySourceSyncer = buildDiscoverySourceSyncer(logger, researchStore, cfg)
 		jobManager = jobs.NewManager(logger, researchStore)
 		if scoutRunner != nil {
@@ -265,6 +269,17 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 					}
 				}
 				return councilRunner.Run(ctx, request)
+			})
+		}
+		if manifestRebuilder != nil {
+			jobManager.Register("manifest_refresh", func(ctx context.Context, payload json.RawMessage) (any, error) {
+				var request manifests.RebuildRequest
+				if len(payload) > 0 {
+					if err := json.Unmarshal(payload, &request); err != nil {
+						return nil, err
+					}
+				}
+				return manifestRebuilder.Rebuild(ctx, request)
 			})
 		}
 		backgroundJobs = append(backgroundJobs, jobManager.Run)
@@ -370,7 +385,7 @@ func buildDiscoverySourceSyncer(logger *slog.Logger, researchStore *research.Sto
 	return discoverysources.NewService(logger, researchStore, "paper", "ai_ml", cfg.DiscoveryTopicShards, defaultRequests, sources...)
 }
 
-func newCouncilService(logger *slog.Logger, researchStore *research.Store, cfg config.Config) council.Runner {
+func newCouncilService(logger *slog.Logger, researchStore *research.Store, cfg config.Config) *council.Service {
 	members, configurationError := buildCouncilMembers(cfg)
 	return council.NewService(logger, researchStore, members...).
 		WithProviderPolicy(3).

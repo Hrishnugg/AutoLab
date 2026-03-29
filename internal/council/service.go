@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Hrishnugg/AutoLab/internal/llmtrace"
+	"github.com/Hrishnugg/AutoLab/internal/manifests"
 	"github.com/Hrishnugg/AutoLab/internal/providers"
 	"github.com/Hrishnugg/AutoLab/internal/research"
 )
@@ -47,6 +48,8 @@ type Service struct {
 	members                          []Member
 	requiredDistinctNonMockProviders int
 	configurationError               string
+	refresher                        manifests.RefreshScheduler
+	contexts                         manifests.ContextBuilder
 }
 
 type candidateOutcome struct {
@@ -86,6 +89,16 @@ func (s *Service) WithProviderPolicy(requiredDistinct int) *Service {
 
 func (s *Service) WithConfigurationError(message string) *Service {
 	s.configurationError = strings.TrimSpace(message)
+	return s
+}
+
+func (s *Service) WithManifestRefresher(refresher manifests.RefreshScheduler) *Service {
+	s.refresher = refresher
+	return s
+}
+
+func (s *Service) WithContextBuilder(builder manifests.ContextBuilder) *Service {
+	s.contexts = builder
 	return s
 }
 
@@ -270,6 +283,11 @@ func (s *Service) applyDeliberation(ctx context.Context, candidate research.Coun
 		if err := s.insertHumanGateDiscoveryEntry(ctx, candidate, deliberation); err != nil && s.logger != nil {
 			s.logger.Warn("failed to insert human-gate discovery entry", "proposal_id", candidate.ProposalID, "escalation_id", candidate.EscalationID, "error", err)
 		}
+		if s.refresher != nil {
+			if err := s.refresher.ScheduleProposalAndThread(ctx, candidate.ProposalID, candidate.ThreadID, "council_human_gate_required"); err != nil {
+				return fmt.Errorf("schedule manifest refresh from council human gate: %w", err)
+			}
+		}
 		return nil
 	}
 
@@ -303,6 +321,11 @@ func (s *Service) applyDeliberation(ctx context.Context, candidate research.Coun
 
 	if err := s.insertResolutionDiscoveryEntry(ctx, candidate, deliberation); err != nil && s.logger != nil {
 		s.logger.Warn("failed to insert council resolution discovery entry", "proposal_id", candidate.ProposalID, "escalation_id", candidate.EscalationID, "error", err)
+	}
+	if s.refresher != nil {
+		if err := s.refresher.ScheduleProposalAndThread(ctx, candidate.ProposalID, candidate.ThreadID, "council_updated_proposal_state"); err != nil {
+			return fmt.Errorf("schedule manifest refresh from council: %w", err)
+		}
 	}
 	return nil
 }
@@ -442,6 +465,18 @@ func (s *Service) buildVote(ctx context.Context, candidate research.CouncilCandi
 		return MemberVote{}, fmt.Errorf("member %s analyzer not configured", member.Role)
 	}
 
+	workingContext := ""
+	if s.contexts != nil {
+		if contextResult, err := s.contexts.AssembleContext(ctx, manifests.ContextRequest{
+			Scope:      "proposal",
+			ThreadID:   &candidate.ThreadID,
+			ProposalID: &candidate.ProposalID,
+			Query:      strings.TrimSpace(candidate.ProposalTitle + " " + candidate.SourceTitle),
+		}); err == nil {
+			workingContext = contextResult.AssembledText
+		}
+	}
+
 	review, err := member.Analyzer.ReviewProposal(ctx, providers.ProposalReviewRequest{
 		ProposalID:                       candidate.ProposalID,
 		ThreadID:                         candidate.ThreadID,
@@ -466,6 +501,7 @@ func (s *Service) buildVote(ctx context.Context, candidate research.CouncilCandi
 		EscalationSummary:                candidate.EscalationSummary,
 		EscalationReasons:                decodeStringList(candidate.EscalationReasonsJSON),
 		PriorReviewSummary:               summarizePriorReviews(candidate.PriorReviewsJSON),
+		WorkingContext:                   workingContext,
 		CouncilRound:                     round,
 		PriorCouncilVotes:                toCouncilVoteContexts(priorVotes),
 		PriorCouncilRecommendationCounts: cloneRecommendationCounts(priorCounts),

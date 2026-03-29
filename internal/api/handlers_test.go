@@ -334,12 +334,3 @@ func TestListExperimentsQueryUsesLatestRunCreationOrdering(t *testing.T) {
 		t.Fatalf("expected list experiments query to derive experiment status from latest run, query=%s", listExperimentsQuery)
 	}
 }
-
-func TestCurrentManifestQueryUsesPublishedGlobalLatestVersion(t *testing.T) {
-	if !strings.Contains(currentManifestQuery, "scope = 'global'") {
-		t.Fatalf("expected current manifest query to scope to global manifests, query=%s", currentManifestQuery)
-	}
-	if !strings.Contains(currentManifestQuery, "ORDER BY version DESC, created_at DESC") {
-		t.Fatalf("expected current manifest query to select latest published version, query=%s", currentManifestQuery)
-	}
-}

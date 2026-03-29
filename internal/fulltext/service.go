@@ -18,6 +18,7 @@ import (
 
 	pdf "github.com/ledongthuc/pdf"
 
+	"github.com/Hrishnugg/AutoLab/internal/manifests"
 	"github.com/Hrishnugg/AutoLab/internal/research"
 	"github.com/Hrishnugg/AutoLab/internal/storage"
 )
@@ -42,6 +43,7 @@ type Service struct {
 	storage    *storage.LocalStore
 	httpClient *http.Client
 	maxBytes   int64
+	refresher  manifests.RefreshScheduler
 }
 
 func NewService(
@@ -60,6 +62,11 @@ func NewService(
 		},
 		maxBytes: maxBytes,
 	}
+}
+
+func (s *Service) WithManifestRefresher(refresher manifests.RefreshScheduler) *Service {
+	s.refresher = refresher
+	return s
 }
 
 func (s *Service) HydrateResearchItem(ctx context.Context, researchItemID string) (HydrationResult, error) {
@@ -153,6 +160,11 @@ func (s *Service) HydrateResearchItem(ctx context.Context, researchItemID string
 	}
 
 	s.logger.Info("hydrated research item full text", "research_item_id", item.ID, "pdf_url", pdfURL, "chars", len(text))
+	if s.refresher != nil {
+		if err := s.refresher.ScheduleForResearchItem(ctx, item.ID, "full_text_hydrated_for_linked_source"); err != nil {
+			return HydrationResult{}, fmt.Errorf("schedule manifest refresh from fulltext hydration: %w", err)
+		}
+	}
 
 	return HydrationResult{
 		ResearchItemID: item.ID,

@@ -358,6 +358,38 @@ func (p *MockAnalysisProvider) ReviewProposal(_ context.Context, req ProposalRev
 	}, nil
 }
 
+func (p *MockAnalysisProvider) ComposeManifest(_ context.Context, req ManifestComposeRequest) (ManifestComposition, error) {
+	summary := fmt.Sprintf("%s manifest summarizing %d linked records.", strings.Title(strings.TrimSpace(req.Scope)), len(req.DeterministicBundle.SourceRefs))
+	keyFacts := []string{
+		fmt.Sprintf("Scope: %s", req.Scope),
+		fmt.Sprintf("Linked entities: %d", len(req.DeterministicBundle.LinkedEntities)),
+		fmt.Sprintf("Source refs: %d", len(req.DeterministicBundle.SourceRefs)),
+	}
+	if proposalID := strings.TrimSpace(req.ScopeRef["proposal_id"]); proposalID != "" {
+		keyFacts = append(keyFacts, "Proposal ID: "+proposalID)
+	}
+	if threadID := strings.TrimSpace(req.ScopeRef["thread_id"]); threadID != "" {
+		keyFacts = append(keyFacts, "Thread ID: "+threadID)
+	}
+
+	return ManifestComposition{
+		Summary:         summary,
+		KeyFacts:        keyFacts,
+		Risks:           []string{"Mock manifest synthesis does not add provider-grade interpretation."},
+		OpenQuestions:   []string{"Which linked entities should be promoted into the next agent step?"},
+		RecentLearnings: []string{"Deterministic manifest bundle was assembled successfully."},
+		NextActions:     []string{"Refresh this manifest after the next related workflow event."},
+		Call: &AnalysisCall{
+			ModelProvider:    p.Name(),
+			ModelName:        "mock-analysis-v1",
+			RequestPayload:   map[string]any{"scope": req.Scope, "scope_ref": req.ScopeRef},
+			ResponsePayload:  map[string]any{"summary": summary},
+			StructuredOutput: map[string]any{"summary": summary, "key_facts": keyFacts},
+			Status:           "succeeded",
+		},
+	}, nil
+}
+
 func isCouncilDeliberationStage(stage string) bool {
 	stage = strings.ToLower(strings.TrimSpace(stage))
 	return stage == "council" || strings.HasPrefix(stage, "council_round_")

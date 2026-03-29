@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Hrishnugg/AutoLab/internal/llmtrace"
+	"github.com/Hrishnugg/AutoLab/internal/manifests"
 	"github.com/Hrishnugg/AutoLab/internal/providers"
 	"github.com/Hrishnugg/AutoLab/internal/research"
 )
@@ -39,6 +40,7 @@ type Service struct {
 	createdBy      string
 	goalPrefix     string
 	maxTitleLength int
+	refresher      manifests.RefreshScheduler
 }
 
 func NewService(logger *slog.Logger, researchStore *research.Store, analyzers ...providers.AnalysisProvider) *Service {
@@ -56,6 +58,11 @@ func NewService(logger *slog.Logger, researchStore *research.Store, analyzers ..
 		goalPrefix:     "Validate, reproduce, and extend the core claims of",
 		maxTitleLength: 96,
 	}
+}
+
+func (s *Service) WithManifestRefresher(refresher manifests.RefreshScheduler) *Service {
+	s.refresher = refresher
+	return s
 }
 
 func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
@@ -131,6 +138,12 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 			result.ProposalIDs = append(result.ProposalIDs, proposal.ID)
 		} else {
 			result.ExistingProposals++
+		}
+
+		if s.refresher != nil {
+			if err := s.refresher.ScheduleProposalAndThread(ctx, proposal.ID, thread.ID, "architect_created_or_updated_proposal"); err != nil {
+				return RunResult{}, fmt.Errorf("schedule manifest refresh from architect: %w", err)
+			}
 		}
 	}
 

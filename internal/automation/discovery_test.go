@@ -82,8 +82,8 @@ func TestDiscoveryLoopRunCycle(t *testing.T) {
 	if chroniclerRunner.calls != 1 {
 		t.Fatalf("expected chronicler runner to be called once, got %d", chroniclerRunner.calls)
 	}
-	if manifestRebuilder.calls != 1 {
-		t.Fatalf("expected manifest rebuilder to be called once, got %d", manifestRebuilder.calls)
+	if manifestRebuilder.calls != 0 {
+		t.Fatalf("expected manifest rebuilder to be unused during event-driven refresh, got %d", manifestRebuilder.calls)
 	}
 	if memoryEmbedder.calls != 1 {
 		t.Fatalf("expected memory embedder to be called once, got %d", memoryEmbedder.calls)
