@@ -23,11 +23,12 @@ The current repo contains:
 The app now supports a built-in background discovery loop. When enabled, it will:
 
 - poll Arxiv on `DISCOVERY_INTERVAL`
-- sync API discovery sources like OpenAlex, GitHub, and Hugging Face by `source + topic_shard`
-- run Browser Use powered web discovery on the slower `WEB_DISCOVERY_INTERVAL`
+- create background Scout discovery batches by `source + topic_shard`
+- run durable `source_scan`, `corroborate`, `hydrate_paper`, and `merge_candidate` tasks through `workflow_runs`
+- keep Browser Use powered web discovery on the slower `WEB_DISCOVERY_INTERVAL` and off by default for automatic batches
 - ingest new papers, repos, and models into the inbox
 - preserve per-source observations and canonicalize cross-source duplicates into one `research_item`
-- immediately run source-specialized Scout triage over newly ingested items
+- accumulate raw `scout_evidence` before producing the public merged Scout output
 - generate draft Architect proposals for items Scout escalates
 - run Reviewer on new draft proposals
 - escalate disputed proposals into Council when needed
@@ -64,6 +65,14 @@ Relevant env vars:
 - `OPENAI_COUNCIL_PRIMARY_MODEL`
 - `OPENAI_COUNCIL_PRIMARY_REASONING_EFFORT`
 - `OPENAI_ANALYSIS_TIMEOUT`
+- `TASTE_CONVERGENCE_INTERVAL`
+- `TASTE_BACKTEST_SAMPLE_LIMIT`
+- `TASTE_HIGH_THRESHOLD`
+- `TASTE_HIGH_CONFIDENCE_THRESHOLD`
+- `TASTE_OUTCOME_HIGH_THRESHOLD`
+- `TASTE_CONVERGENCE_WINDOW_DAYS`
+- `TASTE_CONVERGENCE_MIN_MATCHES`
+- `TASTE_INTERNAL_CONSISTENCY_WINDOW_DAYS`
 - `ANTHROPIC_API_KEY`
 - `ANTHROPIC_API_BASE_URL`
 - `ANTHROPIC_ANALYSIS_TIMEOUT`
@@ -154,7 +163,11 @@ The local Compose stack includes Adminer for database inspection.
 - `GET /healthz`
 - `GET /readyz`
 - `GET /api/v1/research-items`
+- `GET /api/v1/discovery/batches/{id}`
+- `GET /api/v1/discovery/tasks`
+- `GET /api/v1/discovery/tasks/{id}`
 - `GET /api/v1/scout/findings`
+- `GET /api/v1/scout/evidence`
 - `GET /api/v1/threads`
 - `GET /api/v1/proposals`
 - `GET /api/v1/proposals/{id}/manifest`
@@ -162,6 +175,11 @@ The local Compose stack includes Adminer for database inspection.
 - `GET /api/v1/proposal-reviews`
 - `GET /api/v1/council/escalations`
 - `GET /api/v1/council/votes`
+- `GET /api/v1/taste/backtests`
+- `GET /api/v1/taste/backtests/{id}`
+- `GET /api/v1/taste/metrics`
+- `GET /api/v1/taste/convergence`
+- `GET /api/v1/taste/internal-consistency`
 - `GET /api/v1/jobs`
 - `GET /api/v1/jobs/{id}`
 - `GET /api/v1/experiments`
@@ -183,6 +201,9 @@ The local Compose stack includes Adminer for database inspection.
 - `POST /api/v1/admin/engineer/dispatch`
 - `POST /api/v1/admin/engineer/sync`
 - `POST /api/v1/admin/chronicler/run`
+- `POST /api/v1/admin/taste/backtest`
+- `POST /api/v1/admin/taste/convergence/run`
+- `POST /api/v1/admin/taste/internal-consistency/run`
 - `POST /api/v1/admin/manifests/rebuild`
 - `POST /api/v1/admin/memory/embed`
 - `POST /api/v1/admin/proposals/{id}/approve`
@@ -197,10 +218,16 @@ Local artifacts are written under `ARTIFACTS_DIR`, which defaults to `.data/arti
 
 Scout discovery is now split conceptually:
 
-- source polling ingests raw papers into the inbox
-- additional source sync can ingest OpenAlex papers, GitHub repos, and Hugging Face models when enabled
-- `POST /api/v1/admin/scout/run` runs parallel domain-specific Scout triage over `research_items(status='ingested')`
-- `GET /api/v1/scout/findings` shows the resulting recommendations
+- `POST /api/v1/admin/discovery/sync` now plans a durable Scout mesh batch instead of doing a one-shot source sync
+- each batch creates bounded `source_scan` tasks per enabled `source + topic_shard`
+- source scans persist canonical items and `research_item_observations`, then write raw `scout_evidence`
+- strong paper evidence can trigger one-hop `corroborate` and `hydrate_paper` tasks
+- `merge_candidate` is the only task kind that writes the public merged read model:
+  - `scout_findings` with `scout_key = merged__all`
+  - `taste_scores`
+- `POST /api/v1/admin/scout/run` is now a merge-only rerun over already persisted canonical items
+- `GET /api/v1/discovery/batches/{id}`, `GET /api/v1/discovery/tasks`, and `GET /api/v1/scout/evidence` expose the batch/task/evidence layer
+- `GET /api/v1/scout/findings` still shows the downstream merged recommendations that Architect reads
 - `POST /api/v1/admin/architect/run` converts `scout_recommendation='propose'` items into draft proposals and seed threads
 - `POST /api/v1/admin/review/run` performs the first review panel and either resolves the proposal directly or escalates it to Council
 - `POST /api/v1/admin/council/run` resolves `council_required` proposals with a three-seat Council panel
@@ -221,6 +248,16 @@ Working-memory manifests are now event-driven:
 - Architect, Scout, full-text hydration, Reviewer, Council, human approval, Engineer, and Chronicler all schedule persisted `manifest_refresh` jobs
 - manifests exist at `global`, `thread`, and `proposal` scope
 - proposal- and thread-scoped planning can assemble context manifest-first, then add a smaller retrieval tail for citations and missing evidence
+
+Taste calibration is now a first-class evaluation surface:
+
+- `POST /api/v1/admin/taste/backtest` runs a paper-first historical backtest over OpenAlex snapshots without inserting those examples into `research_items`
+- `POST /api/v1/admin/taste/convergence/run` scans recent high-scored items for later directional convergence
+- `POST /api/v1/admin/taste/internal-consistency/run` scores downstream experiment/report outcomes against originating paper taste scores
+- `GET /api/v1/taste/backtests`, `GET /api/v1/taste/metrics`, `GET /api/v1/taste/convergence`, and `GET /api/v1/taste/internal-consistency` expose the resulting calibration records
+- report publication now schedules an internal-consistency refresh automatically, and background jobs can schedule daily convergence runs
+
+For the longer-term Scout architecture, see [scout-mesh-vision.md](/Users/hrishihari/Projects/AutoLab/scout-mesh-vision.md).
 
 The planning layer now uses a provider-backed structured-analysis interface:
 

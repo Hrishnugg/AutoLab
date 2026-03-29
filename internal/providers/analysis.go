@@ -3,6 +3,7 @@ package providers
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/Hrishnugg/AutoLab/internal/research"
 )
@@ -19,6 +20,8 @@ type ScoutAnalysisRequest struct {
 	Source          string
 	ScoutKey        string
 	ScoutLabel      string
+	EvaluationMode  string
+	HistoricalCutoff *time.Time
 	TopicShard      string
 	DiscoveryQuery  string
 	Title           string

@@ -39,6 +39,8 @@ type Snapshot struct {
 
 type PersistedHandler func(context.Context, json.RawMessage) (any, error)
 
+type workflowRunIDKey struct{}
+
 type Manager struct {
 	logger *slog.Logger
 	store  *research.Store
@@ -333,7 +335,16 @@ func (m *Manager) executePersisted(ctx context.Context, run research.WorkflowRun
 		}
 	}()
 
+	ctx = context.WithValue(ctx, workflowRunIDKey{}, run.ID)
 	result, err = handler(ctx, run.InputPayloadJSON)
+}
+
+func WorkflowRunID(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	value, _ := ctx.Value(workflowRunIDKey{}).(string)
+	return strings.TrimSpace(value)
 }
 
 func completionContext(ctx context.Context) (context.Context, context.CancelFunc) {

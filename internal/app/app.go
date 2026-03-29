@@ -22,6 +22,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/api"
 	"github.com/Hrishnugg/AutoLab/internal/automation"
 	"github.com/Hrishnugg/AutoLab/internal/config"
+	"github.com/Hrishnugg/AutoLab/internal/discoverymesh"
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources"
 	githubsource "github.com/Hrishnugg/AutoLab/internal/discoverysources/github"
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources/huggingface"
@@ -41,6 +42,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/reviewer"
 	"github.com/Hrishnugg/AutoLab/internal/scout"
 	"github.com/Hrishnugg/AutoLab/internal/storage"
+	"github.com/Hrishnugg/AutoLab/internal/taste"
 )
 
 type App struct {
@@ -60,6 +62,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	var arxivSyncer ingest.ArxivSyncer
 	var fullTextHydrator fulltext.Hydrator
 	var researchStore *research.Store
+	var discoveryMesh discoverymesh.Planner
 	var discoverySourceSyncer discoverysources.DefaultSyncer
 	var scoutRunner scout.Runner
 	var architectRunner architect.Runner
@@ -73,6 +76,9 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	var manifestRebuilder manifests.Rebuilder
 	var memoryEmbedder memory.Embedder
 	var memorySearcher memory.Searcher
+	var tasteBacktester taste.Backtester
+	var tasteConvergenceRunner taste.ConvergenceRunner
+	var tasteInternalConsistencyRunner taste.InternalConsistencyRunner
 	var jobManager *jobs.Manager
 	backgroundJobs := make([]func(context.Context), 0)
 	if db != nil {
@@ -155,11 +161,34 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		memoryService := memory.NewService(researchStore)
 		memoryEmbedder = memoryService
 		memorySearcher = memoryService
+		tasteScheduler := taste.NewPersistedScheduler(researchStore)
+		tasteService := taste.NewService(
+			logger,
+			researchStore,
+			artifactStore,
+			analysisRegistry,
+			cfg.DefaultAnalysisProvider,
+			openalex.NewClient(cfg.OpenAlexAPIURL, cfg.OpenAlexHTTPTimeout),
+			taste.Config{
+				DefaultTopicShards:            cfg.DiscoveryTopicShards,
+				BacktestSampleLimit:           cfg.TasteBacktestSampleLimit,
+				HighScoreThreshold:            cfg.TasteHighThreshold,
+				HighConfidenceThreshold:       cfg.TasteHighConfidenceThreshold,
+				HighOutcomeThreshold:          cfg.TasteOutcomeHighThreshold,
+				ConvergenceWindowDays:         cfg.TasteConvergenceWindowDays,
+				ConvergenceMinMatches:         cfg.TasteConvergenceMinMatches,
+				InternalConsistencyWindowDays: cfg.TasteInternalConsistencyDays,
+			},
+		)
+		tasteBacktester = tasteService
+		tasteConvergenceRunner = tasteService
+		tasteInternalConsistencyRunner = tasteService
 		manifestService := manifests.NewService(logger, researchStore, artifactStore, analysisProvider, memorySearcher)
 		manifestRebuilder = manifestService
 		manifestRefresher := manifests.NewPersistedRefresher(researchStore)
 		fullTextHydrator = fullTextService.WithManifestRefresher(manifestRefresher)
-		scoutRunner = scout.NewService(logger, researchStore, analysisProvider).WithManifestRefresher(manifestRefresher)
+		scoutService := scout.NewService(logger, researchStore, analysisProvider).WithManifestRefresher(manifestRefresher)
+		scoutRunner = scoutService
 		architectRunner = architect.NewService(logger, researchStore, analysisProvider).WithManifestRefresher(manifestRefresher)
 		reviewerRunner = reviewer.NewService(logger, researchStore, analysisProvider).WithManifestRefresher(manifestRefresher).WithContextBuilder(manifestService)
 		councilRunner = newCouncilService(logger, researchStore, cfg).WithManifestRefresher(manifestRefresher).WithContextBuilder(manifestService)
@@ -177,8 +206,16 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		engineerSyncer = engineerService
 		engineerReader = engineerService
 		engineerController = engineerService
-		chroniclerRunner = chronicler.NewService(logger, researchStore, artifactStore).WithManifestRefresher(manifestRefresher)
-		discoverySourceSyncer = buildDiscoverySourceSyncer(logger, researchStore, cfg)
+		chroniclerRunner = chronicler.NewService(logger, researchStore, artifactStore).WithManifestRefresher(manifestRefresher).WithTasteScheduler(tasteScheduler)
+		discoverySourceService := buildDiscoverySourceSyncer(logger, researchStore, cfg)
+		discoverySourceSyncer = discoverySourceService
+		if discoverySourceService != nil {
+			meshService := discoverymesh.NewService(logger, researchStore, discoverySourceService, scoutService, fullTextHydrator, discoverymesh.Config{}).WithManifestRefresher(manifestRefresher)
+			discoveryMesh = meshService
+			if err := meshService.RequeueRunningTasks(ctx); err != nil && logger != nil {
+				logger.Error("requeue running discovery mesh tasks", "error", err)
+			}
+		}
 		jobManager = jobs.NewManager(logger, researchStore)
 		if scoutRunner != nil {
 			jobManager.Register("scout", func(ctx context.Context, payload json.RawMessage) (any, error) {
@@ -238,6 +275,13 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 				return discoverySourceSyncer.SyncWebDefaults(ctx)
 			})
 		}
+		if discoveryMesh != nil {
+			for _, kind := range []string{"scout_source_scan", "scout_corroborate", "scout_hydrate", "scout_merge"} {
+				jobManager.Register(kind, func(ctx context.Context, payload json.RawMessage) (any, error) {
+					return discoveryMesh.ExecuteWorkflowTask(ctx)
+				})
+			}
+		}
 		if architectRunner != nil {
 			jobManager.Register("architect", func(ctx context.Context, payload json.RawMessage) (any, error) {
 				var request architect.RunRequest
@@ -282,12 +326,46 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 				return manifestRebuilder.Rebuild(ctx, request)
 			})
 		}
+		if tasteBacktester != nil {
+			jobManager.Register("taste_backtest", func(ctx context.Context, payload json.RawMessage) (any, error) {
+				var request taste.BacktestRequest
+				if len(payload) > 0 {
+					if err := json.Unmarshal(payload, &request); err != nil {
+						return nil, err
+					}
+				}
+				return tasteBacktester.RunBacktest(ctx, request)
+			})
+		}
+		if tasteConvergenceRunner != nil {
+			jobManager.Register("taste_convergence", func(ctx context.Context, payload json.RawMessage) (any, error) {
+				var request taste.ConvergenceRequest
+				if len(payload) > 0 {
+					if err := json.Unmarshal(payload, &request); err != nil {
+						return nil, err
+					}
+				}
+				return tasteConvergenceRunner.RunConvergence(ctx, request)
+			})
+		}
+		if tasteInternalConsistencyRunner != nil {
+			jobManager.Register("taste_internal_consistency", func(ctx context.Context, payload json.RawMessage) (any, error) {
+				var request taste.InternalConsistencyRequest
+				if len(payload) > 0 {
+					if err := json.Unmarshal(payload, &request); err != nil {
+						return nil, err
+					}
+				}
+				return tasteInternalConsistencyRunner.RunInternalConsistency(ctx, request)
+			})
+		}
 		backgroundJobs = append(backgroundJobs, jobManager.Run)
 		if cfg.EnableBackgroundJobs {
 			discoveryLoop := automation.NewDiscoveryLoop(
 				logger,
 				arxivSyncer,
 				discoverySourceSyncer,
+				discoveryMesh,
 				scoutRunner,
 				architectRunner,
 				reviewerRunner,
@@ -309,12 +387,32 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 				cfg.MemoryEmbedLimit,
 			)
 			backgroundJobs = append(backgroundJobs, discoveryLoop.Run)
+			if tasteConvergenceRunner != nil {
+				backgroundJobs = append(backgroundJobs, func(ctx context.Context) {
+					ticker := time.NewTicker(cfg.TasteConvergenceInterval)
+					defer ticker.Stop()
+					for {
+						select {
+						case <-ctx.Done():
+							return
+						case <-ticker.C:
+							if err := tasteScheduler.ScheduleConvergence(ctx, taste.ConvergenceRequest{
+								SinceDays:     cfg.TasteConvergenceWindowDays,
+								MinScore:      cfg.TasteHighThreshold,
+								MinConfidence: cfg.TasteHighConfidenceThreshold,
+							}); err != nil && logger != nil && ctx.Err() == nil {
+								logger.Error("schedule daily taste convergence", "error", err)
+							}
+						}
+					}
+				})
+			}
 		}
 	}
 
 	handler := api.NewHandler(logger, func(ctx context.Context) error {
 		return postgres.Ready(ctx, db)
-	}, db, arxivSyncer, discoverySourceSyncer, fullTextHydrator, researchStore, scoutRunner, architectRunner, reviewerRunner, councilRunner, engineerDispatcher, engineerSyncer, engineerReader, engineerController, chroniclerRunner, manifestRebuilder, memoryEmbedder, memorySearcher, jobManager)
+	}, db, arxivSyncer, discoverySourceSyncer, discoveryMesh, fullTextHydrator, researchStore, scoutRunner, architectRunner, reviewerRunner, councilRunner, engineerDispatcher, engineerSyncer, engineerReader, engineerController, chroniclerRunner, manifestRebuilder, memoryEmbedder, memorySearcher, tasteBacktester, tasteConvergenceRunner, tasteInternalConsistencyRunner, jobManager)
 
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
@@ -331,7 +429,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	}, nil
 }
 
-func buildDiscoverySourceSyncer(logger *slog.Logger, researchStore *research.Store, cfg config.Config) discoverysources.DefaultSyncer {
+func buildDiscoverySourceSyncer(logger *slog.Logger, researchStore *research.Store, cfg config.Config) *discoverysources.Service {
 	sources := make([]discoverysources.Source, 0, 4)
 	defaultRequests := map[string]discoverysources.DiscoverRequest{}
 

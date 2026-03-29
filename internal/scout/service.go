@@ -14,6 +14,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/manifests"
 	"github.com/Hrishnugg/AutoLab/internal/providers"
 	"github.com/Hrishnugg/AutoLab/internal/research"
+	"github.com/Hrishnugg/AutoLab/internal/taste"
 )
 
 type Runner interface {
@@ -38,6 +39,42 @@ type RunResult struct {
 	Scored          int      `json:"scored"`
 }
 
+type ObservationEvidence struct {
+	ResearchItemID    string
+	ObservationID     *string
+	Source            string
+	TopicShard        string
+	Query             string
+	RankWithinSource  int
+	ScoutKey          string
+	ScoutLabel        string
+	Recommendation    string
+	RelevanceScore    float64
+	NoveltyScore      float64
+	UrgencyScore      float64
+	BridgingScore     float64
+	TractabilityScore float64
+	ImpactScore       float64
+	CommunityScore    float64
+	StrategicFitScore float64
+	FinalScore        float64
+	Confidence        float64
+	Rationale         string
+	SignalsJSON       json.RawMessage
+	ExplanationJSON   json.RawMessage
+	ModelProvider     string
+	ModelName         string
+}
+
+type MergeOutput struct {
+	Finding              research.UpsertScoutFindingParams
+	Score                research.UpsertTasteScoreParams
+	Recommendation       string
+	DirectionKey         string
+	DirectionSummary     string
+	PredictedHorizonDays int
+}
+
 type Service struct {
 	logger           *slog.Logger
 	research         *research.Store
@@ -57,6 +94,10 @@ type profile struct {
 func (s *Service) WithManifestRefresher(refresher manifests.RefreshScheduler) *Service {
 	s.refresher = refresher
 	return s
+}
+
+func (s *Service) EnsureTasteVersion(ctx context.Context) (research.TasteScoreVersion, error) {
+	return s.ensureTasteVersion(ctx)
 }
 
 type scoutSignal struct {
@@ -206,6 +247,100 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	return result, nil
 }
 
+func (s *Service) EvaluateCandidateEvidence(ctx context.Context, candidate research.ScoutCandidate) ([]ObservationEvidence, research.TasteScoreVersion, error) {
+	version, err := s.ensureTasteVersion(ctx)
+	if err != nil {
+		return nil, research.TasteScoreVersion{}, err
+	}
+
+	observations := candidate.Observations
+	if len(observations) == 0 {
+		observations = []research.ResearchItemObservation{{
+			ResearchItemID: candidate.ID,
+			Source:         candidate.Source,
+			ExternalID:     candidate.ID,
+			Kind:           candidate.Kind,
+			Title:          candidate.Title,
+			Summary:        candidate.Summary,
+			CanonicalURL:   candidate.CanonicalURL,
+		}}
+	}
+
+	evidence := make([]ObservationEvidence, 0, len(observations))
+	for _, observation := range observations {
+		profile := s.profileForObservation(candidate, observation)
+		evaluatedFinding, err := s.evaluateObservation(ctx, candidate, observation, profile)
+		if err != nil {
+			return nil, research.TasteScoreVersion{}, err
+		}
+		evidence = append(evidence, toObservationEvidence(candidate.ID, observation.ID, evaluatedFinding))
+	}
+
+	return evidence, version, nil
+}
+
+func (s *Service) MergeObservationEvidence(candidate research.ScoutCandidate, versionID string, evidence []ObservationEvidence) (MergeOutput, error) {
+	evaluated := make([]evaluatedFinding, 0, len(evidence))
+	for _, item := range evidence {
+		evaluated = append(evaluated, evaluatedFinding{
+			Finding: research.UpsertScoutFindingParams{
+				ResearchItemID: candidate.ID,
+				ScoutKey:       item.ScoutKey,
+				ScoutLabel:     item.ScoutLabel,
+				Recommendation: item.Recommendation,
+				RelevanceScore: item.RelevanceScore,
+				NoveltyScore:   item.NoveltyScore,
+				UrgencyScore:   item.UrgencyScore,
+				Confidence:     item.Confidence,
+				Rationale:      item.Rationale,
+				SignalsJSON:    item.SignalsJSON,
+			},
+			Signal: scoutSignal{
+				Source:           item.Source,
+				TopicShard:       item.TopicShard,
+				Query:            item.Query,
+				RankWithinSource: item.RankWithinSource,
+			},
+			Score: providers.ScoutAssessment{
+				ScoutKey:          item.ScoutKey,
+				ScoutLabel:        item.ScoutLabel,
+				Recommendation:    item.Recommendation,
+				Rationale:         item.Rationale,
+				RelevanceScore:    item.RelevanceScore,
+				NoveltyScore:      item.NoveltyScore,
+				UrgencyScore:      item.UrgencyScore,
+				BridgingScore:     item.BridgingScore,
+				TractabilityScore: item.TractabilityScore,
+				ImpactScore:       item.ImpactScore,
+				CommunityScore:    item.CommunityScore,
+				StrategicFitScore: item.StrategicFitScore,
+				FinalScore:        item.FinalScore,
+				Confidence:        item.Confidence,
+				Explanation:       decodeJSONMap(item.ExplanationJSON),
+			},
+		})
+	}
+
+	finding, score, err := s.mergeFindings(candidate, versionID, evaluated)
+	if err != nil {
+		return MergeOutput{}, err
+	}
+
+	signals := decodeJSONMap(score.SignalsJSON)
+	directionKey, _ := signals["direction_key"].(string)
+	directionSummary, _ := signals["direction_summary"].(string)
+	predictedHorizonDays, _ := signals["predicted_horizon_days"].(float64)
+
+	return MergeOutput{
+		Finding:              finding,
+		Score:                score,
+		Recommendation:       finding.Recommendation,
+		DirectionKey:         strings.TrimSpace(directionKey),
+		DirectionSummary:     strings.TrimSpace(directionSummary),
+		PredictedHorizonDays: int(predictedHorizonDays),
+	}, nil
+}
+
 func (s *Service) evaluateCandidate(ctx context.Context, candidate research.ScoutCandidate, versionID string) ([]research.UpsertScoutFindingParams, research.UpsertTasteScoreParams, error) {
 	observations := candidate.Observations
 	if len(observations) == 0 {
@@ -258,6 +393,7 @@ func (s *Service) evaluateObservationWithProvider(ctx context.Context, candidate
 		ScoutLabel:      profile.Label,
 		TopicShard:      observation.TopicShard,
 		DiscoveryQuery:  observation.Query,
+		EvaluationMode:  "live",
 		Title:           coalesceString(observation.Title, candidate.Title),
 		Summary:         coalesceString(observation.Summary, candidate.Summary),
 		Domain:          candidate.Domain,
@@ -347,6 +483,7 @@ func (s *Service) evaluateObservationWithProvider(ctx context.Context, candidate
 			Confidence:        assessment.Confidence,
 			Signals:           assessment.Signals,
 			Explanation:       assessment.Explanation,
+			Call:              assessment.Call,
 		},
 	}, nil
 }
@@ -440,6 +577,7 @@ func (s *Service) evaluateObservationHeuristic(candidate research.ScoutCandidate
 				"scout_key":      profile.Key,
 				"recommendation": recommendation,
 			},
+			Call: nil,
 		},
 	}, nil
 }
@@ -491,6 +629,8 @@ func (s *Service) mergeFindings(candidate research.ScoutCandidate, versionID str
 	merged.Recommendation = normalizeRecommendation(candidate.Kind, candidate.HasPDFArtifact || candidate.HasFullText, "", merged.FinalScore, merged.RelevanceScore)
 	merged.ScoutKey = "merged__all"
 	merged.ScoutLabel = "Merged Scout Decision"
+	directionKey, directionSummary := taste.DeriveDirection(primaryTopicShard(topicShards), candidate.Title, candidate.Summary, candidate.Tags)
+	predictedHorizonDays := taste.PredictedHorizonDays(merged.FinalScore, merged.Confidence)
 
 	sources = uniqueStrings(sources)
 	topicShards = uniqueStrings(topicShards)
@@ -501,22 +641,28 @@ func (s *Service) mergeFindings(candidate research.ScoutCandidate, versionID str
 	}
 
 	signalsJSON, err := json.Marshal(map[string]any{
-		"source":          "merged",
-		"topic_shard":     "all",
-		"support_sources": sources,
-		"topic_shards":    topicShards,
-		"queries":         querySet,
-		"finding_count":   len(findings),
+		"source":                 "merged",
+		"topic_shard":            "all",
+		"support_sources":        sources,
+		"topic_shards":           topicShards,
+		"queries":                querySet,
+		"finding_count":          len(findings),
+		"direction_key":          directionKey,
+		"direction_summary":      directionSummary,
+		"predicted_horizon_days": predictedHorizonDays,
 	})
 	if err != nil {
 		return research.UpsertScoutFindingParams{}, research.UpsertTasteScoreParams{}, fmt.Errorf("marshal merged scout signals: %w", err)
 	}
 
 	explanationJSON, err := json.Marshal(map[string]any{
-		"source":          "merged_scout",
-		"recommendation":  merged.Recommendation,
-		"support_sources": sources,
-		"topic_shards":    topicShards,
+		"source":                 "merged_scout",
+		"recommendation":         merged.Recommendation,
+		"support_sources":        sources,
+		"topic_shards":           topicShards,
+		"direction_key":          directionKey,
+		"direction_summary":      directionSummary,
+		"predicted_horizon_days": predictedHorizonDays,
 	})
 	if err != nil {
 		return research.UpsertScoutFindingParams{}, research.UpsertTasteScoreParams{}, fmt.Errorf("marshal merged taste explanation: %w", err)
@@ -562,6 +708,61 @@ func providerDocument(uri, kind, contentType, label string) *providers.DocumentA
 		ContentType: contentType,
 		Label:       label,
 	}
+}
+
+func toObservationEvidence(researchItemID string, observationID string, finding evaluatedFinding) ObservationEvidence {
+	explanationJSON, _ := json.Marshal(finding.Score.Explanation)
+	modelProvider := ""
+	modelName := ""
+	if finding.Score.Call != nil {
+		modelProvider = strings.TrimSpace(finding.Score.Call.ModelProvider)
+		modelName = strings.TrimSpace(finding.Score.Call.ModelName)
+	}
+	return ObservationEvidence{
+		ResearchItemID:    researchItemID,
+		ObservationID:     nullableString(observationID),
+		Source:            finding.Signal.Source,
+		TopicShard:        finding.Signal.TopicShard,
+		Query:             finding.Signal.Query,
+		RankWithinSource:  finding.Signal.RankWithinSource,
+		ScoutKey:          finding.Finding.ScoutKey,
+		ScoutLabel:        finding.Finding.ScoutLabel,
+		Recommendation:    finding.Finding.Recommendation,
+		RelevanceScore:    finding.Score.RelevanceScore,
+		NoveltyScore:      finding.Score.NoveltyScore,
+		UrgencyScore:      finding.Score.UrgencyScore,
+		BridgingScore:     finding.Score.BridgingScore,
+		TractabilityScore: finding.Score.TractabilityScore,
+		ImpactScore:       finding.Score.ImpactScore,
+		CommunityScore:    finding.Score.CommunityScore,
+		StrategicFitScore: finding.Score.StrategicFitScore,
+		FinalScore:        finding.Score.FinalScore,
+		Confidence:        finding.Score.Confidence,
+		Rationale:         finding.Finding.Rationale,
+		SignalsJSON:       finding.Finding.SignalsJSON,
+		ExplanationJSON:   explanationJSON,
+		ModelProvider:     modelProvider,
+		ModelName:         modelName,
+	}
+}
+
+func decodeJSONMap(raw json.RawMessage) map[string]any {
+	if len(raw) == 0 {
+		return map[string]any{}
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return map[string]any{}
+	}
+	return out
+}
+
+func nullableString(value string) *string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil
+	}
+	return &value
 }
 
 func scoutPromptVersionParams() research.EnsurePromptVersionParams {
@@ -652,8 +853,60 @@ func (s *Service) ensureTasteVersion(ctx context.Context) (research.TasteScoreVe
 	if err != nil {
 		return research.TasteScoreVersion{}, fmt.Errorf("marshal taste normalization: %w", err)
 	}
+	scoringConfigJSON, err := json.Marshal(map[string]any{
+		"analysis_provider":  providerName(s.analyzer),
+		"model":              "provider_managed",
+		"prompt_version_ref": "scout-analysis:v2",
+		"reasoning_policy": map[string]any{
+			"mode": "source_specialized_live",
+		},
+		"thresholds": map[string]any{
+			"high_score_threshold":      70,
+			"high_confidence_threshold": 60,
+			"convergence_window_days":   56,
+			"outcome_high_threshold":    0.65,
+		},
+	})
+	if err != nil {
+		return research.TasteScoreVersion{}, fmt.Errorf("marshal taste scoring config: %w", err)
+	}
 
-	return s.research.EnsureTasteScoreVersion(ctx, s.tasteVersionName, s.tasteVersionDesc, weightsJSON, normalizationJSON)
+	return s.research.EnsureTasteScoreVersion(ctx, research.EnsureTasteScoreVersionParams{
+		Name:              s.tasteVersionName,
+		Description:       s.tasteVersionDesc,
+		WeightsJSON:       weightsJSON,
+		NormalizationJSON: normalizationJSON,
+		ScoringConfigJSON: scoringConfigJSON,
+		Status:            "active",
+	})
+}
+
+func providerName(analyzer providers.AnalysisProvider) string {
+	if analyzer == nil {
+		return "heuristic"
+	}
+	name := strings.TrimSpace(analyzer.Name())
+	if name == "" {
+		return "unknown"
+	}
+	return name
+}
+
+func primaryTopicShard(topicShards []string) string {
+	if len(topicShards) == 0 {
+		return "general_ml"
+	}
+	shards := uniqueStrings(topicShards)
+	if len(shards) == 0 {
+		return "general_ml"
+	}
+	slices.Sort(shards)
+	for _, shard := range shards {
+		if strings.TrimSpace(shard) != "" && shard != "all" {
+			return shard
+		}
+	}
+	return "general_ml"
 }
 
 func normalizeTopicShard(value string, fallback string) string {

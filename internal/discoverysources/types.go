@@ -26,6 +26,7 @@ type DiscoverRequest struct {
 	MaxPages            int
 	MaxResults          int
 	Since               *time.Time
+	Until               *time.Time
 	DisableDefaultSince bool
 }
 

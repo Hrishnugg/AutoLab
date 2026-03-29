@@ -33,6 +33,7 @@ func TestDiscoveryLoopRunCycle(t *testing.T) {
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 		arxiv,
 		nil,
+		nil,
 		scoutRunner,
 		architectRunner,
 		reviewerRunner,

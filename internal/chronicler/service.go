@@ -14,6 +14,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/manifests"
 	"github.com/Hrishnugg/AutoLab/internal/research"
 	"github.com/Hrishnugg/AutoLab/internal/storage"
+	"github.com/Hrishnugg/AutoLab/internal/taste"
 )
 
 type Runner interface {
@@ -36,6 +37,7 @@ type Service struct {
 	research *research.Store
 	storage  *storage.LocalStore
 	refresher manifests.RefreshScheduler
+	tasteScheduler taste.Scheduler
 }
 
 func NewService(logger *slog.Logger, researchStore *research.Store, artifactStore *storage.LocalStore) *Service {
@@ -48,6 +50,11 @@ func NewService(logger *slog.Logger, researchStore *research.Store, artifactStor
 
 func (s *Service) WithManifestRefresher(refresher manifests.RefreshScheduler) *Service {
 	s.refresher = refresher
+	return s
+}
+
+func (s *Service) WithTasteScheduler(scheduler taste.Scheduler) *Service {
+	s.tasteScheduler = scheduler
 	return s
 }
 
@@ -124,6 +131,11 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 			}
 			if err := s.refresher.ScheduleGlobal(ctx, "chronicler_published_report"); err != nil {
 				return RunResult{}, fmt.Errorf("schedule global manifest refresh from chronicler: %w", err)
+			}
+		}
+		if s.tasteScheduler != nil {
+			if err := s.tasteScheduler.ScheduleInternalConsistency(ctx, taste.InternalConsistencyRequest{SinceDays: 1}); err != nil {
+				return RunResult{}, fmt.Errorf("schedule taste internal consistency from chronicler: %w", err)
 			}
 		}
 	}

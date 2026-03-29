@@ -22,9 +22,9 @@ func TestHealthz(t *testing.T) {
 	handler := NewHandler(
 		testLogger(),
 		nil,
+		nil, nil, nil, nil, nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil,
 		nil, nil, nil, nil, nil, nil, nil, nil,
-		nil, nil, nil, nil, nil,
-		nil, nil, nil, nil, nil,
 	)
 
 	request := httptest.NewRequest(http.MethodGet, "/healthz", nil)
@@ -43,9 +43,9 @@ func TestReadyzReturnsServiceUnavailableWhenCheckFails(t *testing.T) {
 		func(context.Context) error {
 			return context.DeadlineExceeded
 		},
+		nil, nil, nil, nil, nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil,
 		nil, nil, nil, nil, nil, nil, nil, nil,
-		nil, nil, nil, nil, nil,
-		nil, nil, nil, nil, nil,
 	)
 
 	request := httptest.NewRequest(http.MethodGet, "/readyz", nil)
@@ -89,7 +89,7 @@ func TestGetExperimentReturnsDetail(t *testing.T) {
 	handler := NewHandler(
 		testLogger(),
 		nil,
-		nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil,
 		nil, nil, nil, nil,
 		nil, nil,
 		stubEngineerReader{
@@ -116,7 +116,7 @@ func TestGetExperimentReturnsDetail(t *testing.T) {
 				}},
 			},
 		},
-		nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil, nil,
 		nil,
 	)
 
@@ -134,11 +134,11 @@ func TestPauseExperimentReturnsConflictWhenUnsupported(t *testing.T) {
 	handler := NewHandler(
 		testLogger(),
 		nil,
-		nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil,
 		nil, nil, nil, nil,
 		nil, nil, nil,
 		stubEngineerController{pauseErr: providers.ErrPauseUnsupported},
-		nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil, nil,
 	)
 
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/experiments/exp-1/pause", nil)
@@ -171,11 +171,11 @@ func TestRunScoutReturnsAsyncJob(t *testing.T) {
 	handler := NewHandler(
 		testLogger(),
 		nil,
-		nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil,
 		stubScoutRunner{result: scout.RunResult{Processed: 1, Triaged: 1}},
 		nil, nil, nil,
 		nil, nil, nil, nil,
-		nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil,
 		jobManager,
 	)
 
@@ -217,11 +217,11 @@ func TestRunScoutDefaultsToSynchronousExecution(t *testing.T) {
 	handler := NewHandler(
 		testLogger(),
 		nil,
-		nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil,
 		stubScoutRunner{result: scout.RunResult{Processed: 1, Triaged: 1}},
 		nil, nil, nil,
 		nil, nil, nil, nil,
-		nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil,
 		jobs.NewManager(testLogger()),
 	)
 
@@ -269,9 +269,9 @@ func TestGetJobReturnsSnapshot(t *testing.T) {
 	handler := NewHandler(
 		testLogger(),
 		nil,
-		nil, nil, nil, nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil, nil, nil,
 		nil, nil, nil, nil, nil,
-		nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil,
 		jobManager,
 	)
 
@@ -290,9 +290,9 @@ func TestGetJobReturnsServerErrorWhenPersistentStoreFails(t *testing.T) {
 	handler := NewHandler(
 		testLogger(),
 		nil,
-		nil, nil, nil, nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil, nil, nil,
 		nil, nil, nil, nil, nil,
-		nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil,
 		jobManager,
 	)
 
@@ -311,9 +311,9 @@ func TestListJobsReturnsServerErrorWhenPersistentStoreFails(t *testing.T) {
 	handler := NewHandler(
 		testLogger(),
 		nil,
-		nil, nil, nil, nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil, nil, nil,
 		nil, nil, nil, nil, nil,
-		nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil,
 		jobManager,
 	)
 

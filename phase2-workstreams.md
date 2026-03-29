@@ -6,6 +6,8 @@ The dashboard is intentionally excluded here because it is waiting on the Paper 
 
 ## Workstream 1: Scout Swarm
 
+Status: `source-specialized foundation landed`
+
 ### Goal
 
 Move from active multi-source sync into source-specialized Scout subagents that discover, filter, rank, and hydrate candidates in parallel.
@@ -16,6 +18,7 @@ Move from active multi-source sync into source-specialized Scout subagents that 
 - OpenAlex, GitHub, and Hugging Face source sync are live.
 - Scout can triage persisted `research_items`.
 - Discovery entries are generated for source sync results.
+- canonicalized `research_item_observations` exist across sources
 
 ### Target State
 
@@ -33,6 +36,8 @@ Move from active multi-source sync into source-specialized Scout subagents that 
 3. Cross-source dedupe and merge logic.
 4. Source-aware hydration policy.
 5. Parallel Scout execution with clearer attribution in `discovery_entries` and `scout_findings`.
+
+Current state: most of the source-specialized discovery foundation is now in place, but the true task-driven mesh lives in Workstream 5 below.
 
 ### Open Questions
 
@@ -116,6 +121,8 @@ Turn memory from mostly durable storage plus retrieval into active context shapi
 
 ## Workstream 4: Taste Calibration
 
+Status: `implementation landed`
+
 ### Goal
 
 Turn the first-pass taste scorer into an evaluated and tunable system.
@@ -124,7 +131,10 @@ Turn the first-pass taste scorer into an evaluated and tunable system.
 
 - `taste_scores` exist
 - Scout writes first-pass scores and confidence
-- score versions are tracked
+- score versions now carry `scoring_config`
+- historical backtests, convergence detection, and internal-consistency runs now exist
+- calibration output is persisted separately from the inbox in dedicated taste-evaluation tables
+- backtest artifacts and rollup snapshots are available through read APIs
 
 ### Target State
 
@@ -136,10 +146,10 @@ Turn the first-pass taste scorer into an evaluated and tunable system.
 
 ### Main Deliverables
 
-1. Historical backtest job pipeline.
-2. Calibration metrics for score/confidence quality.
-3. Score-version comparison tooling.
-4. Basic convergence-detection jobs and reports.
+1. Historical backtest job pipeline. Implemented.
+2. Calibration metrics for score/confidence quality. Implemented.
+3. Score-version comparison tooling. Remaining.
+4. Basic convergence-detection jobs and reports. Implemented.
 
 ### Open Questions
 
@@ -153,7 +163,7 @@ Turn the first-pass taste scorer into an evaluated and tunable system.
 3. Workstream 3: Working Memory Manifests
 4. Workstream 4: Taste Calibration
 
-Current next focus: `Workstream 4: Taste Calibration`
+Current next focus: `Ops hardening and deeper Scout autonomy`
 
 ## Item 1 Deliberation Starter
 
@@ -166,3 +176,43 @@ to:
 - source-specific discovery worker -> normalized candidate persistence -> source-specialized Scout analysis -> shared ranking and hydration policy
 
 That keeps the current schema and pipeline mostly intact while making Scout behavior meaningfully more agentic.
+
+## Workstream 5: True Scout Discovery Mesh
+
+Status: `implementation landed`
+
+### Goal
+
+Turn Scout from a single triage pass into a durable bounded discovery mesh that produces raw evidence first and merged candidate decisions second.
+
+### Current State
+
+- `discovery_batches` exist as run-level planning units
+- `discovery_tasks` exist as the durable task graph
+- `scout_evidence` exists as the raw pre-merge evidence layer
+- `POST /api/v1/admin/discovery/sync` plans root `source_scan` tasks
+- `POST /api/v1/admin/scout/run` now performs merge-only reruns over persisted canonical items
+- one-hop `corroborate`, `hydrate_paper`, and delayed revisit scans are implemented
+- Architect and the rest of the lab still consume the existing merged Scout read model
+
+### Target State
+
+- a stronger planner that proposes follow-up queries from emerging directions
+- broader corroboration beyond papers into repos and models
+- richer direction watchlists and revisit policies
+- deeper Scout publishing into the discovery board
+- eventually source-specific model-routing policy and more autonomous agendas
+
+### Main Deliverables
+
+1. Durable `discovery_batches` and `discovery_tasks`. Implemented.
+2. Raw `scout_evidence` separated from merged public outputs. Implemented.
+3. One-hop bounded task autonomy for corroboration, hydration, and revisit scans. Implemented.
+4. Mesh-backed discovery and merge admin APIs. Implemented.
+5. Full architectural vision doc in [scout-mesh-vision.md](/Users/hrishihari/Projects/AutoLab/scout-mesh-vision.md). Implemented.
+
+### Open Questions
+
+- When should corroboration expand to repos and models instead of staying paper-first?
+- When should the mesh get a real query planner instead of static `source + topic_shard` roots?
+- How much source-specific model routing should be encoded centrally vs delegated to workers?

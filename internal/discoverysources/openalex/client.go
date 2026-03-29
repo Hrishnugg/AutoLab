@@ -51,7 +51,7 @@ func (c *Client) Discover(ctx context.Context, req discoverysources.DiscoverRequ
 		maxResults = 200
 	}
 
-	queryURL, err := c.buildURL(req.Query, req.Topics, req.Since, maxResults)
+	queryURL, err := c.buildURL(req.Query, req.Topics, req.Since, req.Until, maxResults)
 	if err != nil {
 		return discoverysources.DiscoverResult{}, err
 	}
@@ -90,7 +90,7 @@ func (c *Client) Discover(ctx context.Context, req discoverysources.DiscoverRequ
 	}, nil
 }
 
-func (c *Client) buildURL(query string, topics []string, since *time.Time, maxResults int) (string, error) {
+func (c *Client) buildURL(query string, topics []string, since, until *time.Time, maxResults int) (string, error) {
 	parsed, err := url.Parse(c.baseURL)
 	if err != nil {
 		return "", fmt.Errorf("parse base url: %w", err)
@@ -108,9 +108,15 @@ func (c *Client) buildURL(query string, topics []string, since *time.Time, maxRe
 	params.Set("per-page", fmt.Sprintf("%d", maxResults))
 	params.Set("sort", "publication_date:desc")
 
+	filters := make([]string, 0, 2)
 	if since != nil {
-		filter := fmt.Sprintf("from_publication_date:%s", since.UTC().Format("2006-01-02"))
-		params.Set("filter", filter)
+		filters = append(filters, fmt.Sprintf("from_publication_date:%s", since.UTC().Format("2006-01-02")))
+	}
+	if until != nil {
+		filters = append(filters, fmt.Sprintf("to_publication_date:%s", until.UTC().Format("2006-01-02")))
+	}
+	if len(filters) > 0 {
+		params.Set("filter", strings.Join(filters, ","))
 	}
 
 	parsed.RawQuery = params.Encode()

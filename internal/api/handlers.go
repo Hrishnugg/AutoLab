@@ -18,6 +18,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/architect"
 	"github.com/Hrishnugg/AutoLab/internal/chronicler"
 	"github.com/Hrishnugg/AutoLab/internal/council"
+	"github.com/Hrishnugg/AutoLab/internal/discoverymesh"
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources"
 	"github.com/Hrishnugg/AutoLab/internal/engineer"
 	"github.com/Hrishnugg/AutoLab/internal/fulltext"
@@ -29,6 +30,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/research"
 	"github.com/Hrishnugg/AutoLab/internal/reviewer"
 	"github.com/Hrishnugg/AutoLab/internal/scout"
+	"github.com/Hrishnugg/AutoLab/internal/taste"
 )
 
 type ReadyChecker func(context.Context) error
@@ -72,6 +74,7 @@ type Handler struct {
 	db               *pgxpool.Pool
 	arxivSync        ingest.ArxivSyncer
 	discoverySync    discoverysources.DefaultSyncer
+	discoveryMesh    discoverymesh.Planner
 	fullText         fulltext.Hydrator
 	research         *research.Store
 	scout            scout.Runner
@@ -86,6 +89,9 @@ type Handler struct {
 	manifestRebuild  manifests.Rebuilder
 	memoryEmbed      memory.Embedder
 	memorySearch     memory.Searcher
+	tasteBacktest    taste.Backtester
+	tasteConvergence taste.ConvergenceRunner
+	tasteInternal    taste.InternalConsistencyRunner
 	jobs             *jobs.Manager
 }
 
@@ -95,6 +101,7 @@ func NewHandler(
 	db *pgxpool.Pool,
 	arxivSync ingest.ArxivSyncer,
 	discoverySync discoverysources.DefaultSyncer,
+	discoveryMesh discoverymesh.Planner,
 	fullTextHydrator fulltext.Hydrator,
 	researchStore *research.Store,
 	scoutRunner scout.Runner,
@@ -109,6 +116,9 @@ func NewHandler(
 	manifestRebuilder manifests.Rebuilder,
 	memoryEmbedder memory.Embedder,
 	memorySearcher memory.Searcher,
+	tasteBacktester taste.Backtester,
+	tasteConvergenceRunner taste.ConvergenceRunner,
+	tasteInternalRunner taste.InternalConsistencyRunner,
 	jobManager *jobs.Manager,
 ) *Handler {
 	return &Handler{
@@ -117,6 +127,7 @@ func NewHandler(
 		db:               db,
 		arxivSync:        arxivSync,
 		discoverySync:    discoverySync,
+		discoveryMesh:    discoveryMesh,
 		fullText:         fullTextHydrator,
 		research:         researchStore,
 		scout:            scoutRunner,
@@ -131,6 +142,9 @@ func NewHandler(
 		manifestRebuild:  manifestRebuilder,
 		memoryEmbed:      memoryEmbedder,
 		memorySearch:     memorySearcher,
+		tasteBacktest:    tasteBacktester,
+		tasteConvergence: tasteConvergenceRunner,
+		tasteInternal:    tasteInternalRunner,
 		jobs:             jobManager,
 	}
 }
@@ -314,13 +328,13 @@ func (h *Handler) ListThreads(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 
 	type thread struct {
-		ID        string    `json:"id"`
-		Slug      string    `json:"slug"`
-		Title     string    `json:"title"`
-		Status    string    `json:"status"`
-		CurrentManifestID *string `json:"current_manifest_id"`
-		Priority  int       `json:"priority"`
-		UpdatedAt time.Time `json:"updated_at"`
+		ID                string    `json:"id"`
+		Slug              string    `json:"slug"`
+		Title             string    `json:"title"`
+		Status            string    `json:"status"`
+		CurrentManifestID *string   `json:"current_manifest_id"`
+		Priority          int       `json:"priority"`
+		UpdatedAt         time.Time `json:"updated_at"`
 	}
 
 	items := make([]thread, 0)
@@ -837,6 +851,110 @@ func (h *Handler) ListCouncilVotes(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *Handler) ListTasteBacktests(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "taste backtests")
+		return
+	}
+	items, err := h.research.ListTasteBacktestRuns(r.Context(), research.ListTasteBacktestRunsParams{
+		Limit:     parseLimit(r),
+		VersionID: strings.TrimSpace(r.URL.Query().Get("version_id")),
+	})
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (h *Handler) GetTasteBacktest(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "taste backtest detail")
+		return
+	}
+	backtestID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if backtestID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_backtest_id"})
+		return
+	}
+	run, examples, ok, err := h.research.GetTasteBacktestRun(r.Context(), backtestID)
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "taste_backtest_not_found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"run":      run,
+		"examples": examples,
+	})
+}
+
+func (h *Handler) ListTasteMetrics(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "taste metrics")
+		return
+	}
+	items, err := h.research.ListTasteMetricSnapshots(r.Context(), research.ListTasteMetricSnapshotsParams{
+		Limit:     200,
+		VersionID: strings.TrimSpace(r.URL.Query().Get("version_id")),
+	})
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	latest := make(map[string]research.TasteMetricSnapshot)
+	for _, item := range items {
+		key := item.VersionID + "::" + item.MetricKind
+		if _, ok := latest[key]; ok {
+			continue
+		}
+		latest[key] = item
+	}
+	out := make([]research.TasteMetricSnapshot, 0, len(latest))
+	for _, item := range latest {
+		out = append(out, item)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+}
+
+func (h *Handler) ListTasteConvergence(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "taste convergence")
+		return
+	}
+	items, err := h.research.ListTasteConvergenceEvents(r.Context(), research.ListTasteConvergenceEventsParams{
+		Limit:          parseLimit(r),
+		ResearchItemID: strings.TrimSpace(r.URL.Query().Get("research_item_id")),
+		VersionID:      strings.TrimSpace(r.URL.Query().Get("version_id")),
+	})
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (h *Handler) ListTasteInternalConsistency(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "taste internal consistency")
+		return
+	}
+	items, err := h.research.ListTasteInternalConsistencyEvents(r.Context(), research.ListTasteInternalConsistencyEventsParams{
+		Limit:          parseLimit(r),
+		ResearchItemID: strings.TrimSpace(r.URL.Query().Get("research_item_id")),
+		ProposalID:     strings.TrimSpace(r.URL.Query().Get("proposal_id")),
+		VersionID:      strings.TrimSpace(r.URL.Query().Get("version_id")),
+	})
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
 func (h *Handler) TriggerArxivIngest(w http.ResponseWriter, r *http.Request) {
 	if h.arxivSync == nil {
 		notImplemented(w, "arxiv ingest")
@@ -874,7 +992,7 @@ func (h *Handler) TriggerArxivIngest(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) TriggerDiscoverySync(w http.ResponseWriter, r *http.Request) {
-	if h.discoverySync == nil {
+	if h.discoverySync == nil && h.discoveryMesh == nil {
 		notImplemented(w, "discovery sync")
 		return
 	}
@@ -905,6 +1023,40 @@ func (h *Handler) TriggerDiscoverySync(w http.ResponseWriter, r *http.Request) {
 	}
 
 	async := request.Async != nil && *request.Async
+
+	if h.discoveryMesh != nil {
+		result, err := h.discoveryMesh.PlanBatch(r.Context(), discoverymesh.BatchRequest{
+			TriggerKind:      "manual",
+			Source:           strings.TrimSpace(request.Source),
+			Query:            strings.TrimSpace(request.Query),
+			TopicShard:       strings.TrimSpace(request.TopicShard),
+			MaxResults:       request.MaxResults,
+			SearchEngine:     strings.TrimSpace(request.SearchEngine),
+			AllowlistProfile: strings.TrimSpace(request.AllowlistProfile),
+			AuthProfile:      strings.TrimSpace(request.AuthProfile),
+			MaxPages:         request.MaxPages,
+		})
+		if err != nil {
+			h.serverError(w, err)
+			return
+		}
+		if async {
+			writeJSON(w, http.StatusAccepted, map[string]any{
+				"batch": result,
+			})
+			return
+		}
+
+		waited, err := h.discoveryMesh.WaitBatch(r.Context(), result.BatchID)
+		if err != nil {
+			h.serverError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"batch": waited,
+		})
+		return
+	}
 
 	if async && h.jobs != nil {
 		jobKind := "discovery_sync"
@@ -984,13 +1136,50 @@ func (h *Handler) HydrateResearchItemFullText(w http.ResponseWriter, r *http.Req
 }
 
 func (h *Handler) RunScout(w http.ResponseWriter, r *http.Request) {
-	if h.scout == nil {
+	if h.scout == nil && h.discoveryMesh == nil {
 		notImplemented(w, "scout")
 		return
 	}
 
 	request, async, ok := decodeScoutRunRequest(w, r)
 	if !ok {
+		return
+	}
+
+	if h.discoveryMesh != nil {
+		result, err := h.discoveryMesh.RunMerge(r.Context(), discoverymesh.MergeRequest{
+			Limit:      request.Limit,
+			Source:     request.Source,
+			TopicShard: request.TopicShard,
+		})
+		if err != nil {
+			h.serverError(w, err)
+			return
+		}
+		if async {
+			writeJSON(w, http.StatusAccepted, map[string]any{
+				"batch": result,
+			})
+			return
+		}
+
+		waited, err := h.discoveryMesh.WaitBatch(r.Context(), result.BatchID)
+		if err != nil {
+			h.serverError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"batch": map[string]any{
+				"batch_id":          waited.BatchID,
+				"status":            waited.Status,
+				"root_task_count":   waited.RootTaskCount,
+				"task_count":        waited.TaskCount,
+				"latest_error":      waited.LatestError,
+				"summary":           waited.SummaryJSON,
+				"research_item_ids": result.ResearchItemIDs,
+				"enqueued":          result.Enqueued,
+			},
+		})
 		return
 	}
 
@@ -1022,6 +1211,115 @@ func (h *Handler) RunScout(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusAccepted, result)
+}
+
+func (h *Handler) GetDiscoveryBatch(w http.ResponseWriter, r *http.Request) {
+	if h.discoveryMesh == nil {
+		notImplemented(w, "discovery mesh")
+		return
+	}
+
+	batchID := chi.URLParam(r, "id")
+	if batchID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "missing_batch_id",
+		})
+		return
+	}
+
+	batch, ok, err := h.discoveryMesh.GetBatch(r.Context(), batchID)
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{
+			"error": "batch_not_found",
+		})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"batch": batch,
+	})
+}
+
+func (h *Handler) ListDiscoveryTasks(w http.ResponseWriter, r *http.Request) {
+	if h.discoveryMesh == nil {
+		notImplemented(w, "discovery mesh")
+		return
+	}
+
+	items, err := h.discoveryMesh.ListTasks(r.Context(), research.ListDiscoveryTasksParams{
+		Limit:      parseLimit(r),
+		BatchID:    strings.TrimSpace(r.URL.Query().Get("batch_id")),
+		Status:     strings.TrimSpace(r.URL.Query().Get("status")),
+		TaskKind:   strings.TrimSpace(r.URL.Query().Get("task_kind")),
+		TargetKind: strings.TrimSpace(r.URL.Query().Get("target_kind")),
+		TargetID:   strings.TrimSpace(r.URL.Query().Get("target_id")),
+	})
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items,
+	})
+}
+
+func (h *Handler) GetDiscoveryTask(w http.ResponseWriter, r *http.Request) {
+	if h.discoveryMesh == nil {
+		notImplemented(w, "discovery mesh")
+		return
+	}
+
+	taskID := chi.URLParam(r, "id")
+	if taskID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "missing_task_id",
+		})
+		return
+	}
+
+	task, ok, err := h.discoveryMesh.GetTask(r.Context(), taskID)
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{
+			"error": "task_not_found",
+		})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"task": task,
+	})
+}
+
+func (h *Handler) ListScoutEvidence(w http.ResponseWriter, r *http.Request) {
+	if h.discoveryMesh == nil {
+		notImplemented(w, "scout evidence")
+		return
+	}
+
+	items, err := h.discoveryMesh.ListScoutEvidence(r.Context(), research.ListScoutEvidenceParams{
+		Limit:           parseLimit(r),
+		ResearchItemID:  strings.TrimSpace(r.URL.Query().Get("research_item_id")),
+		DiscoveryTaskID: strings.TrimSpace(r.URL.Query().Get("discovery_task_id")),
+		Source:          strings.TrimSpace(r.URL.Query().Get("source")),
+		TopicShard:      strings.TrimSpace(r.URL.Query().Get("topic_shard")),
+	})
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items,
+	})
 }
 
 func (h *Handler) RunArchitect(w http.ResponseWriter, r *http.Request) {
@@ -1252,6 +1550,105 @@ func (h *Handler) RebuildManifest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	writeJSON(w, http.StatusAccepted, result)
+}
+
+func (h *Handler) RunTasteBacktest(w http.ResponseWriter, r *http.Request) {
+	if h.tasteBacktest == nil {
+		notImplemented(w, "taste backtest")
+		return
+	}
+	request, async, ok := decodeTasteBacktestRequest(w, r)
+	if !ok {
+		return
+	}
+	if async && h.jobs != nil {
+		job, err := h.jobs.SubmitPersisted(r.Context(), "taste_backtest", request)
+		if err != nil {
+			if errors.Is(err, jobs.ErrPersistentStoreNotConfigured) {
+				job := h.jobs.Submit("taste_backtest", func(ctx context.Context) (any, error) {
+					return h.tasteBacktest.RunBacktest(ctx, request)
+				})
+				writeJSON(w, http.StatusAccepted, map[string]any{"job": job})
+				return
+			}
+			h.serverError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"job": job})
+		return
+	}
+	result, err := h.tasteBacktest.RunBacktest(r.Context(), request)
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, result)
+}
+
+func (h *Handler) RunTasteConvergence(w http.ResponseWriter, r *http.Request) {
+	if h.tasteConvergence == nil {
+		notImplemented(w, "taste convergence")
+		return
+	}
+	request, async, ok := decodeTasteConvergenceRequest(w, r)
+	if !ok {
+		return
+	}
+	if async && h.jobs != nil {
+		job, err := h.jobs.SubmitPersisted(r.Context(), "taste_convergence", request)
+		if err != nil {
+			if errors.Is(err, jobs.ErrPersistentStoreNotConfigured) {
+				job := h.jobs.Submit("taste_convergence", func(ctx context.Context) (any, error) {
+					return h.tasteConvergence.RunConvergence(ctx, request)
+				})
+				writeJSON(w, http.StatusAccepted, map[string]any{"job": job})
+				return
+			}
+			h.serverError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"job": job})
+		return
+	}
+	result, err := h.tasteConvergence.RunConvergence(r.Context(), request)
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, result)
+}
+
+func (h *Handler) RunTasteInternalConsistency(w http.ResponseWriter, r *http.Request) {
+	if h.tasteInternal == nil {
+		notImplemented(w, "taste internal consistency")
+		return
+	}
+	request, async, ok := decodeTasteInternalConsistencyRequest(w, r)
+	if !ok {
+		return
+	}
+	if async && h.jobs != nil {
+		job, err := h.jobs.SubmitPersisted(r.Context(), "taste_internal_consistency", request)
+		if err != nil {
+			if errors.Is(err, jobs.ErrPersistentStoreNotConfigured) {
+				job := h.jobs.Submit("taste_internal_consistency", func(ctx context.Context) (any, error) {
+					return h.tasteInternal.RunInternalConsistency(ctx, request)
+				})
+				writeJSON(w, http.StatusAccepted, map[string]any{"job": job})
+				return
+			}
+			h.serverError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"job": job})
+		return
+	}
+	result, err := h.tasteInternal.RunInternalConsistency(r.Context(), request)
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusAccepted, result)
 }
 
@@ -1562,6 +1959,108 @@ func decodeCouncilRunRequest(w http.ResponseWriter, r *http.Request) (council.Ru
 	}
 
 	return council.RunRequest{Limit: request.Limit}, async, true
+}
+
+func decodeTasteBacktestRequest(w http.ResponseWriter, r *http.Request) (taste.BacktestRequest, bool, bool) {
+	var request struct {
+		VersionID   string   `json:"version_id"`
+		VersionName string   `json:"version_name"`
+		Source      string   `json:"source"`
+		TopicShards []string `json:"topic_shards"`
+		FromDate    string   `json:"from_date"`
+		ToDate      string   `json:"to_date"`
+		SampleLimit int      `json:"sample_limit"`
+		Async       *bool    `json:"async"`
+	}
+	if !decodeJSONBody(w, r, &request) {
+		return taste.BacktestRequest{}, false, false
+	}
+	fromDate, ok := parseOptionalDate(w, request.FromDate)
+	if !ok {
+		return taste.BacktestRequest{}, false, false
+	}
+	toDate, ok := parseOptionalDate(w, request.ToDate)
+	if !ok {
+		return taste.BacktestRequest{}, false, false
+	}
+	async := true
+	if request.Async != nil {
+		async = *request.Async
+	}
+	return taste.BacktestRequest{
+		VersionID:   strings.TrimSpace(request.VersionID),
+		VersionName: strings.TrimSpace(request.VersionName),
+		Source:      strings.TrimSpace(request.Source),
+		TopicShards: request.TopicShards,
+		FromDate:    fromDate,
+		ToDate:      toDate,
+		SampleLimit: request.SampleLimit,
+		Async:       request.Async,
+	}, async, true
+}
+
+func decodeTasteConvergenceRequest(w http.ResponseWriter, r *http.Request) (taste.ConvergenceRequest, bool, bool) {
+	var request struct {
+		VersionID     string   `json:"version_id"`
+		VersionName   string   `json:"version_name"`
+		SinceDays     int      `json:"since_days"`
+		TopicShards   []string `json:"topic_shards"`
+		MinScore      float64  `json:"min_score"`
+		MinConfidence float64  `json:"min_confidence"`
+		Async         *bool    `json:"async"`
+	}
+	if !decodeJSONBody(w, r, &request) {
+		return taste.ConvergenceRequest{}, false, false
+	}
+	async := true
+	if request.Async != nil {
+		async = *request.Async
+	}
+	return taste.ConvergenceRequest{
+		VersionID:     strings.TrimSpace(request.VersionID),
+		VersionName:   strings.TrimSpace(request.VersionName),
+		SinceDays:     request.SinceDays,
+		TopicShards:   request.TopicShards,
+		MinScore:      request.MinScore,
+		MinConfidence: request.MinConfidence,
+		Async:         request.Async,
+	}, async, true
+}
+
+func decodeTasteInternalConsistencyRequest(w http.ResponseWriter, r *http.Request) (taste.InternalConsistencyRequest, bool, bool) {
+	var request struct {
+		VersionID   string `json:"version_id"`
+		VersionName string `json:"version_name"`
+		SinceDays   int    `json:"since_days"`
+		Async       *bool  `json:"async"`
+	}
+	if !decodeJSONBody(w, r, &request) {
+		return taste.InternalConsistencyRequest{}, false, false
+	}
+	async := true
+	if request.Async != nil {
+		async = *request.Async
+	}
+	return taste.InternalConsistencyRequest{
+		VersionID:   strings.TrimSpace(request.VersionID),
+		VersionName: strings.TrimSpace(request.VersionName),
+		SinceDays:   request.SinceDays,
+		Async:       request.Async,
+	}, async, true
+}
+
+func parseOptionalDate(w http.ResponseWriter, raw string) (*time.Time, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, true
+	}
+	parsed, err := time.Parse("2006-01-02", raw)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_date"})
+		return nil, false
+	}
+	parsed = parsed.UTC()
+	return &parsed, true
 }
 
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, target any) bool {

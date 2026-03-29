@@ -16,6 +16,7 @@ type WorkflowRun struct {
 	TargetID          *string
 	Status            string
 	Attempt           int
+	ScheduledFor      time.Time
 	InputPayloadJSON  json.RawMessage
 	OutputPayloadJSON json.RawMessage
 	Error             string
@@ -28,6 +29,7 @@ type CreateWorkflowRunParams struct {
 	WorkflowKind     string
 	TargetKind       string
 	TargetID         *string
+	ScheduledFor     *time.Time
 	InputPayloadJSON json.RawMessage
 }
 
@@ -53,9 +55,10 @@ func (s *Store) CreateWorkflowRun(ctx context.Context, params CreateWorkflowRunP
 			workflow_kind,
 			target_kind,
 			target_id,
+			scheduled_for,
 			input_payload
 		) VALUES (
-			$1, $2, $3::uuid, $4
+			$1, $2, $3::uuid, COALESCE($4, NOW()), $5
 		)
 		RETURNING
 			id::text,
@@ -64,6 +67,7 @@ func (s *Store) CreateWorkflowRun(ctx context.Context, params CreateWorkflowRunP
 			CASE WHEN target_id IS NULL THEN NULL ELSE target_id::text END,
 			status,
 			attempt,
+			scheduled_for,
 			input_payload,
 			output_payload,
 			COALESCE(error, ''),
@@ -74,6 +78,7 @@ func (s *Store) CreateWorkflowRun(ctx context.Context, params CreateWorkflowRunP
 		params.WorkflowKind,
 		params.TargetKind,
 		nullableStringPtr(params.TargetID),
+		params.ScheduledFor,
 		coalesceJSON(params.InputPayloadJSON, json.RawMessage(`{}`)),
 	).Scan(
 		&run.ID,
@@ -82,6 +87,7 @@ func (s *Store) CreateWorkflowRun(ctx context.Context, params CreateWorkflowRunP
 		&run.TargetID,
 		&run.Status,
 		&run.Attempt,
+		&run.ScheduledFor,
 		&run.InputPayloadJSON,
 		&run.OutputPayloadJSON,
 		&run.Error,
@@ -110,6 +116,7 @@ func (s *Store) GetWorkflowRun(ctx context.Context, id string) (WorkflowRun, boo
 			CASE WHEN target_id IS NULL THEN NULL ELSE target_id::text END,
 			status,
 			attempt,
+			scheduled_for,
 			input_payload,
 			output_payload,
 			COALESCE(error, ''),
@@ -125,6 +132,7 @@ func (s *Store) GetWorkflowRun(ctx context.Context, id string) (WorkflowRun, boo
 		&run.TargetID,
 		&run.Status,
 		&run.Attempt,
+		&run.ScheduledFor,
 		&run.InputPayloadJSON,
 		&run.OutputPayloadJSON,
 		&run.Error,
@@ -158,6 +166,7 @@ func (s *Store) ListWorkflowRuns(ctx context.Context, limit int) ([]WorkflowRun,
 			CASE WHEN target_id IS NULL THEN NULL ELSE target_id::text END,
 			status,
 			attempt,
+			scheduled_for,
 			input_payload,
 			output_payload,
 			COALESCE(error, ''),
@@ -183,6 +192,7 @@ func (s *Store) ListWorkflowRuns(ctx context.Context, limit int) ([]WorkflowRun,
 			&run.TargetID,
 			&run.Status,
 			&run.Attempt,
+			&run.ScheduledFor,
 			&run.InputPayloadJSON,
 			&run.OutputPayloadJSON,
 			&run.Error,
@@ -218,7 +228,8 @@ func (s *Store) ClaimNextWorkflowRun(ctx context.Context, workflowKinds []string
 				FROM workflow_runs
 				WHERE status = 'queued'
 				  AND workflow_kind = ANY($1)
-				ORDER BY created_at ASC
+				  AND scheduled_for <= NOW()
+				ORDER BY scheduled_for ASC, created_at ASC
 				FOR UPDATE SKIP LOCKED
 				LIMIT 1
 			)
@@ -235,6 +246,7 @@ func (s *Store) ClaimNextWorkflowRun(ctx context.Context, workflowKinds []string
 				CASE WHEN wr.target_id IS NULL THEN NULL ELSE wr.target_id::text END,
 				wr.status,
 				wr.attempt,
+				wr.scheduled_for,
 				wr.input_payload,
 				wr.output_payload,
 				COALESCE(wr.error, ''),
@@ -249,6 +261,7 @@ func (s *Store) ClaimNextWorkflowRun(ctx context.Context, workflowKinds []string
 			&run.TargetID,
 			&run.Status,
 			&run.Attempt,
+			&run.ScheduledFor,
 			&run.InputPayloadJSON,
 			&run.OutputPayloadJSON,
 			&run.Error,

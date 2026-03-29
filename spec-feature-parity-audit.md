@@ -26,6 +26,7 @@ What is already strong:
 - reviewer resolution plus a real Council workflow with persisted escalation and votes
 - proposal-scoped Council depth with round-two deliberation, veto handling, three-provider composition, blocked-configuration fail-closed behavior, and human-gate handoffs
 - active multi-source discovery sync for OpenAlex, GitHub, and Hugging Face, with web-search scaffolding
+- a durable Scout discovery mesh with batches, tasks, raw scout evidence, one-hop corroboration/hydration, and delayed revisit scans
 - a live GPT-5.4 plus Modal smoke path that completed end to end
 - retrieval memory over papers and reports
 - working-memory manifests at global, thread, and proposal scope with event-driven refresh and manifest-first context assembly
@@ -34,13 +35,13 @@ What is still materially below spec:
 
 - no full strategic Council layer yet
 - no thread-level or portfolio-level Council authority yet
-- taste function is still a first-pass scorer, not the calibrated system in the spec
-- discovery has broader source foundations now, but it is not yet a true scout swarm across the web
+- taste function now has first-pass calibration depth, but it is still not the mature system in the spec
+- discovery now has a real bounded Scout mesh, but it is not yet the fuller autonomous scout swarm described in the spec
 - working memory manifests now exist, but they are still early and not yet deeply consumed by every agent role
 - self-improvement loop is not implemented
 - user-facing platform is still API-first with Adminer, not an internal dashboard product
 
-Current rollout position: `Phase 1 complete` with substantial `Phase 2` capability depth in place. The codebase now has a real, live-validated internal research loop with active multi-source sync, a materially deeper proposal-level Council path, and scoped working-memory manifests, but it is still behind on the strategic features that define the spec's identity: strategic Council authority, taste maturity, and self-improvement.
+Current rollout position: `Phase 1 complete` with substantial `Phase 2` capability depth in place. The codebase now has a real, live-validated internal research loop with a bounded Scout discovery mesh, a materially deeper proposal-level Council path, scoped working-memory manifests, and paper-first taste-calibration workflows, but it is still behind on the strategic features that define the spec's identity: strategic Council authority, mature taste optimization, and self-improvement.
 
 ## Section-by-Section Parity
 
@@ -48,11 +49,11 @@ Current rollout position: `Phase 1 complete` with substantial `Phase 2` capabili
 |---|---|---|---|
 | 1. Vision / Core Principles | Partial | The repo is aligned with the hierarchical lab concept and emphasis on structured handoffs, memory, and reproducibility. | Not yet a fully autonomous research organization; no recursive self-improvement; no strategic governance layer. |
 | 2.1 High-Level Overview | Partial | The end-to-end pipeline exists, runs asynchronously, and has been validated live with GPT-5.4 and Modal. | The loop is still narrower than the spec and not yet governed by a strategic root planner. |
-| 2.2 Agent Roles | Partial | Scout, Architect, Reviewer, Council, Engineer, and Chronicler all exist as concrete services. | Each role is still simplified relative to the spec, especially Scout and Architect. |
-| 2.3 Coordination Architecture | Partial | There is a real workflow pipeline, append-only discovery stream, and durable persisted job execution. | No root Council planner, no richer escalation routing, no full dead-letter/error-taxonomy framework. |
+| 2.2 Agent Roles | Partial | Scout, Architect, Reviewer, Council, Engineer, and Chronicler all exist as concrete services, and Scout now has a durable task/evidence mesh underneath the merged read model. | Each role is still simplified relative to the spec, especially Scout and Architect. |
+| 2.3 Coordination Architecture | Partial | There is a real workflow pipeline, append-only discovery stream, durable persisted job execution, and now a Scout-specific task graph. | No root Council planner, no richer escalation routing, no full dead-letter/error-taxonomy framework. |
 | 2.4 Dual Memory System | Partial | Deep memory exists via chunking, embeddings, retrieval, and manifest-first working memory at global/thread/proposal scope. | Manifest consumption is still early, and working memory is not yet deeply adaptive or agent-specific across the full lab. |
 | 3. Council | Partial | There is now a separate Council workflow with persisted escalations, round-specific council votes, three-provider seat composition, and human-gate handling. | No strategic budget allocator, no thread or portfolio authority, no root-planner role. |
-| 4. Taste Function | Partial | `taste_scores` and versioning exist; Scout produces first-pass scores. | No calibration jobs, backtesting, convergence detection, portfolio allocation, or user-configurable taste priors. |
+| 4. Taste Function | Partial | `taste_scores`, versioning, scoring config, historical backtests, convergence detection, and internal-consistency evaluation now exist. | No richer version-comparison tooling, portfolio allocation, or user-configurable taste priors yet. |
 | 5. Infrastructure Layer | Partial | Compute abstraction, local execution, Modal integration, artifacts, and reproducibility primitives exist, and the main execution path is live-validated. | Data-source breadth, production experiment tracking depth, and cost governance are still below spec. |
 | 6. Self-Improvement Loop | Not Implemented | Some versioning primitives exist for prompts and run specs. | No self-improvement proposals, staging, rollout, rollback, or monitoring loop. |
 | 7. User-Facing Platform | Not Implemented | Read APIs and Adminer exist for internal inspection. | No dashboard, no feed, no council UI, no taste controls, no interaction modes. |
@@ -116,10 +117,12 @@ Scout:
   - taste score persistence
   - recommendation outputs like `hydrate`, `propose`, `watch`, and `archive`
   - active source sync for OpenAlex, GitHub, and Hugging Face
+  - durable `discovery_batches`, `discovery_tasks`, and `scout_evidence`
+  - bounded one-hop Scout mesh behavior for source scans, corroboration, hydration, and revisit scans
   - source foundation code for web search normalization
 - Missing:
-  - full multi-source discovery across web, GitHub, Hugging Face, OpenAlex, Semantic Scholar with source-specialized agents
-  - true subagent swarm behavior with source-specialized parallel search
+  - fuller query-planning autonomy across sources
+  - broader corroboration for repos/models and deeper direction watch behavior
   - source-driven discovery board posting as a first-class behavior
 
 Architect:
@@ -306,7 +309,7 @@ Implemented:
 Missing:
 
 - Semantic Scholar
-- live web-search-based discovery in the main loop
+- live web-search-based discovery in the main automatic loop
 
 #### 5.3 Experiment Tracking & Reproducibility
 

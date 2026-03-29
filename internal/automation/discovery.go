@@ -9,6 +9,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/architect"
 	"github.com/Hrishnugg/AutoLab/internal/chronicler"
 	"github.com/Hrishnugg/AutoLab/internal/council"
+	"github.com/Hrishnugg/AutoLab/internal/discoverymesh"
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources"
 	"github.com/Hrishnugg/AutoLab/internal/engineer"
 	"github.com/Hrishnugg/AutoLab/internal/ingest"
@@ -22,6 +23,7 @@ type DiscoveryLoop struct {
 	logger                *slog.Logger
 	arxivSyncer           ingest.ArxivSyncer
 	sourceSyncer          discoverysources.DefaultSyncer
+	mesh                  discoverymesh.Planner
 	scoutRunner           scout.Runner
 	architect             architect.Runner
 	reviewer              reviewer.Runner
@@ -48,6 +50,7 @@ func NewDiscoveryLoop(
 	logger *slog.Logger,
 	arxivSyncer ingest.ArxivSyncer,
 	sourceSyncer discoverysources.DefaultSyncer,
+	mesh discoverymesh.Planner,
 	scoutRunner scout.Runner,
 	architectRunner architect.Runner,
 	reviewerRunner reviewer.Runner,
@@ -72,6 +75,7 @@ func NewDiscoveryLoop(
 		logger:                logger,
 		arxivSyncer:           arxivSyncer,
 		sourceSyncer:          sourceSyncer,
+		mesh:                  mesh,
 		scoutRunner:           scoutRunner,
 		architect:             architectRunner,
 		reviewer:              reviewerRunner,
@@ -95,10 +99,12 @@ func NewDiscoveryLoop(
 }
 
 func (d *DiscoveryLoop) Run(ctx context.Context) {
-	if d.arxivSyncer == nil || d.scoutRunner == nil || d.architect == nil || d.reviewer == nil || d.council == nil || d.engineerDispatch == nil || d.engineerSync == nil || d.chronicler == nil || d.manifestRebuild == nil || d.memoryEmbed == nil || d.interval <= 0 {
+	useMesh := d.mesh != nil
+	if d.arxivSyncer == nil || (!useMesh && d.scoutRunner == nil) || d.architect == nil || d.reviewer == nil || d.council == nil || d.engineerDispatch == nil || d.engineerSync == nil || d.chronicler == nil || d.manifestRebuild == nil || d.memoryEmbed == nil || d.interval <= 0 {
 		d.logger.Warn(
 			"background discovery loop disabled",
 			"has_arxiv_syncer", d.arxivSyncer != nil,
+			"has_mesh", d.mesh != nil,
 			"has_scout_runner", d.scoutRunner != nil,
 			"has_architect_runner", d.architect != nil,
 			"has_reviewer_runner", d.reviewer != nil,
@@ -150,7 +156,30 @@ func (d *DiscoveryLoop) runCycle(ctx context.Context) error {
 
 	additionalFetched := 0
 	additionalPersisted := 0
-	if d.sourceSyncer != nil {
+	webFetched := 0
+	webPersisted := 0
+	meshBatchID := ""
+	meshMergeBatchID := ""
+	scoutResult := scout.RunResult{}
+	if d.mesh != nil {
+		meshResult, err := d.mesh.PlanBatch(ctx, discoverymesh.BatchRequest{
+			TriggerKind: "background",
+		})
+		if err != nil {
+			d.logger.Error("discovery cycle mesh batch failed", "error", err)
+			return fmt.Errorf("mesh discovery batch: %w", err)
+		}
+		meshBatchID = meshResult.BatchID
+		arxivMergeResult, err := d.mesh.RunMerge(ctx, discoverymesh.MergeRequest{
+			Limit:  d.scoutLimit,
+			Source: "arxiv",
+		})
+		if err != nil {
+			d.logger.Error("discovery cycle arxiv merge batch failed", "error", err)
+			return fmt.Errorf("mesh arxiv merge batch: %w", err)
+		}
+		meshMergeBatchID = arxivMergeResult.BatchID
+	} else if d.sourceSyncer != nil {
 		additionalResults, err := d.sourceSyncer.SyncDefaults(ctx)
 		if err != nil {
 			d.logger.Error("discovery cycle source sync failed", "error", err)
@@ -162,9 +191,7 @@ func (d *DiscoveryLoop) runCycle(ctx context.Context) error {
 		}
 	}
 
-	webFetched := 0
-	webPersisted := 0
-	if d.sourceSyncer != nil && d.webInterval > 0 && (d.lastWebSync.IsZero() || time.Since(d.lastWebSync) >= d.webInterval) {
+	if d.mesh == nil && d.sourceSyncer != nil && d.webInterval > 0 && (d.lastWebSync.IsZero() || time.Since(d.lastWebSync) >= d.webInterval) {
 		webResults, err := d.sourceSyncer.SyncWebDefaults(ctx)
 		if err != nil {
 			d.logger.Error("discovery cycle web sync failed", "error", err)
@@ -177,10 +204,13 @@ func (d *DiscoveryLoop) runCycle(ctx context.Context) error {
 		}
 	}
 
-	scoutResult, err := d.scoutRunner.Run(ctx, scout.RunRequest{Limit: d.scoutLimit})
-	if err != nil {
-		d.logger.Error("discovery cycle scout run failed", "error", err)
-		return fmt.Errorf("scout run: %w", err)
+	if d.mesh == nil {
+		var err error
+		scoutResult, err = d.scoutRunner.Run(ctx, scout.RunRequest{Limit: d.scoutLimit})
+		if err != nil {
+			d.logger.Error("discovery cycle scout run failed", "error", err)
+			return fmt.Errorf("scout run: %w", err)
+		}
 	}
 
 	architectResult, err := d.architect.Run(ctx, architect.RunRequest{Limit: d.architectLimit})
@@ -235,6 +265,8 @@ func (d *DiscoveryLoop) runCycle(ctx context.Context) error {
 		"source_persisted", additionalPersisted,
 		"web_fetched", webFetched,
 		"web_persisted", webPersisted,
+		"mesh_batch_id", meshBatchID,
+		"mesh_merge_batch_id", meshMergeBatchID,
 		"scout_processed", scoutResult.Processed,
 		"scout_triaged", scoutResult.Triaged,
 		"architect_processed", architectResult.Processed,

@@ -29,9 +29,13 @@ type ResearchItem struct {
 }
 
 type TasteScoreVersion struct {
-	ID     string
-	Name   string
-	Status string
+	ID                string
+	Name              string
+	Status            string
+	Description       string
+	WeightsJSON       json.RawMessage
+	NormalizationJSON json.RawMessage
+	ScoringConfigJSON json.RawMessage
 }
 
 type PromptVersion struct {
@@ -131,6 +135,15 @@ type UpsertTasteScoreParams struct {
 	Confidence        float64
 	ExplanationJSON   json.RawMessage
 	SignalsJSON       json.RawMessage
+}
+
+type EnsureTasteScoreVersionParams struct {
+	Name              string
+	Description       string
+	WeightsJSON       json.RawMessage
+	NormalizationJSON json.RawMessage
+	ScoringConfigJSON json.RawMessage
+	Status            string
 }
 
 type UpsertArtifactParams struct {
@@ -731,9 +744,13 @@ func (s *Store) UpsertArtifact(ctx context.Context, params UpsertArtifactParams)
 	return nil
 }
 
-func (s *Store) EnsureTasteScoreVersion(ctx context.Context, name, description string, weightsJSON, normalizationJSON json.RawMessage) (TasteScoreVersion, error) {
+func (s *Store) EnsureTasteScoreVersion(ctx context.Context, params EnsureTasteScoreVersionParams) (TasteScoreVersion, error) {
 	if s.db == nil {
 		return TasteScoreVersion{}, fmt.Errorf("database not configured")
+	}
+	status := params.Status
+	if status == "" {
+		status = "active"
 	}
 
 	var version TasteScoreVersion
@@ -743,21 +760,27 @@ func (s *Store) EnsureTasteScoreVersion(ctx context.Context, name, description s
 			description,
 			weights,
 			normalization,
+			scoring_config,
 			status
 		) VALUES (
-			$1, $2, $3, $4, 'active'
+			$1, $2, $3, $4, $5, $6
 		)
 		ON CONFLICT (name)
 		DO UPDATE SET
 			description = EXCLUDED.description,
 			weights = EXCLUDED.weights,
 			normalization = EXCLUDED.normalization,
-			status = 'active'
-		RETURNING id::text, name, status
-	`, name, description, weightsJSON, normalizationJSON).Scan(
+			scoring_config = EXCLUDED.scoring_config,
+			status = EXCLUDED.status
+		RETURNING id::text, name, status, description, weights, normalization, scoring_config
+	`, params.Name, params.Description, params.WeightsJSON, params.NormalizationJSON, coalesceJSON(params.ScoringConfigJSON, json.RawMessage(`{}`)), status).Scan(
 		&version.ID,
 		&version.Name,
 		&version.Status,
+		&version.Description,
+		&version.WeightsJSON,
+		&version.NormalizationJSON,
+		&version.ScoringConfigJSON,
 	)
 	if err != nil {
 		return TasteScoreVersion{}, fmt.Errorf("ensure taste score version: %w", err)

@@ -87,19 +87,12 @@ func (s *Service) SyncSource(ctx context.Context, sourceName string, request Dis
 		return SyncResult{}, fmt.Errorf("discovery source service not configured")
 	}
 
-	sourceName = strings.TrimSpace(sourceName)
-	source, ok := s.sources[sourceName]
-	if !ok {
-		return SyncResult{}, fmt.Errorf("unknown discovery source %q", sourceName)
+	tasks, source, err := s.planTasks(sourceName, request)
+	if err != nil {
+		return SyncResult{}, err
 	}
-	if request.Since == nil && !request.DisableDefaultSince {
-		defaultSince := time.Now().Add(-14 * 24 * time.Hour).UTC()
-		request.Since = &defaultSince
-	}
-
-	tasks := []DiscoveryTask{s.discoveryTask(sourceName, request)}
-	if strings.TrimSpace(request.TopicShard) == "" {
-		tasks = s.defaultTasksForSource(sourceName, request)
+	if len(tasks) == 0 {
+		return SyncResult{}, fmt.Errorf("no discovery tasks planned")
 	}
 
 	results := make([]SyncResult, 0, len(tasks))
@@ -119,6 +112,79 @@ func (s *Service) SyncSource(ctx context.Context, sourceName string, request Dis
 		results = append(results, result)
 	}
 	return aggregateSyncResults(source.Name(), results), nil
+}
+
+func (s *Service) PlanTasks(sourceName string, request DiscoverRequest) ([]DiscoveryTask, error) {
+	tasks, _, err := s.planTasks(sourceName, request)
+	return tasks, err
+}
+
+func (s *Service) PlanDefaultTasks(runMode string, overrides DiscoverRequest) ([]DiscoveryTask, error) {
+	runMode = normalizedRunMode(runMode)
+	sourceNames := make([]string, 0, len(s.defaultRequests))
+	for sourceName, request := range s.defaultRequests {
+		if normalizedRunMode(request.RunMode) != runMode {
+			continue
+		}
+		sourceNames = append(sourceNames, sourceName)
+	}
+	sort.Strings(sourceNames)
+
+	out := make([]DiscoveryTask, 0, len(sourceNames)*maxInt(len(s.topicShards), 1))
+	for _, sourceName := range sourceNames {
+		request := s.defaultRequests[sourceName]
+		if strings.TrimSpace(overrides.TopicShard) != "" {
+			request.TopicShard = strings.TrimSpace(overrides.TopicShard)
+		}
+		if strings.TrimSpace(overrides.Query) != "" {
+			request.Query = strings.TrimSpace(overrides.Query)
+		}
+		if overrides.MaxResults > 0 {
+			request.MaxResults = overrides.MaxResults
+		}
+		if overrides.Since != nil {
+			request.Since = overrides.Since
+		}
+		if overrides.Until != nil {
+			request.Until = overrides.Until
+		}
+		if strings.TrimSpace(overrides.AuthProfile) != "" {
+			request.AuthProfile = strings.TrimSpace(overrides.AuthProfile)
+		}
+		if strings.TrimSpace(overrides.AllowlistProfile) != "" {
+			request.AllowlistProfile = strings.TrimSpace(overrides.AllowlistProfile)
+		}
+		if strings.TrimSpace(overrides.SearchEngine) != "" {
+			request.SearchEngine = strings.TrimSpace(overrides.SearchEngine)
+		}
+		if overrides.MaxPages > 0 {
+			request.MaxPages = overrides.MaxPages
+		}
+		tasks, _, err := s.planTasks(sourceName, request)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, tasks...)
+	}
+	return out, nil
+}
+
+func (s *Service) planTasks(sourceName string, request DiscoverRequest) ([]DiscoveryTask, Source, error) {
+	sourceName = strings.TrimSpace(sourceName)
+	source, ok := s.sources[sourceName]
+	if !ok {
+		return nil, nil, fmt.Errorf("unknown discovery source %q", sourceName)
+	}
+	if request.Since == nil && !request.DisableDefaultSince {
+		defaultSince := time.Now().Add(-14 * 24 * time.Hour).UTC()
+		request.Since = &defaultSince
+	}
+
+	tasks := []DiscoveryTask{s.discoveryTask(sourceName, request)}
+	if strings.TrimSpace(request.TopicShard) == "" {
+		tasks = s.defaultTasksForSource(sourceName, request)
+	}
+	return tasks, source, nil
 }
 
 func (s *Service) syncByMode(ctx context.Context, runMode string) ([]SyncResult, error) {

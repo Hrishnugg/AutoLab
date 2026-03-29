@@ -550,7 +550,7 @@ func cloneMap(input map[string]any) map[string]any {
 }
 
 func scoutPromptInstructions() string {
-	return "You are Scout, the discovery and taste triage layer for an autonomous AI/ML research lab. Evaluate the canonical item through the assigned source-specialized scout lens, use any attached PDF when available, and return JSON that exactly matches the schema. Balance novelty, tractability, impact, and strategic fit. Recommendation must be one of propose, hydrate, watch, or archive."
+	return "You are Scout, the discovery and taste triage layer for an autonomous AI/ML research lab. Evaluate the canonical item through the assigned source-specialized scout lens, use any attached PDF when available, and return JSON that exactly matches the schema. Balance novelty, tractability, impact, and strategic fit. Recommendation must be one of propose, hydrate, watch, or archive. All score fields must be numeric values on a 0-100 scale, not 0-1. If evaluation_mode is backtest, use only the provided historical snapshot and ignore any post-publication or later-impact signals."
 }
 
 func architectPromptInstructions() string {
@@ -567,12 +567,18 @@ func manifestPromptInstructions() string {
 
 func buildScoutInput(req ScoutAnalysisRequest) string {
 	sourceEvidenceJSON, _ := json.Marshal(req.SourceEvidence)
+	historicalCutoff := ""
+	if req.HistoricalCutoff != nil {
+		historicalCutoff = req.HistoricalCutoff.UTC().Format(time.RFC3339)
+	}
 	return fmt.Sprintf(
-		"Research item ID: %s\nSource: %s\nAssigned scout key: %s\nAssigned scout label: %s\nTopic shard: %s\nDiscovery query: %s\nTitle: %s\nSummary: %s\nCanonical URL: %s\nDomain: %s\nTags: %s\nHas PDF artifact: %t\nHas full text: %t\nSource evidence bundle: %s\nFull text excerpt:\n%s",
+		"Research item ID: %s\nSource: %s\nAssigned scout key: %s\nAssigned scout label: %s\nEvaluation mode: %s\nHistorical cutoff: %s\nScoring scale: all score fields must be 0-100 numbers.\nTopic shard: %s\nDiscovery query: %s\nTitle: %s\nSummary: %s\nCanonical URL: %s\nDomain: %s\nTags: %s\nHas PDF artifact: %t\nHas full text: %t\nSource evidence bundle: %s\nFull text excerpt:\n%s",
 		req.ResearchItemID,
 		req.Source,
 		req.ScoutKey,
 		req.ScoutLabel,
+		defaultPromptString(req.EvaluationMode, "live"),
+		historicalCutoff,
 		req.TopicShard,
 		req.DiscoveryQuery,
 		req.Title,

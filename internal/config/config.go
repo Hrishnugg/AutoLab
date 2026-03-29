@@ -87,6 +87,14 @@ type Config struct {
 	BrowserUseMaxPagesPerTask      int
 	OpenAICouncilPrimaryModel      string
 	OpenAICouncilPrimaryReasoning  string
+	TasteConvergenceInterval       time.Duration
+	TasteBacktestSampleLimit       int
+	TasteHighThreshold             float64
+	TasteHighConfidenceThreshold   float64
+	TasteOutcomeHighThreshold      float64
+	TasteConvergenceWindowDays     int
+	TasteConvergenceMinMatches     int
+	TasteInternalConsistencyDays   int
 	ArxivAPIURL                    string
 	ArxivCategories                []string
 	ArxivMaxResults                int
@@ -217,6 +225,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("parse BROWSER_USE_TASK_TIMEOUT: %w", err)
 	}
+	tasteConvergenceInterval, err := time.ParseDuration(envOrDefault("TASTE_CONVERGENCE_INTERVAL", "24h"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse TASTE_CONVERGENCE_INTERVAL: %w", err)
+	}
 
 	openAIAnalysisReasoningEffort, err := parseOpenAIReasoningEffort("OPENAI_ANALYSIS_REASONING_EFFORT", "xhigh")
 	if err != nil {
@@ -243,6 +255,22 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	geminiCouncilThinkingBudget, err := parseNonNegativeInt("GEMINI_COUNCIL_THINKING_BUDGET", 0)
+	if err != nil {
+		return Config{}, err
+	}
+	tasteBacktestSampleLimit, err := parsePositiveInt("TASTE_BACKTEST_SAMPLE_LIMIT", 200)
+	if err != nil {
+		return Config{}, err
+	}
+	tasteConvergenceWindowDays, err := parsePositiveInt("TASTE_CONVERGENCE_WINDOW_DAYS", 56)
+	if err != nil {
+		return Config{}, err
+	}
+	tasteConvergenceMinMatches, err := parsePositiveInt("TASTE_CONVERGENCE_MIN_MATCHES", 2)
+	if err != nil {
+		return Config{}, err
+	}
+	tasteInternalConsistencyDays, err := parsePositiveInt("TASTE_INTERNAL_CONSISTENCY_WINDOW_DAYS", 180)
 	if err != nil {
 		return Config{}, err
 	}
@@ -273,6 +301,18 @@ func Load() (Config, error) {
 	}
 
 	modalCPU, err := parsePositiveFloat64("MODAL_CPU", 2)
+	if err != nil {
+		return Config{}, err
+	}
+	tasteHighThreshold, err := parsePositiveFloat64("TASTE_HIGH_THRESHOLD", 70)
+	if err != nil {
+		return Config{}, err
+	}
+	tasteHighConfidenceThreshold, err := parsePositiveFloat64("TASTE_HIGH_CONFIDENCE_THRESHOLD", 60)
+	if err != nil {
+		return Config{}, err
+	}
+	tasteOutcomeHighThreshold, err := parsePositiveFloat64("TASTE_OUTCOME_HIGH_THRESHOLD", 0.65)
 	if err != nil {
 		return Config{}, err
 	}
@@ -355,6 +395,14 @@ func Load() (Config, error) {
 		BrowserUseMaxPagesPerTask:      browserUseMaxPagesPerTask,
 		OpenAICouncilPrimaryModel:      envOrDefault("OPENAI_COUNCIL_PRIMARY_MODEL", envOrDefault("OPENAI_ANALYSIS_MODEL", "gpt-5.4")),
 		OpenAICouncilPrimaryReasoning:  openAICouncilPrimaryReasoning,
+		TasteConvergenceInterval:       tasteConvergenceInterval,
+		TasteBacktestSampleLimit:       tasteBacktestSampleLimit,
+		TasteHighThreshold:             tasteHighThreshold,
+		TasteHighConfidenceThreshold:   tasteHighConfidenceThreshold,
+		TasteOutcomeHighThreshold:      tasteOutcomeHighThreshold,
+		TasteConvergenceWindowDays:     tasteConvergenceWindowDays,
+		TasteConvergenceMinMatches:     tasteConvergenceMinMatches,
+		TasteInternalConsistencyDays:   tasteInternalConsistencyDays,
 		ArxivAPIURL:                    envOrDefault("ARXIV_API_URL", "https://export.arxiv.org/api/query"),
 		ArxivCategories:                parseCSV(envOrDefault("ARXIV_CATEGORIES", "cs.AI,cs.LG,cs.CL,stat.ML")),
 		ArxivMaxResults:                arxivMaxResults,

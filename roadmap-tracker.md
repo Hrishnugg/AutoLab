@@ -9,11 +9,22 @@ The repository currently has:
 - Docker + Adminer local stack
 - Arxiv ingestion into `research_items`
 - autonomous background discovery loop
+- durable Scout discovery mesh with:
+  - `discovery_batches`
+  - `discovery_tasks`
+  - `scout_evidence`
+  - one-hop `source_scan`, `corroborate`, `hydrate_paper`, and `merge_candidate` workers
+  - delayed revisit scans keyed by `direction_key + topic_shard`
 - PDF hydration into:
   - raw `source_pdf` artifacts
   - extracted `full_text` `source_documents`
-- first Scout layer with persisted `scout_findings`
+- merged Scout read model with persisted `scout_findings`
 - first-pass `taste_scores`
+- taste calibration and backtesting with:
+  - historical OpenAlex backtest runs kept outside `research_items`
+  - convergence detection over live high-scored directions
+  - internal-consistency scoring from downstream reports and experiments
+  - persisted calibration snapshots and backtest artifacts
 - durable async planning jobs backed by `workflow_runs`
 - role-specific GPT-5.4 reasoning policy for Scout, Architect, and Reviewer
 - Architect draft proposal generation with thread creation/reuse
@@ -41,20 +52,21 @@ The repository currently has:
 - provider-backed Scout/Architect/Reviewer/Council analysis contracts
 - persisted `prompt_versions` and `llm_runs` traces for provider-backed planning calls
 - active multi-source discovery sync for OpenAlex, GitHub, and Hugging Face, plus web-search scaffolding
+- mesh read APIs for discovery batches, discovery tasks, and scout evidence
 - live-validated OpenAI + Modal smoke path across the full internal loop
 - internal read APIs for inbox, scout findings, proposals, council votes/escalations, experiments, and manifests
 
 ## Progress Snapshot
 
-- Practical V1 core-loop progress: about `93-95%`
-- Practical V1 productization/hardening progress: about `78-85%`
-- Final-vision progress: about `58-62%`
+- Practical V1 core-loop progress: about `97-98%`
+- Practical V1 productization/hardening progress: about `84-90%`
+- Final-vision progress: about `66-70%`
 
 Interpretation:
 
 - the internal research loop is now real and has been exercised live
-- the main remaining V1 work is taste calibration, product surface, and ops hardening
-- the largest remaining final-vision gaps are strategic Council authority, taste maturity, and self-improvement
+- the main remaining V1 work is product surface and ops hardening
+- the largest remaining final-vision gaps are strategic Council authority, deeper taste maturity, and self-improvement
 
 ## V1 Goal
 
@@ -72,24 +84,24 @@ V1 is complete when the system can run a usable internal research loop:
 
 ### Next Up
 
-1. add taste calibration and backtesting jobs
-2. improve run cost accounting, remote artifact sync, and operator controls
-3. deepen Scout further from source-specialized sync into stronger autonomous query planning
-4. wait for the Paper design pass, then implement the internal dashboard for inbox, findings, proposals, experiments, manifests, and LLM traces
+1. improve run cost accounting, remote artifact sync, and operator controls
+2. deepen Scout further from the bounded mesh into stronger autonomous query planning
+3. wait for the Paper design pass, then implement the internal dashboard for inbox, findings, proposals, experiments, manifests, and LLM traces
+4. harden the taste system further with richer version comparisons and better outcome sourcing
 
 ## Remaining Work For V1
 
 ### Discovery
 
-- move from active multi-source sync into source-specialized Scout subagents
-- Scout-driven hydration recommendations tied to source-specific discovery
-- LLM-backed Scout subagents working in parallel by topic/source
+- move from the bounded discovery mesh into richer query-planning and direction-watch behavior
+- expand corroboration beyond papers into repo/model-first discovery
+- deepen Scout publishing and operator visibility over task/evidence state
 
 ### Taste
 
-- score calibration
-- retrospective and backtesting jobs
-- convergence detection and monitoring
+- richer version comparison tooling
+- stronger external outcome sourcing and derivative-signal enrichment
+- dashboard/operator visibility for calibration results
 
 ### Planning
 
@@ -155,10 +167,10 @@ The final system goes beyond V1 into a continuously running autonomous research 
 
 ### Taste
 
-- convergence detection
-- predictive backtesting
-- internal consistency metrics
+- broader outcome sourcing and derivative linking
+- richer version comparison and operator controls
 - researcher-prior tuning
+- portfolio-aware taste and allocation policies
 
 ### Self-Improvement
 
@@ -176,8 +188,8 @@ The final system goes beyond V1 into a continuously running autonomous research 
 
 The fastest path from here is:
 
-1. add taste calibration/backtesting
-2. improve operator controls, cost accounting, and remote artifact handling
-3. deepen Scout autonomy and query planning
-4. implement the dashboard once the Paper design is ready
+1. improve operator controls, cost accounting, and remote artifact handling
+2. deepen Scout autonomy and query planning on top of the new durable mesh
+3. implement the dashboard once the Paper design is ready
+4. deepen taste version comparisons and outcome sourcing
 5. then add safe self-improvement
