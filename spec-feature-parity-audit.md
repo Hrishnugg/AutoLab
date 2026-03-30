@@ -296,7 +296,7 @@ What exists today:
 What is missing relative to the spec:
 
 - no five-seat heterogeneous council of the kind described in the spec; the shipped implementation intentionally uses a tighter three-seat panel
-- thread-level and portfolio-level strategic direction now exist, but deeper planner-driven direction setting is still missing
+- thread-level and portfolio-level strategic direction now exist, and Scout now has a real bounded hybrid direction planner; the remaining gap is long-lived Architect program ownership above proposal review
 - no dedicated resource allocator beyond proposal-scope governance
 - no richer council UX or strategic audit views
 

@@ -741,6 +741,59 @@ func (h *Handler) GetDiscoveryDirectionDetail(w http.ResponseWriter, r *http.Req
 	})
 }
 
+func (h *Handler) ListDiscoveryDirectionPlans(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "discovery direction plans")
+		return
+	}
+
+	directionKey := strings.TrimSpace(chi.URLParam(r, "direction_key"))
+	if directionKey == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_direction_key"})
+		return
+	}
+
+	items, err := h.research.ListDiscoveryDirectionPlans(r.Context(), research.ListDiscoveryDirectionPlansParams{
+		DirectionKey: directionKey,
+		Limit:        parseLimit(r),
+	})
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items,
+	})
+}
+
+func (h *Handler) GetDiscoveryDirectionPlan(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "discovery direction plan")
+		return
+	}
+
+	planID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if planID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_plan_id"})
+		return
+	}
+
+	plan, ok, err := h.research.GetDiscoveryDirectionPlan(r.Context(), planID)
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "direction_plan_not_found"})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"plan": plan,
+	})
+}
+
 func (h *Handler) UpdateDiscoveryDirectionWatchStatus(w http.ResponseWriter, r *http.Request) {
 	if h.research == nil {
 		notImplemented(w, "discovery direction watch status")

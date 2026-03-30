@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources"
+	"github.com/Hrishnugg/AutoLab/internal/providers"
 	"github.com/Hrishnugg/AutoLab/internal/research"
 	"github.com/Hrishnugg/AutoLab/internal/scout"
 )
@@ -25,7 +26,7 @@ func TestBuildDirectionAgendaPlanExpandsCrossSourceCoverage(t *testing.T) {
 		fakeSource{name: "huggingface"},
 		fakeSource{name: "websearch"},
 	)
-	service := NewService(nil, nil, sourceService, nil, nil, Config{})
+	service := NewService(nil, nil, sourceService, nil, nil, nil, Config{})
 
 	plan := service.buildDirectionAgendaPlan(
 		research.ScoutCandidate{
@@ -92,7 +93,7 @@ func TestBuildDirectionAgendaPlanPrefersExecutionSurfacesForModels(t *testing.T)
 		fakeSource{name: "huggingface"},
 		fakeSource{name: "websearch"},
 	)
-	service := NewService(nil, nil, sourceService, nil, nil, Config{})
+	service := NewService(nil, nil, sourceService, nil, nil, nil, Config{})
 
 	plan := service.buildDirectionAgendaPlan(
 		research.ScoutCandidate{
@@ -241,7 +242,7 @@ func TestBuildDirectionAgendaPlanShiftsPaperDirectionsTowardExecutionSurfacesAft
 		fakeSource{name: "huggingface"},
 		fakeSource{name: "websearch"},
 	)
-	service := NewService(nil, nil, sourceService, nil, nil, Config{})
+	service := NewService(nil, nil, sourceService, nil, nil, nil, Config{})
 
 	plan := service.buildDirectionAgendaPlan(
 		research.ScoutCandidate{
@@ -272,7 +273,7 @@ func TestBuildDirectionAgendaPlanShiftsPaperDirectionsTowardExecutionSurfacesAft
 }
 
 func TestDirectionWatchStatusPromotesStrongDirections(t *testing.T) {
-	service := NewService(nil, nil, nil, nil, nil, Config{})
+	service := NewService(nil, nil, nil, nil, nil, nil, Config{})
 
 	if status := service.directionWatchStatus(scout.MergeOutput{
 		Recommendation: "propose",
@@ -308,6 +309,180 @@ func TestDirectionWatchBlocksAutomationStatus(t *testing.T) {
 	}
 }
 
+func TestPrepareGeneratedAgendaCandidatesShadowsSocialNews(t *testing.T) {
+	sourceService := discoverysources.NewService(
+		nil,
+		nil,
+		"paper",
+		"ai_ml",
+		[]string{"agents"},
+		nil,
+		fakeSource{name: "github"},
+		fakeSource{name: "socialnews"},
+	)
+	service := NewService(nil, nil, sourceService, nil, nil, nil, Config{})
+
+	generated := service.prepareGeneratedAgendaCandidates(
+		research.ScoutCandidate{Kind: "paper"},
+		"agents",
+		nil,
+		[]providers.DiscoveryAgendaCandidate{{
+			Source:        "socialnews",
+			Query:         "planner-driven agent discovery release discussion",
+			NoveltyClass:  "community_signal",
+			Rationale:     "Check community discussion.",
+			Confidence:    84,
+			SignalFamily:  "social_news",
+			PreferredMode: "auto",
+		}},
+		nil,
+		nil,
+	)
+
+	if len(generated) != 1 {
+		t.Fatalf("expected 1 generated candidate, got %d", len(generated))
+	}
+	if generated[0].ExecutionMode != "shadow" {
+		t.Fatalf("expected socialnews candidate to be shadow-only, got %q", generated[0].ExecutionMode)
+	}
+}
+
+func TestPrepareGeneratedAgendaCandidatesSuppressesRecentExactQueries(t *testing.T) {
+	sourceService := discoverysources.NewService(
+		nil,
+		nil,
+		"paper",
+		"ai_ml",
+		[]string{"agents"},
+		nil,
+		fakeSource{name: "github"},
+	)
+	service := NewService(nil, nil, sourceService, nil, nil, nil, Config{})
+
+	now := time.Now().UTC()
+	generated := service.prepareGeneratedAgendaCandidates(
+		research.ScoutCandidate{Kind: "paper"},
+		"agents",
+		nil,
+		[]providers.DiscoveryAgendaCandidate{{
+			Source:        "github",
+			Query:         "planner-driven agent discovery implementation benchmark",
+			NoveltyClass:  "implementation_followup",
+			Rationale:     "Check repos.",
+			Confidence:    82,
+			SignalFamily:  "core",
+			PreferredMode: "auto",
+		}},
+		[]research.DiscoveryTask{{
+			TaskKind:     "source_scan",
+			Status:       "queued",
+			Source:       "github",
+			Query:        "planner-driven agent discovery implementation benchmark",
+			CreatedAt:    now,
+			UpdatedAt:    now,
+			ScheduledFor: now,
+		}},
+		nil,
+	)
+
+	if len(generated) != 1 {
+		t.Fatalf("expected 1 generated candidate, got %d", len(generated))
+	}
+	if generated[0].ExecutionMode != "suppressed" || generated[0].SuppressionReason != "recent_exact_query" {
+		t.Fatalf("expected recent exact query suppression, got mode=%q reason=%q", generated[0].ExecutionMode, generated[0].SuppressionReason)
+	}
+}
+
+func TestSelectHybridAgendaCandidatesBackfillsBaselineCoverage(t *testing.T) {
+	baseline := []directionAgendaCandidate{
+		{Source: "github", Query: "planner-driven agent discovery implementation benchmark", CandidateOrigin: "baseline", PreferredMode: "auto"},
+		{Source: "releasefeeds", Query: "planner-driven agent discovery official release benchmark note", CandidateOrigin: "baseline", PreferredMode: "auto"},
+	}
+	generated := []directionAgendaCandidate{
+		{Source: "websearch", Query: "planner-driven agent discovery benchmark release implementation", CandidateOrigin: "generated", ExecutionMode: "auto"},
+		{Source: "socialnews", Query: "planner-driven agent discovery discussion", CandidateOrigin: "generated", ExecutionMode: "shadow"},
+	}
+
+	selected := selectHybridAgendaCandidates(baseline, generated)
+	if countAutoAgendaCandidates(selected) != 2 {
+		t.Fatalf("expected baseline backfill to reach 2 auto candidates, got %d", countAutoAgendaCandidates(selected))
+	}
+	if !containsSelectedCandidate(selected, "github", "auto") {
+		t.Fatalf("expected one baseline candidate to be backfilled into auto selection, got %#v", selected)
+	}
+	if !containsSelectedCandidate(selected, "socialnews", "shadow") {
+		t.Fatalf("expected socialnews shadow candidate to remain visible, got %#v", selected)
+	}
+}
+
+func TestPlanDirectionAgendaFallsBackWhenGeneratedCandidatesAreAllSuppressed(t *testing.T) {
+	sourceService := discoverysources.NewService(
+		nil,
+		nil,
+		"paper",
+		"ai_ml",
+		[]string{"agents"},
+		nil,
+		fakeSource{name: "semanticscholar"},
+		fakeSource{name: "openalex"},
+		fakeSource{name: "github"},
+		fakeSource{name: "huggingface"},
+		fakeSource{name: "websearch"},
+	)
+	service := NewService(
+		nil,
+		nil,
+		sourceService,
+		nil,
+		stubAgendaPlanner{
+			result: providers.DiscoveryAgendaResult{
+				Summary: "Duplicate planner output.",
+				Candidates: []providers.DiscoveryAgendaCandidate{{
+					Source:        "github",
+					Query:         "planner-driven agent discovery open source repo implementation benchmark",
+					NoveltyClass:  "implementation_followup",
+					Rationale:     "Duplicate of baseline.",
+					Confidence:    90,
+					SignalFamily:  "core",
+					PreferredMode: "auto",
+				}},
+			},
+		},
+		nil,
+		Config{},
+	)
+
+	plan, err := service.planDirectionAgenda(
+		context.Background(),
+		research.ScoutCandidate{
+			ID:      "item-1",
+			Kind:    "paper",
+			Source:  "openalex",
+			Title:   "Planning-Driven Agent Discovery",
+			Summary: "A planner-centered research workflow for agents.",
+		},
+		scout.MergeOutput{
+			DirectionKey:     "agents::planner-driven-agent-discovery",
+			DirectionSummary: "planner-driven agent discovery",
+			Recommendation:   "watch",
+		},
+		[]scout.ObservationEvidence{{Source: "openalex", TopicShard: "agents"}},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("plan direction agenda: %v", err)
+	}
+	if plan.Status != "planner_zero_usable" {
+		t.Fatalf("expected zero-usable fallback status, got %q", plan.Status)
+	}
+	if len(plan.Tasks) != len(plan.BaselineCandidates) {
+		t.Fatalf("expected fallback to keep baseline task count %d, got %d", len(plan.BaselineCandidates), len(plan.Tasks))
+	}
+	if countAutoAgendaCandidates(plan.SelectedCandidates) != len(plan.BaselineCandidates) {
+		t.Fatalf("expected selected baseline candidates to remain auto, got %d", countAutoAgendaCandidates(plan.SelectedCandidates))
+	}
+}
+
 type fakeSource struct {
 	name string
 }
@@ -318,4 +493,46 @@ func (f fakeSource) Name() string {
 
 func (f fakeSource) Discover(context.Context, discoverysources.DiscoverRequest) (discoverysources.DiscoverResult, error) {
 	return discoverysources.DiscoverResult{Source: f.name}, nil
+}
+
+type stubAgendaPlanner struct {
+	result providers.DiscoveryAgendaResult
+	err    error
+}
+
+func (s stubAgendaPlanner) Name() string {
+	return "stub-planner"
+}
+
+func (s stubAgendaPlanner) AnalyzeResearchItem(context.Context, providers.ScoutAnalysisRequest) (providers.ScoutAssessment, error) {
+	return providers.ScoutAssessment{}, nil
+}
+
+func (s stubAgendaPlanner) PlanDiscoveryAgenda(context.Context, providers.DiscoveryAgendaRequest) (providers.DiscoveryAgendaResult, error) {
+	return s.result, s.err
+}
+
+func (s stubAgendaPlanner) DraftProposal(context.Context, providers.ProposalDraftRequest) (providers.ProposalDraft, error) {
+	return providers.ProposalDraft{}, nil
+}
+
+func (s stubAgendaPlanner) ReviewProposal(context.Context, providers.ProposalReviewRequest) (providers.ProposalReviewResult, error) {
+	return providers.ProposalReviewResult{}, nil
+}
+
+func (s stubAgendaPlanner) ComposeManifest(context.Context, providers.ManifestComposeRequest) (providers.ManifestComposition, error) {
+	return providers.ManifestComposition{}, nil
+}
+
+func (s stubAgendaPlanner) ReviewStrategicCouncil(context.Context, providers.StrategicCouncilRequest) (providers.StrategicCouncilResult, error) {
+	return providers.StrategicCouncilResult{}, nil
+}
+
+func containsSelectedCandidate(items []directionAgendaCandidate, source string, mode string) bool {
+	for _, item := range items {
+		if item.Source == source && item.ExecutionMode == mode {
+			return true
+		}
+	}
+	return false
 }

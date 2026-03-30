@@ -115,6 +115,30 @@ func (p *GeminiAnalysisProvider) AnalyzeResearchItem(ctx context.Context, req Sc
 	}, nil
 }
 
+func (p *GeminiAnalysisProvider) PlanDiscoveryAgenda(ctx context.Context, req DiscoveryAgendaRequest) (DiscoveryAgendaResult, error) {
+	var output struct {
+		Summary    string                     `json:"summary"`
+		Candidates []DiscoveryAgendaCandidate `json:"candidates"`
+	}
+
+	call, err := p.runStructuredJSON(ctx, geminiAnalysisRequest{
+		Instructions:    discoveryAgendaPlannerInstructions(),
+		UserText:        buildDiscoveryAgendaInput(req),
+		Schema:          discoveryAgendaStructuredSchema(),
+		MaxOutputTokens: p.policy.MaxOutputTokens,
+	}, &output)
+	if err != nil {
+		return DiscoveryAgendaResult{}, err
+	}
+
+	result := normalizeDiscoveryAgendaResult(DiscoveryAgendaResult{
+		Summary:    output.Summary,
+		Candidates: output.Candidates,
+		Call:       call,
+	})
+	return result, nil
+}
+
 func (p *GeminiAnalysisProvider) DraftProposal(ctx context.Context, req ProposalDraftRequest) (ProposalDraft, error) {
 	var output struct {
 		ThreadTitle     string          `json:"thread_title"`

@@ -12,6 +12,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/fulltext"
 	"github.com/Hrishnugg/AutoLab/internal/jobs"
 	"github.com/Hrishnugg/AutoLab/internal/manifests"
+	"github.com/Hrishnugg/AutoLab/internal/providers"
 	"github.com/Hrishnugg/AutoLab/internal/research"
 	"github.com/Hrishnugg/AutoLab/internal/scout"
 )
@@ -76,17 +77,21 @@ type Config struct {
 }
 
 type Service struct {
-	logger    *slog.Logger
-	research  *research.Store
-	sources   *discoverysources.Service
-	scout     *scout.Service
-	fulltext  fulltext.Hydrator
-	refresher manifests.RefreshScheduler
-	config    Config
+	logger          *slog.Logger
+	research        *research.Store
+	sources         *discoverysources.Service
+	scout           *scout.Service
+	plannerAnalyzer providers.AnalysisProvider
+	fulltext        fulltext.Hydrator
+	refresher       manifests.RefreshScheduler
+	config          Config
 }
 
 type sourceScanPayload struct {
-	Task discoverysources.DiscoveryTask `json:"task"`
+	Task            discoverysources.DiscoveryTask `json:"task"`
+	PlanID          string                         `json:"plan_id,omitempty"`
+	PlanCandidateID string                         `json:"plan_candidate_id,omitempty"`
+	ExecutionMode   string                         `json:"execution_mode,omitempty"`
 }
 
 type corroboratePayload struct {
@@ -94,7 +99,7 @@ type corroboratePayload struct {
 	MaxResults int      `json:"max_results"`
 }
 
-func NewService(logger *slog.Logger, researchStore *research.Store, sources *discoverysources.Service, scoutService *scout.Service, hydrator fulltext.Hydrator, config Config) *Service {
+func NewService(logger *slog.Logger, researchStore *research.Store, sources *discoverysources.Service, scoutService *scout.Service, plannerAnalyzer providers.AnalysisProvider, hydrator fulltext.Hydrator, config Config) *Service {
 	if config.CorroborateScoreThreshold <= 0 {
 		config.CorroborateScoreThreshold = 70
 	}
@@ -115,12 +120,13 @@ func NewService(logger *slog.Logger, researchStore *research.Store, sources *dis
 	}
 
 	return &Service{
-		logger:   logger,
-		research: researchStore,
-		sources:  sources,
-		scout:    scoutService,
-		fulltext: hydrator,
-		config:   config,
+		logger:          logger,
+		research:        researchStore,
+		sources:         sources,
+		scout:           scoutService,
+		plannerAnalyzer: plannerAnalyzer,
+		fulltext:        hydrator,
+		config:          config,
 	}
 }
 
@@ -825,6 +831,11 @@ func (s *Service) executeMergeTask(ctx context.Context, task research.DiscoveryT
 	}
 
 	out.Recommendation = merged.Recommendation
+	if strings.TrimSpace(merged.DirectionKey) != "" {
+		if err := s.upsertDirectionWatch(ctx, candidate, merged, mergeInput, nil, nil); err != nil {
+			return out, "failed", err
+		}
+	}
 	revisitScheduled, agendaSources, nextScheduledFor, err := s.scheduleRevisitIfNeeded(ctx, candidate, merged, mergeInput)
 	if err != nil {
 		return out, "failed", err
@@ -938,29 +949,66 @@ func (s *Service) scheduleRevisitIfNeeded(ctx context.Context, candidate researc
 		}
 	}
 
-	agendaPlan := s.buildDirectionAgendaPlan(candidate, merged, evidence, watch)
-	if len(agendaPlan.Tasks) == 0 {
+	agendaPlan, err := s.planDirectionAgenda(ctx, candidate, merged, evidence, watch)
+	if err != nil {
+		return false, nil, nil, err
+	}
+	if len(agendaPlan.SelectedCandidates) == 0 && len(agendaPlan.Tasks) == 0 {
 		return false, nil, nil, nil
 	}
 
+	plannedSources := agendaPlan.Sources
 	until := time.Now().UTC().Add(agendaPlan.Delay)
 	exists, err := s.research.HasQueuedDirectionScan(ctx, merged.DirectionKey, agendaPlan.TopicShard, until)
 	if err != nil {
 		return false, nil, nil, err
 	}
 	if exists {
-		return false, agendaPlan.Sources, nil, nil
+		for index := range agendaPlan.SelectedCandidates {
+			if agendaPlan.SelectedCandidates[index].ExecutionMode != "auto" {
+				continue
+			}
+			agendaPlan.SelectedCandidates[index].ExecutionMode = "suppressed"
+			agendaPlan.SelectedCandidates[index].SuppressionReason = "direction_scan_already_queued"
+		}
+		agendaPlan.Tasks = nil
+		agendaPlan.Status = "queued_duplicate"
 	}
 	priority := 90
-	if dispatchPolicy, queuePriority, found, err := s.research.ResearchItemThreadAllocationHint(ctx, candidate.ID); err == nil && found {
-		if dispatchPolicy == "hold" {
-			return false, agendaPlan.Sources, nil, nil
+	dispatchHeld := false
+	if !exists {
+		if dispatchPolicy, queuePriority, found, err := s.research.ResearchItemThreadAllocationHint(ctx, candidate.ID); err == nil && found {
+			if dispatchPolicy == "hold" {
+				dispatchHeld = true
+			}
+			if queuePriority > priority {
+				priority = queuePriority
+			}
+		} else if err != nil {
+			return false, nil, nil, err
 		}
-		if queuePriority > priority {
-			priority = queuePriority
+	}
+	if dispatchHeld {
+		for index := range agendaPlan.SelectedCandidates {
+			if agendaPlan.SelectedCandidates[index].ExecutionMode != "auto" {
+				continue
+			}
+			agendaPlan.SelectedCandidates[index].ExecutionMode = "suppressed"
+			agendaPlan.SelectedCandidates[index].SuppressionReason = "thread_allocation_hold"
 		}
-	} else if err != nil {
+		agendaPlan.Tasks = nil
+		agendaPlan.Status = "dispatch_held"
+	}
+
+	persistedPlan, err := s.persistDirectionAgendaPlan(ctx, merged.DirectionKey, agendaPlan)
+	if err != nil {
 		return false, nil, nil, err
+	}
+	if exists || dispatchHeld {
+		return false, plannedSources, nil, nil
+	}
+	if len(agendaPlan.Tasks) == 0 {
+		return false, plannedSources, nil, nil
 	}
 
 	batch, err := s.research.CreateDiscoveryBatch(ctx, research.CreateDiscoveryBatchParams{
@@ -973,6 +1021,7 @@ func (s *Service) scheduleRevisitIfNeeded(ctx context.Context, candidate researc
 			"source":              candidate.Source,
 			"planner_agenda":      true,
 			"planner_sources":     agendaPlan.Sources,
+			"plan_id":             persistedPlan.ID,
 			"predicted_horizon":   merged.PredictedHorizonDays,
 			"recommended_delay_h": int(agendaPlan.Delay.Hours()),
 		}),
@@ -982,9 +1031,22 @@ func (s *Service) scheduleRevisitIfNeeded(ctx context.Context, candidate researc
 	}
 
 	scheduledFor := until
-	for _, plannedTask := range agendaPlan.Tasks {
-		payloadJSON, _ := json.Marshal(sourceScanPayload{Task: plannedTask})
-		if _, err := s.research.CreateDiscoveryTaskWithWorkflow(ctx, research.CreateDiscoveryTaskParams{
+	for _, selected := range agendaPlan.SelectedCandidates {
+		if selected.ExecutionMode != "auto" {
+			continue
+		}
+		plannedTask, ok := plannedAgendaTaskByKey(agendaPlan.Tasks, selected.Source, selected.Query)
+		if !ok {
+			continue
+		}
+		candidateID := persistedPlan.CandidateIDs[plannerStorageKey(selected)]
+		payloadJSON, _ := json.Marshal(sourceScanPayload{
+			Task:            plannedTask,
+			PlanID:          persistedPlan.ID,
+			PlanCandidateID: candidateID,
+			ExecutionMode:   selected.ExecutionMode,
+		})
+		createdTask, err := s.research.CreateDiscoveryTaskWithWorkflow(ctx, research.CreateDiscoveryTaskParams{
 			BatchID:          batch.ID,
 			TaskKind:         "source_scan",
 			Priority:         priority,
@@ -994,12 +1056,16 @@ func (s *Service) scheduleRevisitIfNeeded(ctx context.Context, candidate researc
 			DirectionKey:     merged.DirectionKey,
 			ScheduledFor:     &scheduledFor,
 			InputPayloadJSON: payloadJSON,
-		}); err != nil {
+		})
+		if err != nil {
+			return false, nil, nil, err
+		}
+		if err := s.linkDirectionAgendaCandidateTask(ctx, candidateID, createdTask.ID); err != nil {
 			return false, nil, nil, err
 		}
 	}
 
-	return true, agendaPlan.Sources, &scheduledFor, nil
+	return true, plannedSources, &scheduledFor, nil
 }
 
 func (s *Service) directionWatchBlocksAutomation(ctx context.Context, directionKey string) (bool, error) {

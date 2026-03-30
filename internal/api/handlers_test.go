@@ -213,6 +213,46 @@ func TestGetDiscoveryDirectionDetailRequiresDirectionKey(t *testing.T) {
 	}
 }
 
+func TestListDiscoveryDirectionPlansRequiresDirectionKey(t *testing.T) {
+	handler := NewHandler(
+		testLogger(),
+		nil,
+		nil, nil, nil, nil, nil, research.NewStore(nil),
+		nil, nil, nil, nil,
+		nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil,
+		nil,
+	)
+
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/discovery/directions//plans", nil)
+	recorder := httptest.NewRecorder()
+
+	handler.ListDiscoveryDirectionPlans(recorder, request)
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("expected status 400, got %d", recorder.Code)
+	}
+}
+
+func TestGetDiscoveryDirectionPlanRequiresID(t *testing.T) {
+	handler := NewHandler(
+		testLogger(),
+		nil,
+		nil, nil, nil, nil, nil, research.NewStore(nil),
+		nil, nil, nil, nil,
+		nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil,
+		nil,
+	)
+
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/discovery/plans/", nil)
+	recorder := httptest.NewRecorder()
+
+	handler.GetDiscoveryDirectionPlan(recorder, request)
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("expected status 400, got %d", recorder.Code)
+	}
+}
+
 func routeContext(key, value string) *chi.Context {
 	routeCtx := chi.NewRouteContext()
 	routeCtx.URLParams.Add(key, value)

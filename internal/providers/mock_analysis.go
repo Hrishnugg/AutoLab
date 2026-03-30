@@ -190,6 +190,35 @@ func (p *MockAnalysisProvider) AnalyzeResearchItem(_ context.Context, req ScoutA
 	}, nil
 }
 
+func (p *MockAnalysisProvider) PlanDiscoveryAgenda(_ context.Context, req DiscoveryAgendaRequest) (DiscoveryAgendaResult, error) {
+	candidates := buildMockDiscoveryAgendaCandidates(req)
+	summary := fmt.Sprintf(
+		"Hybrid discovery plan for %q adds %d bounded follow-up queries across enabled sources, emphasizing implementation, corroboration, release, and community coverage gaps.",
+		defaultPromptString(req.DirectionKey, req.CandidateTitle),
+		len(candidates),
+	)
+
+	result := normalizeDiscoveryAgendaResult(DiscoveryAgendaResult{
+		Summary:    summary,
+		Candidates: candidates,
+	})
+	result.Call = &AnalysisCall{
+		ModelProvider:  p.Name(),
+		ModelName:      "mock-analysis-v1",
+		RequestPayload: map[string]any{"direction_key": req.DirectionKey, "enabled_sources": req.EnabledSources},
+		ResponsePayload: map[string]any{
+			"summary":         result.Summary,
+			"candidate_count": len(result.Candidates),
+		},
+		StructuredOutput: map[string]any{
+			"summary":    result.Summary,
+			"candidates": result.Candidates,
+		},
+		Status: "succeeded",
+	}
+	return result, nil
+}
+
 func (p *MockAnalysisProvider) DraftProposal(_ context.Context, req ProposalDraftRequest) (ProposalDraft, error) {
 	computeTier := "medium"
 	expectedRuntime := "4-12h"
@@ -562,4 +591,184 @@ func keywordScore(text string, keywords []string) float64 {
 		}
 	}
 	return score
+}
+
+func buildMockDiscoveryAgendaCandidates(req DiscoveryAgendaRequest) []DiscoveryAgendaCandidate {
+	enabled := make(map[string]struct{}, len(req.EnabledSources))
+	for _, source := range req.EnabledSources {
+		source = strings.ToLower(strings.TrimSpace(source))
+		if source != "" {
+			enabled[source] = struct{}{}
+		}
+	}
+	if len(enabled) == 0 {
+		enabled["websearch"] = struct{}{}
+	}
+
+	seen := make(map[string]struct{}, len(req.BaselineCandidates))
+	for _, candidate := range req.BaselineCandidates {
+		seen[discoveryAgendaQueryKey(candidate.Source, candidate.Query)] = struct{}{}
+	}
+
+	topic := mockDiscoveryAgendaTopic(req)
+	sources := []string{"releasefeeds", "github", "huggingface", "paperswithcode", "openalex", "semanticscholar", "websearch", "socialnews"}
+	candidates := make([]DiscoveryAgendaCandidate, 0, 4)
+	for _, source := range sources {
+		if len(candidates) >= 4 {
+			break
+		}
+		if _, ok := enabled[source]; !ok {
+			continue
+		}
+		candidate, ok := mockDiscoveryAgendaCandidateForSource(source, topic, req)
+		if !ok {
+			continue
+		}
+		key := discoveryAgendaQueryKey(candidate.Source, candidate.Query)
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		candidates = append(candidates, candidate)
+	}
+
+	if len(candidates) == 0 {
+		candidates = append(candidates, DiscoveryAgendaCandidate{
+			Source:        "websearch",
+			Query:         fmt.Sprintf("%s benchmark implementation release", topic),
+			NoveltyClass:  "coverage_gap",
+			Rationale:     "Use a broad web search fallback when no source-specific candidates survive dedupe.",
+			Confidence:    68,
+			SignalFamily:  "core",
+			PreferredMode: "auto",
+			MaxResults:    intPointer(5),
+		})
+	}
+
+	return candidates
+}
+
+func mockDiscoveryAgendaCandidateForSource(source, topic string, req DiscoveryAgendaRequest) (DiscoveryAgendaCandidate, bool) {
+	text := normalizedAnalysisText(req.Summary, req.CandidateTitle, req.CandidateSummary, req.TopicShard)
+	benchmarkHeavy := strings.Contains(text, "benchmark") || strings.Contains(text, "leaderboard") || strings.Contains(text, "eval")
+
+	switch source {
+	case "releasefeeds":
+		return DiscoveryAgendaCandidate{
+			Source:        source,
+			Query:         fmt.Sprintf("%s release benchmark notes", topic),
+			NoveltyClass:  "release_monitor",
+			Rationale:     "Check official publisher feeds for release notes, benchmark reports, or linked artifacts tied to this direction.",
+			Confidence:    81,
+			SignalFamily:  "release_feed",
+			PreferredMode: "auto",
+			MaxResults:    intPointer(4),
+		}, true
+	case "github":
+		query := fmt.Sprintf("%s implementation benchmark", topic)
+		if strings.EqualFold(strings.TrimSpace(req.CandidateKind), "repo") {
+			query = fmt.Sprintf("%s issues evaluation", topic)
+		}
+		return DiscoveryAgendaCandidate{
+			Source:        source,
+			Query:         query,
+			NoveltyClass:  "implementation_followup",
+			Rationale:     "Add a repo-centric pass to find live implementations, issue discussions, and evaluation harnesses.",
+			Confidence:    86,
+			SignalFamily:  "core",
+			PreferredMode: "auto",
+			MaxResults:    intPointer(8),
+		}, true
+	case "huggingface":
+		return DiscoveryAgendaCandidate{
+			Source:        source,
+			Query:         fmt.Sprintf("%s model card evaluation", topic),
+			NoveltyClass:  "implementation_followup",
+			Rationale:     "Model and dataset cards can surface checkpoints, eval tables, and linked repos that the paper trail misses.",
+			Confidence:    80,
+			SignalFamily:  "core",
+			PreferredMode: "auto",
+			MaxResults:    intPointer(6),
+		}, true
+	case "paperswithcode":
+		query := fmt.Sprintf("%s leaderboard task", topic)
+		if !benchmarkHeavy {
+			query = fmt.Sprintf("%s benchmark tasks", topic)
+		}
+		return DiscoveryAgendaCandidate{
+			Source:        source,
+			Query:         query,
+			NoveltyClass:  "benchmark_check",
+			Rationale:     "Benchmark-adjacent feeds help confirm whether this direction is surfacing on tasks, leaderboards, or trending evaluation pages.",
+			Confidence:    78,
+			SignalFamily:  "core",
+			PreferredMode: "auto",
+			MaxResults:    intPointer(5),
+		}, true
+	case "openalex":
+		return DiscoveryAgendaCandidate{
+			Source:        source,
+			Query:         fmt.Sprintf("%s benchmark reproduction", topic),
+			NoveltyClass:  "corroboration_followup",
+			Rationale:     "Academic discovery should test whether adjacent papers or citations corroborate the claimed direction.",
+			Confidence:    76,
+			SignalFamily:  "core",
+			PreferredMode: "auto",
+			MaxResults:    intPointer(6),
+		}, true
+	case "semanticscholar":
+		return DiscoveryAgendaCandidate{
+			Source:        source,
+			Query:         fmt.Sprintf("%s related work replication", topic),
+			NoveltyClass:  "corroboration_followup",
+			Rationale:     "A second paper surface broadens corroboration beyond the initial academic source and may expose replication threads.",
+			Confidence:    74,
+			SignalFamily:  "core",
+			PreferredMode: "auto",
+			MaxResults:    intPointer(6),
+		}, true
+	case "websearch":
+		return DiscoveryAgendaCandidate{
+			Source:        source,
+			Query:         fmt.Sprintf("%s release implementation benchmark", topic),
+			NoveltyClass:  "coverage_gap",
+			Rationale:     "A broad web search closes coverage gaps across papers, repos, releases, and benchmark discussions.",
+			Confidence:    72,
+			SignalFamily:  "core",
+			PreferredMode: "auto",
+			MaxResults:    intPointer(5),
+		}, true
+	case "socialnews":
+		return DiscoveryAgendaCandidate{
+			Source:        source,
+			Query:         fmt.Sprintf("%s discussion launch benchmark", topic),
+			NoveltyClass:  "community_signal",
+			Rationale:     "Community discussion is useful as an early signal, but it should stay shadow-only until the planner policy promotes it.",
+			Confidence:    64,
+			SignalFamily:  "social_news",
+			PreferredMode: "shadow",
+			MaxResults:    intPointer(5),
+		}, true
+	default:
+		return DiscoveryAgendaCandidate{}, false
+	}
+}
+
+func mockDiscoveryAgendaTopic(req DiscoveryAgendaRequest) string {
+	for _, value := range []string{req.CandidateTitle, req.Summary, req.CandidateSummary, req.TopicShard} {
+		value = strings.TrimSpace(value)
+		if value != "" {
+			return truncateWithEllipsis(value, 96)
+		}
+	}
+	return "ai ml direction"
+}
+
+func discoveryAgendaQueryKey(source, query string) string {
+	return strings.ToLower(strings.TrimSpace(source)) + "|" + strings.Join(strings.Fields(strings.ToLower(query)), " ")
+}
+
+func intPointer(value int) *int {
+	copied := value
+	return &copied
 }

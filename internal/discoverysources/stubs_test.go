@@ -13,11 +13,23 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources/huggingface"
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources/paperswithcode"
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources/semanticscholar"
+	"github.com/Hrishnugg/AutoLab/internal/discoverysources/socialnews"
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources/websearch"
 )
 
 func TestWebSearchSourceReturnsNotImplemented(t *testing.T) {
 	source := websearch.NewClient("python3", "", "DuckDuckGo", "", "", time.Second, 5)
+	result, err := source.Discover(context.Background(), discoverysources.DiscoverRequest{})
+	if !errors.Is(err, discoverysources.ErrNotImplemented) {
+		t.Fatalf("expected ErrNotImplemented for %s, got %v", source.Name(), err)
+	}
+	if result.Source != source.Name() {
+		t.Fatalf("expected source name %q, got %q", source.Name(), result.Source)
+	}
+}
+
+func TestSocialNewsSourceReturnsNotImplemented(t *testing.T) {
+	source := socialnews.NewClient("python3", "", "DuckDuckGo", time.Second, 3)
 	result, err := source.Discover(context.Background(), discoverysources.DiscoverRequest{})
 	if !errors.Is(err, discoverysources.ErrNotImplemented) {
 		t.Fatalf("expected ErrNotImplemented for %s, got %v", source.Name(), err)

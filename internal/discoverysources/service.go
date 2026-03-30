@@ -169,6 +169,53 @@ func (s *Service) PlanDefaultTasks(runMode string, overrides DiscoverRequest) ([
 	return out, nil
 }
 
+func (s *Service) EnabledSources() []string {
+	if s == nil {
+		return nil
+	}
+	out := make([]string, 0, len(s.sources))
+	for sourceName := range s.sources {
+		out = append(out, sourceName)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (s *Service) HasSource(sourceName string) bool {
+	if s == nil {
+		return false
+	}
+	_, ok := s.sources[strings.TrimSpace(sourceName)]
+	return ok
+}
+
+func (s *Service) AllowsSource(sourceName string, topicShard string) bool {
+	if s == nil {
+		return false
+	}
+	sourceName = strings.TrimSpace(sourceName)
+	if sourceName == "" {
+		return false
+	}
+	if _, ok := s.sources[sourceName]; !ok {
+		return false
+	}
+	topicShard = strings.TrimSpace(topicShard)
+	if topicShard == "" {
+		return true
+	}
+	for _, shard := range s.topicShards {
+		if shard.Key != topicShard {
+			continue
+		}
+		if len(shard.SourceFilter) == 0 {
+			return true
+		}
+		return shard.SourceFilter[sourceName]
+	}
+	return true
+}
+
 func (s *Service) planTasks(sourceName string, request DiscoverRequest) ([]DiscoveryTask, Source, error) {
 	sourceName = strings.TrimSpace(sourceName)
 	source, ok := s.sources[sourceName]
@@ -362,7 +409,7 @@ func (s *Service) defaultTasksForSource(sourceName string, request DiscoverReque
 	}
 
 	runMode := normalizedRunMode(request.RunMode)
-	if len(s.topicShards) == 0 || runMode == "interactive_web" && sourceName == "websearch" && len(s.topicShards) == 0 {
+	if len(s.topicShards) == 0 || runMode == "interactive_web" && isInteractiveWebSource(sourceName) && len(s.topicShards) == 0 {
 		return []DiscoveryTask{s.discoveryTask(sourceName, request)}
 	}
 
@@ -433,12 +480,12 @@ func buildTopicShards(keys []string) []TopicShard {
 	}
 
 	definitions := map[string]TopicShard{
-		"agents":            {Key: "agents", Query: "agents autonomous reasoning tool use", SourceFilter: map[string]bool{"arxiv": true, "openalex": true, "semanticscholar": true, "paperswithcode": true, "github": true, "huggingface": true, "websearch": true}},
-		"foundation_models": {Key: "foundation_models", Query: "foundation models llm transformer alignment", SourceFilter: map[string]bool{"arxiv": true, "openalex": true, "semanticscholar": true, "paperswithcode": true, "github": true, "huggingface": true, "websearch": true}},
-		"multimodal":        {Key: "multimodal", Query: "multimodal vision audio video", SourceFilter: map[string]bool{"arxiv": true, "openalex": true, "semanticscholar": true, "paperswithcode": true, "github": true, "huggingface": true, "websearch": true}},
-		"ml_systems":        {Key: "ml_systems", Query: "ml systems inference serving optimization", SourceFilter: map[string]bool{"arxiv": true, "openalex": true, "semanticscholar": true, "paperswithcode": true, "github": true, "websearch": true}},
-		"open_source_repos": {Key: "open_source_repos", Query: "open source ai repositories releases frameworks", SourceFilter: map[string]bool{"github": true, "websearch": true}},
-		"model_releases":    {Key: "model_releases", Query: "model releases checkpoints benchmarks", SourceFilter: map[string]bool{"huggingface": true, "websearch": true, "github": true, "openalex": true, "semanticscholar": true, "paperswithcode": true}},
+		"agents":            {Key: "agents", Query: "agents autonomous reasoning tool use", SourceFilter: map[string]bool{"arxiv": true, "openalex": true, "semanticscholar": true, "paperswithcode": true, "github": true, "huggingface": true, "websearch": true, "releasefeeds": true, "socialnews": true}},
+		"foundation_models": {Key: "foundation_models", Query: "foundation models llm transformer alignment", SourceFilter: map[string]bool{"arxiv": true, "openalex": true, "semanticscholar": true, "paperswithcode": true, "github": true, "huggingface": true, "websearch": true, "releasefeeds": true, "socialnews": true}},
+		"multimodal":        {Key: "multimodal", Query: "multimodal vision audio video", SourceFilter: map[string]bool{"arxiv": true, "openalex": true, "semanticscholar": true, "paperswithcode": true, "github": true, "huggingface": true, "websearch": true, "releasefeeds": true, "socialnews": true}},
+		"ml_systems":        {Key: "ml_systems", Query: "ml systems inference serving optimization", SourceFilter: map[string]bool{"arxiv": true, "openalex": true, "semanticscholar": true, "paperswithcode": true, "github": true, "websearch": true, "releasefeeds": true, "socialnews": true}},
+		"open_source_repos": {Key: "open_source_repos", Query: "open source ai repositories releases frameworks", SourceFilter: map[string]bool{"github": true, "websearch": true, "releasefeeds": true, "socialnews": true}},
+		"model_releases":    {Key: "model_releases", Query: "model releases checkpoints benchmarks", SourceFilter: map[string]bool{"huggingface": true, "websearch": true, "github": true, "openalex": true, "semanticscholar": true, "paperswithcode": true, "releasefeeds": true, "socialnews": true}},
 	}
 
 	out := make([]TopicShard, 0, len(keys))
@@ -476,4 +523,13 @@ func aggregateSyncResults(source string, results []SyncResult) SyncResult {
 		aggregated.Errors = append(aggregated.Errors, result.Errors...)
 	}
 	return aggregated
+}
+
+func isInteractiveWebSource(sourceName string) bool {
+	switch strings.TrimSpace(strings.ToLower(sourceName)) {
+	case "websearch", "socialnews":
+		return true
+	default:
+		return false
+	}
 }

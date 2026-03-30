@@ -18,24 +18,24 @@ type DocumentAttachment struct {
 }
 
 type ScoutAnalysisRequest struct {
-	ResearchItemID  string
-	Source          string
-	ScoutKey        string
-	ScoutLabel      string
-	EvaluationMode  string
+	ResearchItemID   string
+	Source           string
+	ScoutKey         string
+	ScoutLabel       string
+	EvaluationMode   string
 	HistoricalCutoff *time.Time
-	TopicShard      string
-	DiscoveryQuery  string
-	Title           string
-	Summary         string
-	Domain          string
-	CanonicalURL    string
-	Tags            []string
-	HasPDFArtifact  bool
-	HasFullText     bool
-	PDF             *DocumentAttachment
-	FullTextSnippet string
-	SourceEvidence  []SourceEvidence
+	TopicShard       string
+	DiscoveryQuery   string
+	Title            string
+	Summary          string
+	Domain           string
+	CanonicalURL     string
+	Tags             []string
+	HasPDFArtifact   bool
+	HasFullText      bool
+	PDF              *DocumentAttachment
+	FullTextSnippet  string
+	SourceEvidence   []SourceEvidence
 }
 
 type SourceEvidence struct {
@@ -199,34 +199,34 @@ type ManifestComposition struct {
 }
 
 type StrategicCouncilRequest struct {
-	SessionKind         string
-	ScopeKind           string
-	ScopeRef            string
-	SeatRole            string
-	PrimaryAxis         string
-	DeliberationStage   string
-	CouncilRound        int
-	ThreadSnapshotJSON  json.RawMessage
+	SessionKind           string
+	ScopeKind             string
+	ScopeRef              string
+	SeatRole              string
+	PrimaryAxis           string
+	DeliberationStage     string
+	CouncilRound          int
+	ThreadSnapshotJSON    json.RawMessage
 	PortfolioSnapshotJSON json.RawMessage
-	AllocationPolicyJSON json.RawMessage
-	RecentSignalsJSON   json.RawMessage
-	WorkingContext      string
-	PriorSessionSummary string
-	PriorVotes          []StrategicVoteContext
+	AllocationPolicyJSON  json.RawMessage
+	RecentSignalsJSON     json.RawMessage
+	WorkingContext        string
+	PriorSessionSummary   string
+	PriorVotes            []StrategicVoteContext
 }
 
 type StrategicVoteContext struct {
-	SeatRole         string             `json:"seat_role"`
-	ModelProvider    string             `json:"model_provider"`
-	ModelName        string             `json:"model_name"`
-	PrimaryAxis      string             `json:"primary_axis"`
-	Recommendation   string             `json:"recommendation"`
-	Confidence       float64            `json:"confidence"`
-	HardVeto         bool               `json:"hard_veto"`
-	Summary          string             `json:"summary"`
-	AxisScores       map[string]float64 `json:"axis_scores"`
-	ProposedActions  StrategicActions   `json:"proposed_actions"`
-	Round            int                `json:"round"`
+	SeatRole        string             `json:"seat_role"`
+	ModelProvider   string             `json:"model_provider"`
+	ModelName       string             `json:"model_name"`
+	PrimaryAxis     string             `json:"primary_axis"`
+	Recommendation  string             `json:"recommendation"`
+	Confidence      float64            `json:"confidence"`
+	HardVeto        bool               `json:"hard_veto"`
+	Summary         string             `json:"summary"`
+	AxisScores      map[string]float64 `json:"axis_scores"`
+	ProposedActions StrategicActions   `json:"proposed_actions"`
+	Round           int                `json:"round"`
 }
 
 type StrategicActions struct {
@@ -277,6 +277,7 @@ func normalizeStrategicReasoning(value any) map[string]any {
 type AnalysisProvider interface {
 	Name() string
 	AnalyzeResearchItem(context.Context, ScoutAnalysisRequest) (ScoutAssessment, error)
+	PlanDiscoveryAgenda(context.Context, DiscoveryAgendaRequest) (DiscoveryAgendaResult, error)
 	DraftProposal(context.Context, ProposalDraftRequest) (ProposalDraft, error)
 	ReviewProposal(context.Context, ProposalReviewRequest) (ProposalReviewResult, error)
 	ComposeManifest(context.Context, ManifestComposeRequest) (ManifestComposition, error)

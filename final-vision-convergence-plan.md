@@ -224,3 +224,5 @@ The next three major backend builds should be:
 3. long-lived Architect thread ownership
 
 That is the shortest route from “strong internal loop” to “system with real strategic agency.”
+
+Build 2 is now effectively in place on `main`, including the hybrid discovery planner, persisted direction plans, and early-signal `releasefeeds`/`socialnews` discovery surfaces. The next system-level step is Build 3.

@@ -267,7 +267,10 @@ Scout discovery is now split conceptually:
 - strong merged directions now create planner-built multi-source follow-up agendas keyed by `direction_key`
 - durable direction watches are exposed at `GET /api/v1/discovery/directions`
 - direction watch detail, recent tasks, and queued/succeeded task summaries are exposed at `GET /api/v1/discovery/directions/{direction_key}`
+- hybrid discovery plans with baseline, generated, and selected candidates are exposed at `GET /api/v1/discovery/directions/{direction_key}/plans` and `GET /api/v1/discovery/plans/{id}`
 - operators can manually set direction watch policy at `POST /api/v1/admin/discovery/directions/{direction_key}/status`
+- provider-backed discovery planning now persists `llm_runs`, generated query candidates, and task linkage for strong revisit directions
+- optional early-signal discovery surfaces now include `releasefeeds` for official lab/framework feeds and `socialnews` for bounded shadow-mode community/news search
 - `POST /api/v1/admin/scout/run` is now a merge-only rerun over already persisted canonical items
 - `GET /api/v1/discovery/batches/{id}`, `GET /api/v1/discovery/tasks`, and `GET /api/v1/scout/evidence` expose the batch/task/evidence layer
 - `GET /api/v1/scout/findings` still shows the downstream merged recommendations that Architect reads

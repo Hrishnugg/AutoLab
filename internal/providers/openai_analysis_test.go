@@ -118,6 +118,134 @@ func TestOpenAIAnalysisProviderAnalyzeResearchItem(t *testing.T) {
 	}
 }
 
+func TestOpenAIAnalysisProviderPlanDiscoveryAgenda(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/responses" {
+			t.Fatalf("unexpected path %s", r.URL.Path)
+		}
+
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatalf("read request body: %v", err)
+		}
+
+		var payload map[string]any
+		if err := json.Unmarshal(body, &payload); err != nil {
+			t.Fatalf("decode request body: %v", err)
+		}
+		if payload["model"] != "gpt-5.4" {
+			t.Fatalf("unexpected model %v", payload["model"])
+		}
+		if payload["max_output_tokens"] != float64(4096) {
+			t.Fatalf("unexpected max_output_tokens %v", payload["max_output_tokens"])
+		}
+		reasoning := payload["reasoning"].(map[string]any)
+		if reasoning["effort"] != "high" {
+			t.Fatalf("unexpected reasoning effort %v", reasoning["effort"])
+		}
+
+		input := payload["input"].([]any)
+		message := input[0].(map[string]any)
+		content := message["content"].([]any)
+		userPart := content[0].(map[string]any)
+		if !strings.Contains(userPart["text"].(string), "Direction key: dir-agent-memory") {
+			t.Fatalf("expected direction key in prompt text, got %q", userPart["text"])
+		}
+		if !strings.Contains(payload["instructions"].(string), DiscoveryAgendaPlannerPromptName) {
+			t.Fatalf("expected planner contract name in instructions, got %q", payload["instructions"])
+		}
+
+		format := payload["text"].(map[string]any)["format"].(map[string]any)
+		if format["type"] != "json_schema" {
+			t.Fatalf("unexpected text format type %v", format["type"])
+		}
+		if format["name"] != "discovery_agenda_plan" {
+			t.Fatalf("unexpected schema name %v", format["name"])
+		}
+		schema := format["schema"].(map[string]any)
+		candidatesSchema := schema["properties"].(map[string]any)["candidates"].(map[string]any)
+		if candidatesSchema["maxItems"] != float64(8) {
+			t.Fatalf("unexpected candidates maxItems %v", candidatesSchema["maxItems"])
+		}
+		candidateProps := candidatesSchema["items"].(map[string]any)["properties"].(map[string]any)
+		noveltyEnum := candidateProps["novelty_class"].(map[string]any)["enum"].([]any)
+		if len(noveltyEnum) != 6 {
+			t.Fatalf("expected 6 novelty classes, got %d", len(noveltyEnum))
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("openai-processing-ms", "210")
+		_, _ = w.Write([]byte(`{
+			"id":"resp_plan",
+			"model":"gpt-5.4",
+			"usage":{"input_tokens":144,"output_tokens":66},
+			"output":[
+				{
+					"type":"message",
+					"content":[
+						{
+							"type":"output_text",
+							"text":"{\"summary\":\"Broaden direction coverage with repo, feed, and community follow-ups.\",\"candidates\":[{\"source\":\"github\",\"query\":\"agent memory implementation benchmark\",\"novelty_class\":\"coverage_gap\",\"rationale\":\"Need implementation corroboration.\",\"confidence\":88,\"signal_family\":\"core\",\"preferred_mode\":\"auto\",\"max_results\":6},{\"source\":\"socialnews\",\"query\":\"agent memory benchmark discussion launch\",\"novelty_class\":\"community_signal\",\"rationale\":\"Track early community reaction in shadow mode.\",\"confidence\":63,\"signal_family\":\"social_news\",\"preferred_mode\":\"shadow\"}]}"
+						}
+					]
+				}
+			]
+		}`))
+	}))
+	defer server.Close()
+
+	provider := NewOpenAIAnalysisProvider("test-key", server.URL, "gpt-5.4", 5*time.Second, OpenAIAnalysisPolicy{
+		ArchitectReasoningEffort: "high",
+		ArchitectMaxOutputTokens: 4096,
+	})
+
+	result, err := provider.PlanDiscoveryAgenda(context.Background(), DiscoveryAgendaRequest{
+		DirectionKey:         "dir-agent-memory",
+		Summary:              "Agent memory benchmark direction",
+		TopicShard:           "agents",
+		CandidateKind:        "paper",
+		CandidateSource:      "openalex",
+		CandidateTitle:       "Agent memory benchmarks",
+		CandidateSummary:     "Benchmark-heavy direction around agent memory quality.",
+		MergedRecommendation: "revisit",
+		PredictedHorizon:     "near_term",
+		StrongestScore:       84,
+		StrongestConfidence:  79,
+		WatchStatus:          "active",
+		MergedCount:          3,
+		SupportSources:       []string{"openalex", "github"},
+		PriorAgendaSources:   []string{"openalex"},
+		EnabledSources:       []string{"github", "openalex", "releasefeeds", "socialnews"},
+		BaselineCandidates: []DiscoveryAgendaCandidate{
+			{Source: "openalex", Query: "agent memory benchmark"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlanDiscoveryAgenda returned error: %v", err)
+	}
+	if result.Summary == "" {
+		t.Fatal("expected non-empty summary")
+	}
+	if len(result.Candidates) != 2 {
+		t.Fatalf("expected 2 candidates, got %d", len(result.Candidates))
+	}
+	if result.Candidates[0].Source != "github" {
+		t.Fatalf("expected normalized github source, got %q", result.Candidates[0].Source)
+	}
+	if result.Candidates[0].MaxResults == nil || *result.Candidates[0].MaxResults != 6 {
+		t.Fatalf("unexpected max_results %#v", result.Candidates[0].MaxResults)
+	}
+	if result.Candidates[1].PreferredMode != "shadow" {
+		t.Fatalf("expected shadow preferred mode, got %q", result.Candidates[1].PreferredMode)
+	}
+	if result.Call == nil {
+		t.Fatal("expected call metadata")
+	}
+	if result.Call.InputTokens != 144 || result.Call.OutputTokens != 66 || result.Call.LatencyMs != 210 {
+		t.Fatalf("unexpected call metadata %#v", result.Call)
+	}
+}
+
 func TestOpenAIAnalysisProviderAPIError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)

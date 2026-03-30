@@ -233,6 +233,13 @@ The codebase currently implements:
 - revisit scans with queue dedupe on `direction_key + topic_shard`
 - planner-built multi-source follow-up agendas for strong merged directions
 - `discovery_direction_watches` for persistent direction planning state and operator watch controls
+- persisted hybrid direction plans with:
+  - deterministic baseline candidates
+  - provider-generated additive candidates
+  - bounded selector policy
+  - task linkage back to plan candidates
+- shared `prompt_versions` and `llm_runs` trace persistence for discovery agenda planning
+- first-class `releasefeeds` for official lab/framework feeds and bounded `socialnews` for early-signal shadow discovery
 - revisit timing that now considers watch history and corroboration breadth
 - direction-level publishing into the discovery board
 - read APIs for:
@@ -241,6 +248,7 @@ The codebase currently implements:
   - scout evidence
   - discovery direction watches
   - discovery direction detail with recent task history and task summaries
+  - discovery direction plans and persisted candidate queries
 
 ## What Is Still Deferred
 
@@ -254,7 +262,7 @@ The current mesh is not the end state.
 - source-specific model routing beyond the default analysis provider
 - deeper corroboration strategy beyond the current one-hop repo/model expansion
 - web search in the automatic background path
-- semantic task planner that proposes new queries from emerging themes
+- more open-ended semantic planning beyond the current bounded hybrid agenda planner
 
 ### Still missing for the final vision
 

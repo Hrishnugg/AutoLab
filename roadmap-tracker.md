@@ -23,6 +23,7 @@ The repository currently has:
 - first-class `discovery_direction_watches` records for persistent direction planning state
 - operator status overrides for direction watches, including manual `paused` and `dismissed` suppression of revisit work
 - direction-detail read APIs for recent discovery-task history and queued/running/succeeded summaries
+- persisted hybrid direction plans with generated candidate queries, execution policy, and task linkage
 - richer revisit cadence policy using watch history and corroboration breadth
 - direction-level Scout publishing into the discovery board
 - first-pass `taste_scores`
@@ -69,7 +70,7 @@ The repository currently has:
 - memory chunking plus retrieval across papers and reports
 - provider-backed Scout/Architect/Reviewer/Council analysis contracts
 - persisted `prompt_versions` and `llm_runs` traces for provider-backed planning calls
-- active multi-source discovery sync for OpenAlex, Semantic Scholar, GitHub, and Hugging Face, plus a benchmark-adjacent papers surface and web-search scaffolding
+- active multi-source discovery sync for OpenAlex, Semantic Scholar, GitHub, Hugging Face, a benchmark-adjacent papers surface, official `releasefeeds`, and bounded `socialnews`
 - mesh read APIs for discovery batches, discovery tasks, and scout evidence
 - live-validated OpenAI + Modal smoke path across the full internal loop
 - internal read APIs for inbox, scout findings, proposals, council votes/escalations, experiments, and manifests
@@ -78,7 +79,7 @@ The repository currently has:
 
 - Practical V1 core-loop progress: about `97-98%`
 - Practical V1 productization/hardening progress: about `84-90%`
-- Final-vision progress: about `74-78%`
+- Final-vision progress: about `76-80%`
 
 Interpretation:
 
@@ -103,8 +104,8 @@ V1 is complete when the system can run a usable internal research loop:
 ### Next Up
 
 1. improve run cost accounting, remote artifact sync, and operator controls
-2. deepen Scout further from the bounded mesh into stronger autonomous query planning
-3. expand Architect into long-lived thread/program ownership
+2. expand Architect into long-lived thread/program ownership
+3. improve operator UX and control surfaces around the new discovery planning layer
 4. wait for the Paper design pass, then implement the internal dashboard for inbox, findings, proposals, experiments, manifests, allocations, and LLM traces
 5. harden the taste system further with richer version comparisons and better outcome sourcing
 
@@ -112,9 +113,9 @@ V1 is complete when the system can run a usable internal research loop:
 
 ### Discovery
 
-- deepen the current planner-driven direction agendas and watchlists into richer query-planning and stronger policy controls
 - expand corroboration beyond papers into repo/model-first discovery
 - deepen Scout publishing and operator visibility over task/evidence state
+- refine the new generative planner with richer evaluation, source policy, and earlier-signal coverage
 
 ### Taste
 
@@ -159,7 +160,7 @@ V1 is complete when the system can run a usable internal research loop:
 
 The final system goes beyond V1 into a continuously running autonomous research lab:
 
-- Scout swarms across Arxiv, web search, GitHub, Hugging Face, Semantic Scholar, and more
+- Scout swarms across Arxiv, web search, GitHub, Hugging Face, Semantic Scholar, official release feeds, bounded social/news search, and more
 - Architect sub-planners owning long-lived research threads
 - Engineer workers running experiments across multiple compute providers
 - Chroniclers continuously summarizing and updating memory
@@ -207,8 +208,8 @@ The final system goes beyond V1 into a continuously running autonomous research 
 The fastest path from here is:
 
 1. improve operator controls, cost accounting, and remote artifact handling
-2. deepen Scout autonomy and query planning on top of the new durable mesh
-3. expand Architect into long-running research program ownership
+2. expand Architect into long-running research program ownership
+3. deepen operator visibility and control surfaces on top of the new Scout planning layer
 4. implement the dashboard once the Paper design is ready
 5. deepen taste version comparisons and outcome sourcing
 6. then add safe self-improvement

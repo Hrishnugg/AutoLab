@@ -116,6 +116,31 @@ func (p *AnthropicAnalysisProvider) AnalyzeResearchItem(ctx context.Context, req
 	}, nil
 }
 
+func (p *AnthropicAnalysisProvider) PlanDiscoveryAgenda(ctx context.Context, req DiscoveryAgendaRequest) (DiscoveryAgendaResult, error) {
+	var output struct {
+		Summary    string                     `json:"summary"`
+		Candidates []DiscoveryAgendaCandidate `json:"candidates"`
+	}
+
+	call, err := p.runStructuredJSON(ctx, anthropicAnalysisRequest{
+		Instructions:    discoveryAgendaPlannerInstructions(),
+		UserText:        buildDiscoveryAgendaInput(req),
+		SchemaName:      "discovery_agenda_plan",
+		Schema:          discoveryAgendaStructuredSchema(),
+		MaxOutputTokens: p.policy.MaxOutputTokens,
+	}, &output)
+	if err != nil {
+		return DiscoveryAgendaResult{}, err
+	}
+
+	result := normalizeDiscoveryAgendaResult(DiscoveryAgendaResult{
+		Summary:    output.Summary,
+		Candidates: output.Candidates,
+		Call:       call,
+	})
+	return result, nil
+}
+
 func (p *AnthropicAnalysisProvider) DraftProposal(ctx context.Context, req ProposalDraftRequest) (ProposalDraft, error) {
 	var output struct {
 		ThreadTitle     string          `json:"thread_title"`

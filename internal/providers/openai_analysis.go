@@ -124,6 +124,32 @@ func (p *OpenAIAnalysisProvider) AnalyzeResearchItem(ctx context.Context, req Sc
 	}, nil
 }
 
+func (p *OpenAIAnalysisProvider) PlanDiscoveryAgenda(ctx context.Context, req DiscoveryAgendaRequest) (DiscoveryAgendaResult, error) {
+	var output struct {
+		Summary    string                     `json:"summary"`
+		Candidates []DiscoveryAgendaCandidate `json:"candidates"`
+	}
+
+	call, err := p.runStructuredJSON(ctx, openAIAnalysisRequest{
+		Instructions:    discoveryAgendaPlannerInstructions(),
+		UserText:        buildDiscoveryAgendaInput(req),
+		SchemaName:      "discovery_agenda_plan",
+		Schema:          discoveryAgendaStructuredSchema(),
+		ReasoningEffort: p.policy.ArchitectReasoningEffort,
+		MaxOutputTokens: p.policy.ArchitectMaxOutputTokens,
+	}, &output)
+	if err != nil {
+		return DiscoveryAgendaResult{}, err
+	}
+
+	result := normalizeDiscoveryAgendaResult(DiscoveryAgendaResult{
+		Summary:    output.Summary,
+		Candidates: output.Candidates,
+		Call:       call,
+	})
+	return result, nil
+}
+
 func (p *OpenAIAnalysisProvider) DraftProposal(ctx context.Context, req ProposalDraftRequest) (ProposalDraft, error) {
 	var output struct {
 		ThreadTitle     string          `json:"thread_title"`
@@ -842,12 +868,12 @@ func manifestStructuredSchema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"summary": map[string]any{"type": "string"},
-			"key_facts": stringArraySchema(),
-			"risks": stringArraySchema(),
-			"open_questions": stringArraySchema(),
+			"summary":          map[string]any{"type": "string"},
+			"key_facts":        stringArraySchema(),
+			"risks":            stringArraySchema(),
+			"open_questions":   stringArraySchema(),
 			"recent_learnings": stringArraySchema(),
-			"next_actions": stringArraySchema(),
+			"next_actions":     stringArraySchema(),
 		},
 		"required":             []string{"summary", "key_facts", "risks", "open_questions", "recent_learnings", "next_actions"},
 		"additionalProperties": false,
@@ -978,11 +1004,11 @@ func strategicReasoningSchema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"summary":            map[string]any{"type": "string"},
-			"thesis":             map[string]any{"type": "string"},
-			"main_tradeoffs":     stringArraySchema(),
-			"action_rationale":   map[string]any{"type": "string"},
-			"blocking_concerns":  stringArraySchema(),
+			"summary":           map[string]any{"type": "string"},
+			"thesis":            map[string]any{"type": "string"},
+			"main_tradeoffs":    stringArraySchema(),
+			"action_rationale":  map[string]any{"type": "string"},
+			"blocking_concerns": stringArraySchema(),
 		},
 		"required":             []string{"summary", "thesis", "main_tradeoffs", "action_rationale", "blocking_concerns"},
 		"additionalProperties": false,

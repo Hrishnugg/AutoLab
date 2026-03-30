@@ -1,0 +1,10 @@
+DROP INDEX IF EXISTS idx_discovery_direction_plan_candidates_linked_task;
+DROP INDEX IF EXISTS idx_discovery_direction_plan_candidates_plan_rank;
+DROP TRIGGER IF EXISTS trg_discovery_direction_plan_candidates_updated_at ON discovery_direction_plan_candidates;
+DROP TABLE IF EXISTS discovery_direction_plan_candidates;
+
+DROP INDEX IF EXISTS idx_discovery_direction_plans_llm_run_id;
+DROP INDEX IF EXISTS idx_discovery_direction_plans_topic_shard_created_at;
+DROP INDEX IF EXISTS idx_discovery_direction_plans_direction_key_created_at;
+DROP TRIGGER IF EXISTS trg_discovery_direction_plans_updated_at ON discovery_direction_plans;
+DROP TABLE IF EXISTS discovery_direction_plans;

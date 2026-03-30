@@ -197,16 +197,19 @@ Turn Scout from a single triage pass into a durable bounded discovery mesh that 
 - durable `discovery_direction_watches` records now persist direction state between merge cycles
 - manual `paused` and `dismissed` watch states now block future planner scheduling and queued revisit execution
 - operators can now inspect a direction watch with recent task history and queued/succeeded task counts
+- hybrid direction plans now persist baseline, generated, and selected candidates with plan/task linkage
+- provider-backed agenda planning now traces `llm_runs` through the shared prompt/version path
 - revisit timing now uses watch history and corroboration breadth instead of only score/confidence thresholds
 - merged Scout decisions now publish direction-level entries into the discovery board
+- optional `releasefeeds` and bounded `socialnews` surfaces now feed early-signal discovery into the mesh
 - Architect and the rest of the lab still consume the existing merged Scout read model
 
 ### Target State
 
-- a stronger planner that proposes follow-up queries from emerging directions
 - broader corroboration beyond papers into repos and models
 - richer direction watchlists and revisit policies
 - deeper Scout publishing into the discovery board
+- planner evaluation and policy tuning on top of the new hybrid generated agenda path
 - eventually source-specific model-routing policy and more autonomous agendas
 
 ### Main Deliverables
@@ -219,6 +222,6 @@ Turn Scout from a single triage pass into a durable bounded discovery mesh that 
 
 ### Open Questions
 
-- When should corroboration expand to repos and models instead of staying paper-first?
-- When should the mesh get a real query planner instead of static `source + topic_shard` roots?
+- How aggressively should `socialnews` move beyond initial shadow mode?
+- How should generated-query quality be measured against the deterministic baseline over time?
 - How much source-specific model routing should be encoded centrally vs delegated to workers?

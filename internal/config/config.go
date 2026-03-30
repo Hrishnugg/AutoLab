@@ -94,9 +94,16 @@ type Config struct {
 	HuggingFaceQuery               string
 	HuggingFaceMaxResults          int
 	HuggingFaceToken               string
+	EnableReleaseFeedsDiscovery    bool
+	ReleaseFeedsHTTPTimeout        time.Duration
+	ReleaseFeedsQuery              string
+	ReleaseFeedsMaxResults         int
 	EnableWebDiscovery             bool
 	WebSearchQuery                 string
 	WebSearchMaxResults            int
+	EnableSocialNewsDiscovery      bool
+	SocialNewsQuery                string
+	SocialNewsMaxResults           int
 	DiscoveryTopicShards           []string
 	BrowserUsePythonBin            string
 	BrowserUseWorkerPath           string
@@ -217,6 +224,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("parse HUGGINGFACE_HTTP_TIMEOUT: %w", err)
 	}
+	releaseFeedsHTTPTimeout, err := time.ParseDuration(envOrDefault("RELEASEFEEDS_HTTP_TIMEOUT", "20s"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse RELEASEFEEDS_HTTP_TIMEOUT: %w", err)
+	}
 
 	arxivMaxResults, err := parsePositiveInt("ARXIV_MAX_RESULTS", 10)
 	if err != nil {
@@ -242,7 +253,15 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	releaseFeedsMaxResults, err := parsePositiveInt("RELEASEFEEDS_MAX_RESULTS", 10)
+	if err != nil {
+		return Config{}, err
+	}
 	webSearchMaxResults, err := parsePositiveInt("WEB_DISCOVERY_MAX_RESULTS", 8)
+	if err != nil {
+		return Config{}, err
+	}
+	socialNewsMaxResults, err := parsePositiveInt("SOCIALNEWS_MAX_RESULTS", 8)
 	if err != nil {
 		return Config{}, err
 	}
@@ -485,9 +504,16 @@ func Load() (Config, error) {
 		HuggingFaceQuery:               envOrDefault("HUGGINGFACE_QUERY", "agent"),
 		HuggingFaceMaxResults:          huggingFaceMaxResults,
 		HuggingFaceToken:               strings.TrimSpace(os.Getenv("HUGGINGFACE_TOKEN")),
+		EnableReleaseFeedsDiscovery:    parseBool("ENABLE_RELEASEFEEDS_DISCOVERY", false),
+		ReleaseFeedsHTTPTimeout:        releaseFeedsHTTPTimeout,
+		ReleaseFeedsQuery:              envOrDefault("RELEASEFEEDS_QUERY", "model release benchmark evaluation launch"),
+		ReleaseFeedsMaxResults:         releaseFeedsMaxResults,
 		EnableWebDiscovery:             parseBool("ENABLE_WEB_DISCOVERY", false),
 		WebSearchQuery:                 envOrDefault("WEB_DISCOVERY_QUERY", "latest ai research releases benchmarks model announcements"),
 		WebSearchMaxResults:            webSearchMaxResults,
+		EnableSocialNewsDiscovery:      parseBool("ENABLE_SOCIALNEWS_DISCOVERY", false),
+		SocialNewsQuery:                envOrDefault("SOCIALNEWS_QUERY", "latest ai release benchmark discussion"),
+		SocialNewsMaxResults:           socialNewsMaxResults,
 		DiscoveryTopicShards:           parseCSV(envOrDefault("DISCOVERY_TOPIC_SHARDS", "agents,foundation_models,multimodal,ml_systems,open_source_repos,model_releases")),
 		BrowserUsePythonBin:            envOrDefault("BROWSER_USE_PYTHON_BIN", "python3"),
 		BrowserUseWorkerPath:           envOrDefault("BROWSER_USE_WORKER_PATH", "workers/browser_use_scout/worker.py"),

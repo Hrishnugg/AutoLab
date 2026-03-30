@@ -18,11 +18,18 @@ const (
 )
 
 type directionAgendaPlan struct {
-	TopicShard string
-	Query      string
-	Delay      time.Duration
-	Tasks      []discoverysources.DiscoveryTask
-	Sources    []string
+	TopicShard          string
+	Query               string
+	Delay               time.Duration
+	Tasks               []discoverysources.DiscoveryTask
+	Sources             []string
+	Summary             string
+	Status              string
+	BaselineCandidates  []directionAgendaCandidate
+	GeneratedCandidates []directionAgendaCandidate
+	SelectedCandidates  []directionAgendaCandidate
+	PromptVersionID     *string
+	LLMRunID            *string
 }
 
 func (s *Service) buildDirectionAgendaPlan(candidate research.ScoutCandidate, merged scout.MergeOutput, evidence []scout.ObservationEvidence, watch *research.DiscoveryDirectionWatch) directionAgendaPlan {
@@ -33,11 +40,14 @@ func (s *Service) buildDirectionAgendaPlan(candidate research.ScoutCandidate, me
 
 	query := firstNonEmpty(merged.DirectionSummary, candidate.Title)
 	plan := directionAgendaPlan{
-		TopicShard: topicShard,
-		Query:      query,
-		Delay:      plannerAgendaDelay(s.config.RevisitDelay, candidate, merged, evidence, watch),
-		Tasks:      make([]discoverysources.DiscoveryTask, 0, 4),
-		Sources:    make([]string, 0, 4),
+		TopicShard:          topicShard,
+		Query:               query,
+		Delay:               plannerAgendaDelay(s.config.RevisitDelay, candidate, merged, evidence, watch),
+		Tasks:               make([]discoverysources.DiscoveryTask, 0, 4),
+		Sources:             make([]string, 0, 4),
+		BaselineCandidates:  make([]directionAgendaCandidate, 0, 4),
+		GeneratedCandidates: make([]directionAgendaCandidate, 0, 4),
+		SelectedCandidates:  make([]directionAgendaCandidate, 0, 4),
 	}
 
 	if s.sources == nil {
@@ -64,9 +74,12 @@ func (s *Service) buildDirectionAgendaPlan(candidate research.ScoutCandidate, me
 			seen[key] = struct{}{}
 			plan.Tasks = append(plan.Tasks, task)
 			plan.Sources = append(plan.Sources, task.Source)
+			plan.BaselineCandidates = append(plan.BaselineCandidates, baselineAgendaCandidateForTask(task, candidate.Kind))
 		}
 	}
 	plan.Sources = orderedUniqueNonEmpty(plan.Sources)
+	plan.Summary = fmt.Sprintf("Templated discovery agenda across %d source surfaces.", len(plan.Sources))
+	plan.Status = "templated_only"
 	return plan
 }
 
@@ -109,6 +122,10 @@ func plannerDiscoverRequest(sourceName string, candidate research.ScoutCandidate
 		request.RunMode = "interactive_web"
 		request.DisableDefaultSince = true
 		request.MaxPages = 3
+	case "socialnews":
+		request.RunMode = "interactive_web"
+		request.DisableDefaultSince = true
+		request.MaxPages = 3
 	case "huggingface":
 		request.DisableDefaultSince = true
 	}
@@ -134,6 +151,12 @@ func plannerQueryForSource(sourceName string, candidate research.ScoutCandidate,
 		return strings.TrimSpace(base + " research paper benchmark")
 	case "websearch":
 		return strings.TrimSpace(base + " benchmark release implementation")
+	case "releasefeeds":
+		return strings.TrimSpace(base + " official release benchmark note")
+	case "socialnews":
+		return strings.TrimSpace(base + " benchmark release discussion")
+	case "paperswithcode":
+		return strings.TrimSpace(base + " benchmark leaderboard task")
 	default:
 		return strings.TrimSpace(base)
 	}
@@ -142,6 +165,12 @@ func plannerQueryForSource(sourceName string, candidate research.ScoutCandidate,
 func plannerMaxResultsForSource(sourceName string) int {
 	switch strings.TrimSpace(sourceName) {
 	case "websearch":
+		return 5
+	case "releasefeeds":
+		return 4
+	case "socialnews":
+		return 4
+	case "paperswithcode":
 		return 5
 	default:
 		return 8

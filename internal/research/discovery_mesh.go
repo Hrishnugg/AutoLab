@@ -110,10 +110,58 @@ type DiscoveryDirectionTaskSummary struct {
 	NextQueuedFor       *time.Time `json:"next_queued_for,omitempty"`
 }
 
+type DiscoveryDirectionPlan struct {
+	ID                    string                            `json:"id"`
+	DirectionKey          string                            `json:"direction_key"`
+	TopicShard            string                            `json:"topic_shard"`
+	PlanMode              string                            `json:"plan_mode"`
+	PlannerSummary        string                            `json:"planner_summary"`
+	PlannerStatus         string                            `json:"planner_status"`
+	PromptVersionID       *string                           `json:"prompt_version_id,omitempty"`
+	LLMRunID              *string                           `json:"llm_run_id,omitempty"`
+	BaselineSnapshotJSON  json.RawMessage                   `json:"baseline_snapshot"`
+	GeneratedSnapshotJSON json.RawMessage                   `json:"generated_snapshot"`
+	SelectedSnapshotJSON  json.RawMessage                   `json:"selected_snapshot"`
+	CreatedAt             time.Time                         `json:"created_at"`
+	UpdatedAt             time.Time                         `json:"updated_at"`
+	Candidates            []DiscoveryDirectionPlanCandidate `json:"candidates,omitempty"`
+}
+
+type DiscoveryDirectionPlanCandidateTaskRef struct {
+	ID           string     `json:"id"`
+	Status       string     `json:"status"`
+	TaskKind     string     `json:"task_kind"`
+	Source       string     `json:"source"`
+	Query        string     `json:"query"`
+	ScheduledFor time.Time  `json:"scheduled_for"`
+	CreatedAt    time.Time  `json:"created_at"`
+	FinishedAt   *time.Time `json:"finished_at,omitempty"`
+}
+
+type DiscoveryDirectionPlanCandidate struct {
+	ID                    string                                  `json:"id"`
+	PlanID                string                                  `json:"plan_id"`
+	Source                string                                  `json:"source"`
+	Query                 string                                  `json:"query"`
+	CandidateOrigin       string                                  `json:"candidate_origin"`
+	NoveltyClass          string                                  `json:"novelty_class"`
+	SignalFamily          string                                  `json:"signal_family"`
+	Rationale             string                                  `json:"rationale"`
+	ModelConfidence       float64                                 `json:"model_confidence"`
+	Rank                  int                                     `json:"rank"`
+	ExecutionMode         string                                  `json:"execution_mode"`
+	SuppressionReason     string                                  `json:"suppression_reason"`
+	LinkedDiscoveryTaskID *string                                 `json:"linked_discovery_task_id,omitempty"`
+	CreatedAt             time.Time                               `json:"created_at"`
+	UpdatedAt             time.Time                               `json:"updated_at"`
+	LinkedTask            *DiscoveryDirectionPlanCandidateTaskRef `json:"linked_task,omitempty"`
+}
+
 type DiscoveryDirectionDetail struct {
 	Watch       DiscoveryDirectionWatch       `json:"watch"`
 	TaskSummary DiscoveryDirectionTaskSummary `json:"task_summary"`
 	RecentTasks []DiscoveryTask               `json:"recent_tasks"`
+	LatestPlan  *DiscoveryDirectionPlan       `json:"latest_plan,omitempty"`
 }
 
 type CreateDiscoveryBatchParams struct {
@@ -225,6 +273,44 @@ type ListDiscoveryDirectionWatchesParams struct {
 type UpdateDiscoveryDirectionWatchStatusParams struct {
 	DirectionKey string
 	Status       string
+}
+
+type CreateDiscoveryDirectionPlanParams struct {
+	DirectionKey          string
+	TopicShard            string
+	PlanMode              string
+	PlannerSummary        string
+	PlannerStatus         string
+	PromptVersionID       *string
+	LLMRunID              *string
+	BaselineSnapshotJSON  json.RawMessage
+	GeneratedSnapshotJSON json.RawMessage
+	SelectedSnapshotJSON  json.RawMessage
+}
+
+type CreateDiscoveryDirectionPlanCandidateParams struct {
+	PlanID                string
+	Source                string
+	Query                 string
+	CandidateOrigin       string
+	NoveltyClass          string
+	SignalFamily          string
+	Rationale             string
+	ModelConfidence       float64
+	Rank                  int
+	ExecutionMode         string
+	SuppressionReason     string
+	LinkedDiscoveryTaskID *string
+}
+
+type ListDiscoveryDirectionPlansParams struct {
+	DirectionKey string
+	Limit        int
+}
+
+type UpdateDiscoveryDirectionPlanCandidateTaskParams struct {
+	CandidateID           string
+	LinkedDiscoveryTaskID *string
 }
 
 func (s *Store) CreateDiscoveryBatch(ctx context.Context, params CreateDiscoveryBatchParams) (DiscoveryBatch, error) {
@@ -836,6 +922,260 @@ func (s *Store) ListDiscoveryTasks(ctx context.Context, params ListDiscoveryTask
 	return out, nil
 }
 
+func (s *Store) CreateDiscoveryDirectionPlan(ctx context.Context, params CreateDiscoveryDirectionPlanParams) (DiscoveryDirectionPlan, error) {
+	if s.db == nil {
+		return DiscoveryDirectionPlan{}, fmt.Errorf("database not configured")
+	}
+	if strings.TrimSpace(params.PlanMode) == "" {
+		params.PlanMode = "hybrid"
+	}
+	if strings.TrimSpace(params.PlannerStatus) == "" {
+		params.PlannerStatus = "planned"
+	}
+
+	var plan DiscoveryDirectionPlan
+	err := scanDiscoveryDirectionPlanRow(s.db.QueryRow(ctx, `
+		INSERT INTO discovery_direction_plans (
+			direction_key,
+			topic_shard,
+			plan_mode,
+			planner_summary,
+			planner_status,
+			prompt_version_id,
+			llm_run_id,
+			baseline_snapshot,
+			generated_snapshot,
+			selected_snapshot
+		) VALUES (
+			$1, $2, $3, $4, $5, $6::uuid, $7::uuid, $8, $9, $10
+		)
+		RETURNING
+			id::text,
+			direction_key,
+			topic_shard,
+			plan_mode,
+			planner_summary,
+			planner_status,
+			CASE WHEN prompt_version_id IS NULL THEN NULL ELSE prompt_version_id::text END,
+			CASE WHEN llm_run_id IS NULL THEN NULL ELSE llm_run_id::text END,
+			baseline_snapshot,
+			generated_snapshot,
+			selected_snapshot,
+			created_at,
+			updated_at
+	`,
+		strings.TrimSpace(params.DirectionKey),
+		strings.TrimSpace(params.TopicShard),
+		strings.TrimSpace(params.PlanMode),
+		strings.TrimSpace(params.PlannerSummary),
+		strings.TrimSpace(params.PlannerStatus),
+		nullableStringPtr(params.PromptVersionID),
+		nullableStringPtr(params.LLMRunID),
+		coalesceJSON(params.BaselineSnapshotJSON, json.RawMessage(`[]`)),
+		coalesceJSON(params.GeneratedSnapshotJSON, json.RawMessage(`[]`)),
+		coalesceJSON(params.SelectedSnapshotJSON, json.RawMessage(`[]`)),
+	), &plan)
+	if err != nil {
+		return DiscoveryDirectionPlan{}, fmt.Errorf("create discovery direction plan: %w", err)
+	}
+
+	return plan, nil
+}
+
+func (s *Store) CreateDiscoveryDirectionPlanCandidate(ctx context.Context, params CreateDiscoveryDirectionPlanCandidateParams) (DiscoveryDirectionPlanCandidate, error) {
+	if s.db == nil {
+		return DiscoveryDirectionPlanCandidate{}, fmt.Errorf("database not configured")
+	}
+	if strings.TrimSpace(params.SignalFamily) == "" {
+		params.SignalFamily = "core"
+	}
+	if strings.TrimSpace(params.ExecutionMode) == "" {
+		params.ExecutionMode = "suppressed"
+	}
+
+	var candidate DiscoveryDirectionPlanCandidate
+	err := scanDiscoveryDirectionPlanCandidateRow(s.db.QueryRow(ctx, `
+		INSERT INTO discovery_direction_plan_candidates (
+			plan_id,
+			source,
+			query,
+			candidate_origin,
+			novelty_class,
+			signal_family,
+			rationale,
+			model_confidence,
+			rank,
+			execution_mode,
+			suppression_reason,
+			linked_discovery_task_id
+		) VALUES (
+			$1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::uuid
+		)
+		RETURNING
+			id::text,
+			plan_id::text,
+			source,
+			query,
+			candidate_origin,
+			novelty_class,
+			signal_family,
+			rationale,
+			model_confidence,
+			rank,
+			execution_mode,
+			suppression_reason,
+			CASE WHEN linked_discovery_task_id IS NULL THEN NULL ELSE linked_discovery_task_id::text END,
+			created_at,
+			updated_at
+	`,
+		strings.TrimSpace(params.PlanID),
+		strings.TrimSpace(params.Source),
+		strings.TrimSpace(params.Query),
+		strings.TrimSpace(params.CandidateOrigin),
+		strings.TrimSpace(params.NoveltyClass),
+		strings.TrimSpace(params.SignalFamily),
+		strings.TrimSpace(params.Rationale),
+		params.ModelConfidence,
+		params.Rank,
+		strings.TrimSpace(params.ExecutionMode),
+		strings.TrimSpace(params.SuppressionReason),
+		nullableStringPtr(params.LinkedDiscoveryTaskID),
+	), &candidate)
+	if err != nil {
+		return DiscoveryDirectionPlanCandidate{}, fmt.Errorf("create discovery direction plan candidate: %w", err)
+	}
+
+	return candidate, nil
+}
+
+func (s *Store) ListDiscoveryDirectionPlans(ctx context.Context, params ListDiscoveryDirectionPlansParams) ([]DiscoveryDirectionPlan, error) {
+	if s.db == nil {
+		return nil, fmt.Errorf("database not configured")
+	}
+	if params.Limit <= 0 {
+		params.Limit = 10
+	}
+
+	rows, err := s.db.Query(ctx, `
+		SELECT
+			id::text,
+			direction_key,
+			topic_shard,
+			plan_mode,
+			planner_summary,
+			planner_status,
+			CASE WHEN prompt_version_id IS NULL THEN NULL ELSE prompt_version_id::text END,
+			CASE WHEN llm_run_id IS NULL THEN NULL ELSE llm_run_id::text END,
+			baseline_snapshot,
+			generated_snapshot,
+			selected_snapshot,
+			created_at,
+			updated_at
+		FROM discovery_direction_plans
+		WHERE direction_key = $1
+		ORDER BY created_at DESC, updated_at DESC
+		LIMIT $2
+	`, strings.TrimSpace(params.DirectionKey), params.Limit)
+	if err != nil {
+		return nil, fmt.Errorf("list discovery direction plans: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]DiscoveryDirectionPlan, 0)
+	for rows.Next() {
+		var plan DiscoveryDirectionPlan
+		if err := scanDiscoveryDirectionPlanRow(rows, &plan); err != nil {
+			return nil, fmt.Errorf("scan discovery direction plan: %w", err)
+		}
+		plan.Candidates, err = s.listDiscoveryDirectionPlanCandidates(ctx, plan.ID)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, plan)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate discovery direction plans: %w", err)
+	}
+
+	return out, nil
+}
+
+func (s *Store) GetDiscoveryDirectionPlan(ctx context.Context, id string) (DiscoveryDirectionPlan, bool, error) {
+	if s.db == nil {
+		return DiscoveryDirectionPlan{}, false, fmt.Errorf("database not configured")
+	}
+
+	var plan DiscoveryDirectionPlan
+	err := scanDiscoveryDirectionPlanRow(s.db.QueryRow(ctx, `
+		SELECT
+			id::text,
+			direction_key,
+			topic_shard,
+			plan_mode,
+			planner_summary,
+			planner_status,
+			CASE WHEN prompt_version_id IS NULL THEN NULL ELSE prompt_version_id::text END,
+			CASE WHEN llm_run_id IS NULL THEN NULL ELSE llm_run_id::text END,
+			baseline_snapshot,
+			generated_snapshot,
+			selected_snapshot,
+			created_at,
+			updated_at
+		FROM discovery_direction_plans
+		WHERE id = $1::uuid
+	`, strings.TrimSpace(id)), &plan)
+	if err != nil {
+		if err == pgx.ErrNoRows {
+			return DiscoveryDirectionPlan{}, false, nil
+		}
+		return DiscoveryDirectionPlan{}, false, fmt.Errorf("get discovery direction plan: %w", err)
+	}
+
+	plan.Candidates, err = s.listDiscoveryDirectionPlanCandidates(ctx, plan.ID)
+	if err != nil {
+		return DiscoveryDirectionPlan{}, false, err
+	}
+
+	return plan, true, nil
+}
+
+func (s *Store) UpdateDiscoveryDirectionPlanCandidateTask(ctx context.Context, params UpdateDiscoveryDirectionPlanCandidateTaskParams) (DiscoveryDirectionPlanCandidate, bool, error) {
+	if s.db == nil {
+		return DiscoveryDirectionPlanCandidate{}, false, fmt.Errorf("database not configured")
+	}
+
+	var candidate DiscoveryDirectionPlanCandidate
+	err := scanDiscoveryDirectionPlanCandidateRow(s.db.QueryRow(ctx, `
+		UPDATE discovery_direction_plan_candidates
+		SET linked_discovery_task_id = $2::uuid
+		WHERE id = $1::uuid
+		RETURNING
+			id::text,
+			plan_id::text,
+			source,
+			query,
+			candidate_origin,
+			novelty_class,
+			signal_family,
+			rationale,
+			model_confidence,
+			rank,
+			execution_mode,
+			suppression_reason,
+			CASE WHEN linked_discovery_task_id IS NULL THEN NULL ELSE linked_discovery_task_id::text END,
+			created_at,
+			updated_at
+	`, strings.TrimSpace(params.CandidateID), nullableStringPtr(params.LinkedDiscoveryTaskID)), &candidate)
+	if err != nil {
+		if err == pgx.ErrNoRows {
+			return DiscoveryDirectionPlanCandidate{}, false, nil
+		}
+		return DiscoveryDirectionPlanCandidate{}, false, fmt.Errorf("update discovery direction plan candidate task: %w", err)
+	}
+
+	return candidate, true, nil
+}
+
 func (s *Store) CreateScoutEvidence(ctx context.Context, params CreateScoutEvidenceParams) (ScoutEvidence, error) {
 	if s.db == nil {
 		return ScoutEvidence{}, fmt.Errorf("database not configured")
@@ -1182,7 +1522,7 @@ func (s *Store) UpsertDiscoveryDirectionWatch(ctx context.Context, params Upsert
 	if s.db == nil {
 		return DiscoveryDirectionWatch{}, fmt.Errorf("database not configured")
 	}
-	if params.MergedCount <= 0 {
+	if params.MergedCount < 0 {
 		params.MergedCount = 1
 	}
 	if params.LastMergedAt.IsZero() {
@@ -1526,6 +1866,21 @@ func (s *Store) UpdateDiscoveryDirectionWatchStatus(ctx context.Context, params 
 	return watch, true, nil
 }
 
+func (s *Store) latestDiscoveryDirectionPlan(ctx context.Context, directionKey string) (*DiscoveryDirectionPlan, error) {
+	plans, err := s.ListDiscoveryDirectionPlans(ctx, ListDiscoveryDirectionPlansParams{
+		DirectionKey: directionKey,
+		Limit:        1,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(plans) == 0 {
+		return nil, nil
+	}
+
+	return &plans[0], nil
+}
+
 func (s *Store) GetDiscoveryDirectionDetail(ctx context.Context, directionKey string, recentTaskLimit int) (DiscoveryDirectionDetail, bool, error) {
 	if s.db == nil {
 		return DiscoveryDirectionDetail{}, false, fmt.Errorf("database not configured")
@@ -1581,9 +1936,152 @@ func (s *Store) GetDiscoveryDirectionDetail(ctx context.Context, directionKey st
 		return DiscoveryDirectionDetail{}, false, err
 	}
 
+	latestPlan, err := s.latestDiscoveryDirectionPlan(ctx, directionKey)
+	if err != nil {
+		return DiscoveryDirectionDetail{}, false, err
+	}
+
 	return DiscoveryDirectionDetail{
 		Watch:       watch,
 		TaskSummary: summary,
 		RecentTasks: recentTasks,
+		LatestPlan:  latestPlan,
 	}, true, nil
+}
+
+func (s *Store) listDiscoveryDirectionPlanCandidates(ctx context.Context, planID string) ([]DiscoveryDirectionPlanCandidate, error) {
+	rows, err := s.db.Query(ctx, `
+		SELECT
+			c.id::text,
+			c.plan_id::text,
+			c.source,
+			c.query,
+			c.candidate_origin,
+			c.novelty_class,
+			c.signal_family,
+			c.rationale,
+			c.model_confidence,
+			c.rank,
+			c.execution_mode,
+			c.suppression_reason,
+			CASE WHEN c.linked_discovery_task_id IS NULL THEN NULL ELSE c.linked_discovery_task_id::text END,
+			c.created_at,
+			c.updated_at,
+			CASE WHEN dt.id IS NULL THEN NULL ELSE dt.id::text END,
+			COALESCE(dt.status, ''),
+			COALESCE(dt.task_kind, ''),
+			COALESCE(dt.source, ''),
+			COALESCE(dt.query, ''),
+			dt.scheduled_for,
+			dt.created_at,
+			dt.finished_at
+		FROM discovery_direction_plan_candidates c
+		LEFT JOIN discovery_tasks dt ON dt.id = c.linked_discovery_task_id
+		WHERE c.plan_id = $1::uuid
+		ORDER BY c.rank ASC, c.created_at ASC, c.updated_at ASC
+	`, strings.TrimSpace(planID))
+	if err != nil {
+		return nil, fmt.Errorf("list discovery direction plan candidates: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]DiscoveryDirectionPlanCandidate, 0)
+	for rows.Next() {
+		var candidate DiscoveryDirectionPlanCandidate
+		var linkedTaskID *string
+		var linkedTaskStatus string
+		var linkedTaskKind string
+		var linkedTaskSource string
+		var linkedTaskQuery string
+		var linkedTaskScheduledFor *time.Time
+		var linkedTaskCreatedAt *time.Time
+		var linkedTaskFinishedAt *time.Time
+		if err := rows.Scan(
+			&candidate.ID,
+			&candidate.PlanID,
+			&candidate.Source,
+			&candidate.Query,
+			&candidate.CandidateOrigin,
+			&candidate.NoveltyClass,
+			&candidate.SignalFamily,
+			&candidate.Rationale,
+			&candidate.ModelConfidence,
+			&candidate.Rank,
+			&candidate.ExecutionMode,
+			&candidate.SuppressionReason,
+			&candidate.LinkedDiscoveryTaskID,
+			&candidate.CreatedAt,
+			&candidate.UpdatedAt,
+			&linkedTaskID,
+			&linkedTaskStatus,
+			&linkedTaskKind,
+			&linkedTaskSource,
+			&linkedTaskQuery,
+			&linkedTaskScheduledFor,
+			&linkedTaskCreatedAt,
+			&linkedTaskFinishedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan discovery direction plan candidate: %w", err)
+		}
+		if linkedTaskID != nil && linkedTaskScheduledFor != nil && linkedTaskCreatedAt != nil {
+			candidate.LinkedTask = &DiscoveryDirectionPlanCandidateTaskRef{
+				ID:           *linkedTaskID,
+				Status:       linkedTaskStatus,
+				TaskKind:     linkedTaskKind,
+				Source:       linkedTaskSource,
+				Query:        linkedTaskQuery,
+				ScheduledFor: linkedTaskScheduledFor.UTC(),
+				CreatedAt:    linkedTaskCreatedAt.UTC(),
+				FinishedAt:   linkedTaskFinishedAt,
+			}
+		}
+		out = append(out, candidate)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate discovery direction plan candidates: %w", err)
+	}
+
+	return out, nil
+}
+
+type discoveryDirectionPlanScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanDiscoveryDirectionPlanRow(scanner discoveryDirectionPlanScanner, plan *DiscoveryDirectionPlan) error {
+	return scanner.Scan(
+		&plan.ID,
+		&plan.DirectionKey,
+		&plan.TopicShard,
+		&plan.PlanMode,
+		&plan.PlannerSummary,
+		&plan.PlannerStatus,
+		&plan.PromptVersionID,
+		&plan.LLMRunID,
+		&plan.BaselineSnapshotJSON,
+		&plan.GeneratedSnapshotJSON,
+		&plan.SelectedSnapshotJSON,
+		&plan.CreatedAt,
+		&plan.UpdatedAt,
+	)
+}
+
+func scanDiscoveryDirectionPlanCandidateRow(scanner discoveryDirectionPlanScanner, candidate *DiscoveryDirectionPlanCandidate) error {
+	return scanner.Scan(
+		&candidate.ID,
+		&candidate.PlanID,
+		&candidate.Source,
+		&candidate.Query,
+		&candidate.CandidateOrigin,
+		&candidate.NoveltyClass,
+		&candidate.SignalFamily,
+		&candidate.Rationale,
+		&candidate.ModelConfidence,
+		&candidate.Rank,
+		&candidate.ExecutionMode,
+		&candidate.SuppressionReason,
+		&candidate.LinkedDiscoveryTaskID,
+		&candidate.CreatedAt,
+		&candidate.UpdatedAt,
+	)
 }

@@ -28,7 +28,9 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources/huggingface"
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources/openalex"
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources/paperswithcode"
+	"github.com/Hrishnugg/AutoLab/internal/discoverysources/releasefeeds"
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources/semanticscholar"
+	"github.com/Hrishnugg/AutoLab/internal/discoverysources/socialnews"
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources/websearch"
 	"github.com/Hrishnugg/AutoLab/internal/engineer"
 	"github.com/Hrishnugg/AutoLab/internal/fulltext"
@@ -239,7 +241,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		discoverySourceService := buildDiscoverySourceSyncer(logger, researchStore, cfg)
 		discoverySourceSyncer = discoverySourceService
 		if discoverySourceService != nil {
-			meshService := discoverymesh.NewService(logger, researchStore, discoverySourceService, scoutService, fullTextHydrator, discoverymesh.Config{}).WithManifestRefresher(manifestRefresher)
+			meshService := discoverymesh.NewService(logger, researchStore, discoverySourceService, scoutService, analysisProvider, fullTextHydrator, discoverymesh.Config{}).WithManifestRefresher(manifestRefresher)
 			discoveryMesh = meshService
 			if err := meshService.RequeueRunningTasks(ctx); err != nil && logger != nil {
 				logger.Error("requeue running discovery mesh tasks", "error", err)
@@ -489,7 +491,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 }
 
 func buildDiscoverySourceSyncer(logger *slog.Logger, researchStore *research.Store, cfg config.Config) *discoverysources.Service {
-	sources := make([]discoverysources.Source, 0, 6)
+	sources := make([]discoverysources.Source, 0, 8)
 	defaultRequests := map[string]discoverysources.DiscoverRequest{}
 
 	if cfg.EnableOpenAlexDiscovery {
@@ -528,6 +530,13 @@ func buildDiscoverySourceSyncer(logger *slog.Logger, researchStore *research.Sto
 			DisableDefaultSince: true,
 		}
 	}
+	if cfg.EnableReleaseFeedsDiscovery {
+		sources = append(sources, releasefeeds.NewClient(cfg.ReleaseFeedsHTTPTimeout))
+		defaultRequests["releasefeeds"] = discoverysources.DiscoverRequest{
+			Query:      cfg.ReleaseFeedsQuery,
+			MaxResults: cfg.ReleaseFeedsMaxResults,
+		}
+	}
 	if cfg.EnableWebDiscovery {
 		sources = append(sources, websearch.NewClient(
 			cfg.BrowserUsePythonBin,
@@ -546,6 +555,23 @@ func buildDiscoverySourceSyncer(logger *slog.Logger, researchStore *research.Sto
 			SearchEngine:        cfg.BrowserUseSearchEngine,
 			AuthProfile:         cfg.BrowserUseAuthProfileDir,
 			AllowlistProfile:    cfg.BrowserUseAllowlistProfilePath,
+			MaxPages:            cfg.BrowserUseMaxPagesPerTask,
+		}
+	}
+	if cfg.EnableSocialNewsDiscovery {
+		sources = append(sources, socialnews.NewClient(
+			cfg.BrowserUsePythonBin,
+			cfg.BrowserUseWorkerPath,
+			cfg.BrowserUseSearchEngine,
+			cfg.BrowserUseTaskTimeout,
+			cfg.BrowserUseMaxPagesPerTask,
+		))
+		defaultRequests["socialnews"] = discoverysources.DiscoverRequest{
+			Query:               cfg.SocialNewsQuery,
+			MaxResults:          cfg.SocialNewsMaxResults,
+			RunMode:             "interactive_web",
+			DisableDefaultSince: true,
+			SearchEngine:        cfg.BrowserUseSearchEngine,
 			MaxPages:            cfg.BrowserUseMaxPagesPerTask,
 		}
 	}
