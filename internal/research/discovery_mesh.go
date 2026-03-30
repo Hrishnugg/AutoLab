@@ -709,11 +709,12 @@ func (s *Store) CompleteDiscoveryTask(ctx context.Context, params CompleteDiscov
 	}
 
 	var batchID string
+	errorText := normalizeDiscoveryTaskError(params.Error)
 	err := s.db.QueryRow(ctx, `
 		UPDATE discovery_tasks
 		SET status = $2,
 			result_payload = $3,
-			error = NULLIF($4, ''),
+			error = $4,
 			finished_at = NOW()
 		WHERE id = $1::uuid
 		RETURNING batch_id::text
@@ -721,13 +722,17 @@ func (s *Store) CompleteDiscoveryTask(ctx context.Context, params CompleteDiscov
 		params.ID,
 		strings.TrimSpace(params.Status),
 		coalesceJSON(params.ResultPayloadJSON, json.RawMessage(`{}`)),
-		params.Error,
+		errorText,
 	).Scan(&batchID)
 	if err != nil {
 		return fmt.Errorf("complete discovery task: %w", err)
 	}
 
 	return s.RefreshDiscoveryBatchSummary(ctx, batchID)
+}
+
+func normalizeDiscoveryTaskError(errorText string) string {
+	return strings.TrimSpace(errorText)
 }
 
 func (s *Store) RequeueRunningDiscoveryTasks(ctx context.Context, taskKinds []string) error {

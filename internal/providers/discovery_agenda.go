@@ -11,6 +11,20 @@ import (
 
 const DiscoveryAgendaPlannerPromptName = "discovery-agenda-planner"
 
+const (
+	discoveryAgendaPromptSourcesLimit       = 12
+	discoveryAgendaPromptRecentTasksLimit   = 6
+	discoveryAgendaPromptFeedHitsLimit      = 4
+	discoveryAgendaPromptBaselineLimit      = 6
+	discoveryAgendaPromptSummaryMaxLen      = 320
+	discoveryAgendaPromptTitleMaxLen        = 160
+	discoveryAgendaPromptQueryMaxLen        = 160
+	discoveryAgendaPromptRationaleMaxLen    = 200
+	discoveryAgendaPromptURLMaxLen          = 200
+	discoveryAgendaPromptFailureMaxLen      = 120
+	discoveryAgendaPromptDirectionKeyMaxLen = 120
+)
+
 type DiscoveryAgendaRequest struct {
 	DirectionKey         string                     `json:"direction_key"`
 	Summary              string                     `json:"summary"`
@@ -83,10 +97,11 @@ type DiscoveryAgendaResult struct {
 }
 
 func discoveryAgendaPlannerInstructions() string {
-	return "You are the discovery-agenda-planner for an autonomous AI/ML research lab. You will receive the merged direction state, watch status, recent discovery task history, latest feed hits, enabled discovery sources, and the deterministic baseline agenda. Generate additive follow-up discovery candidates and return JSON that exactly matches the schema. The output may contain at most 8 candidates. Each candidate must use an enabled source, keep query text concise, set novelty_class to one of coverage_gap, benchmark_check, release_monitor, implementation_followup, corroboration_followup, or community_signal, set signal_family to one of core, release_feed, or social_news, and set preferred_mode to auto or shadow only. Confidence must be a numeric 0-100 score."
+	return "You are the discovery-agenda-planner for an autonomous AI/ML research lab. You will receive the merged direction state, watch status, recent discovery task history, latest feed hits, enabled discovery sources, and the deterministic baseline agenda. Generate additive follow-up discovery candidates and return JSON that exactly matches the schema. The output may contain at most 8 candidates. Each candidate must use an enabled source, keep query text concise, keep rationale brief, set novelty_class to one of coverage_gap, benchmark_check, release_monitor, implementation_followup, corroboration_followup, or community_signal, set signal_family to one of core, release_feed, or social_news, and set preferred_mode to auto or shadow only. Confidence must be a numeric 0-100 score. Always include max_results; use null when no override is needed."
 }
 
 func buildDiscoveryAgendaInput(req DiscoveryAgendaRequest) string {
+	req = compactDiscoveryAgendaRequest(req)
 	return fmt.Sprintf(
 		"Prompt contract: %s\nDirection key: %s\nDirection summary: %s\nTopic shard: %s\nCandidate kind: %s\nCandidate source: %s\nCandidate title: %s\nCandidate summary: %s\nMerged recommendation: %s\nPredicted horizon: %s\nStrongest score: %.2f\nStrongest confidence: %.2f\nWatch status: %s\nMerged count: %d\nSupport sources: %s\nPrior agenda sources: %s\nEnabled discovery sources: %s\nRecent direction task summary:\n%s\nRecent direction tasks:\n%s\nLatest feed hits:\n%s\nCurrent templated baseline candidates:\n%s",
 		DiscoveryAgendaPlannerPromptName,
@@ -111,6 +126,26 @@ func buildDiscoveryAgendaInput(req DiscoveryAgendaRequest) string {
 		marshalDiscoveryAgendaPromptValue(req.LatestFeedHits),
 		marshalDiscoveryAgendaPromptValue(req.BaselineCandidates),
 	)
+}
+
+func compactDiscoveryAgendaRequest(req DiscoveryAgendaRequest) DiscoveryAgendaRequest {
+	req.DirectionKey = compactPromptText(req.DirectionKey, discoveryAgendaPromptDirectionKeyMaxLen)
+	req.Summary = compactPromptText(req.Summary, discoveryAgendaPromptSummaryMaxLen)
+	req.TopicShard = compactPromptText(req.TopicShard, 64)
+	req.CandidateKind = compactPromptText(req.CandidateKind, 64)
+	req.CandidateSource = compactPromptText(req.CandidateSource, 64)
+	req.CandidateTitle = compactPromptText(req.CandidateTitle, discoveryAgendaPromptTitleMaxLen)
+	req.CandidateSummary = compactPromptText(req.CandidateSummary, discoveryAgendaPromptSummaryMaxLen)
+	req.MergedRecommendation = compactPromptText(req.MergedRecommendation, 32)
+	req.PredictedHorizon = compactPromptText(req.PredictedHorizon, 32)
+	req.WatchStatus = compactPromptText(req.WatchStatus, 32)
+	req.SupportSources = limitStrings(sortedStrings(req.SupportSources), discoveryAgendaPromptSourcesLimit)
+	req.PriorAgendaSources = limitStrings(sortedStrings(req.PriorAgendaSources), discoveryAgendaPromptSourcesLimit)
+	req.EnabledSources = limitStrings(sortedStrings(req.EnabledSources), discoveryAgendaPromptSourcesLimit)
+	req.RecentTasks = compactDiscoveryAgendaTasks(req.RecentTasks, discoveryAgendaPromptRecentTasksLimit)
+	req.LatestFeedHits = compactDiscoveryAgendaFeedHits(req.LatestFeedHits, discoveryAgendaPromptFeedHitsLimit)
+	req.BaselineCandidates = compactDiscoveryAgendaCandidates(req.BaselineCandidates, discoveryAgendaPromptBaselineLimit)
+	return req
 }
 
 func discoveryAgendaStructuredSchema() map[string]any {
@@ -139,9 +174,9 @@ func discoveryAgendaCandidatesSchema() map[string]any {
 				"confidence":     scoreSchema(),
 				"signal_family":  map[string]any{"type": "string", "enum": discoveryAgendaSignalFamilies()},
 				"preferred_mode": map[string]any{"type": "string", "enum": []string{"auto", "shadow"}},
-				"max_results":    map[string]any{"type": "integer", "minimum": 1, "maximum": 50},
+				"max_results":    map[string]any{"type": []string{"integer", "null"}, "minimum": 1, "maximum": 50},
 			},
-			"required":             []string{"source", "query", "novelty_class", "rationale", "confidence", "signal_family", "preferred_mode"},
+			"required":             []string{"source", "query", "novelty_class", "rationale", "confidence", "signal_family", "preferred_mode", "max_results"},
 			"additionalProperties": false,
 		},
 	}
@@ -197,6 +232,73 @@ func normalizeDiscoveryAgendaCandidate(candidate DiscoveryAgendaCandidate) Disco
 	return candidate
 }
 
+func compactDiscoveryAgendaTasks(tasks []DiscoveryAgendaTask, limit int) []DiscoveryAgendaTask {
+	if len(tasks) == 0 || limit <= 0 {
+		return nil
+	}
+	if len(tasks) > limit {
+		tasks = tasks[:limit]
+	}
+	out := make([]DiscoveryAgendaTask, 0, len(tasks))
+	for _, task := range tasks {
+		out = append(out, DiscoveryAgendaTask{
+			Source:        compactPromptText(task.Source, 64),
+			Query:         compactPromptText(task.Query, discoveryAgendaPromptQueryMaxLen),
+			Status:        compactPromptText(task.Status, 32),
+			ExecutionMode: compactPromptText(task.ExecutionMode, 32),
+			FailureReason: compactPromptText(task.FailureReason, discoveryAgendaPromptFailureMaxLen),
+			CreatedAt:     task.CreatedAt,
+			UpdatedAt:     task.UpdatedAt,
+		})
+	}
+	return out
+}
+
+func compactDiscoveryAgendaFeedHits(hits []DiscoveryAgendaFeedHit, limit int) []DiscoveryAgendaFeedHit {
+	if len(hits) == 0 || limit <= 0 {
+		return nil
+	}
+	if len(hits) > limit {
+		hits = hits[:limit]
+	}
+	out := make([]DiscoveryAgendaFeedHit, 0, len(hits))
+	for _, hit := range hits {
+		out = append(out, DiscoveryAgendaFeedHit{
+			Source:       compactPromptText(hit.Source, 64),
+			Publisher:    compactPromptText(hit.Publisher, 80),
+			Title:        compactPromptText(hit.Title, discoveryAgendaPromptTitleMaxLen),
+			Summary:      compactPromptText(hit.Summary, discoveryAgendaPromptSummaryMaxLen),
+			CanonicalURL: compactPromptText(hit.CanonicalURL, discoveryAgendaPromptURLMaxLen),
+			PublishedAt:  hit.PublishedAt,
+			Tags:         limitStrings(sortedStrings(hit.Tags), 8),
+		})
+	}
+	return out
+}
+
+func compactDiscoveryAgendaCandidates(candidates []DiscoveryAgendaCandidate, limit int) []DiscoveryAgendaCandidate {
+	if len(candidates) == 0 || limit <= 0 {
+		return nil
+	}
+	if len(candidates) > limit {
+		candidates = candidates[:limit]
+	}
+	out := make([]DiscoveryAgendaCandidate, 0, len(candidates))
+	for _, candidate := range candidates {
+		out = append(out, DiscoveryAgendaCandidate{
+			Source:        compactPromptText(candidate.Source, 64),
+			Query:         compactPromptText(candidate.Query, discoveryAgendaPromptQueryMaxLen),
+			NoveltyClass:  compactPromptText(candidate.NoveltyClass, 48),
+			Rationale:     compactPromptText(candidate.Rationale, discoveryAgendaPromptRationaleMaxLen),
+			Confidence:    candidate.Confidence,
+			SignalFamily:  compactPromptText(candidate.SignalFamily, 32),
+			PreferredMode: compactPromptText(candidate.PreferredMode, 32),
+			MaxResults:    candidate.MaxResults,
+		})
+	}
+	return out
+}
+
 func marshalDiscoveryAgendaPromptValue(value any) string {
 	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
@@ -206,7 +308,40 @@ func marshalDiscoveryAgendaPromptValue(value any) string {
 }
 
 func sortedStrings(values []string) []string {
-	out := append([]string(nil), values...)
+	seen := make(map[string]struct{}, len(values))
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		out = append(out, value)
+	}
 	sort.Strings(out)
 	return out
+}
+
+func limitStrings(values []string, limit int) []string {
+	if len(values) == 0 || limit <= 0 {
+		return nil
+	}
+	if len(values) > limit {
+		values = values[:limit]
+	}
+	return append([]string(nil), values...)
+}
+
+func compactPromptText(value string, maxLen int) string {
+	value = strings.Join(strings.Fields(strings.TrimSpace(value)), " ")
+	if maxLen <= 0 || len(value) <= maxLen {
+		return value
+	}
+	if maxLen <= 3 {
+		return value[:maxLen]
+	}
+	return strings.TrimSpace(value[:maxLen-3]) + "..."
 }

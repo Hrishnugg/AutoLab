@@ -30,9 +30,11 @@ type OpenAIAnalysisPolicy struct {
 	ScoutReasoningEffort     string
 	ArchitectReasoningEffort string
 	ReviewerReasoningEffort  string
+	PlannerReasoningEffort   string
 	ScoutMaxOutputTokens     int
 	ArchitectMaxOutputTokens int
 	ReviewerMaxOutputTokens  int
+	PlannerMaxOutputTokens   int
 }
 
 func NewOpenAIAnalysisProvider(apiKey, baseURL, model string, timeout time.Duration, policy OpenAIAnalysisPolicy) *OpenAIAnalysisProvider {
@@ -130,14 +132,22 @@ func (p *OpenAIAnalysisProvider) PlanDiscoveryAgenda(ctx context.Context, req Di
 		Candidates []DiscoveryAgendaCandidate `json:"candidates"`
 	}
 
-	call, err := p.runStructuredJSON(ctx, openAIAnalysisRequest{
+	plannerRequest := openAIAnalysisRequest{
 		Instructions:    discoveryAgendaPlannerInstructions(),
 		UserText:        buildDiscoveryAgendaInput(req),
 		SchemaName:      "discovery_agenda_plan",
 		Schema:          discoveryAgendaStructuredSchema(),
-		ReasoningEffort: p.policy.ArchitectReasoningEffort,
-		MaxOutputTokens: p.policy.ArchitectMaxOutputTokens,
-	}, &output)
+		ReasoningEffort: p.policy.PlannerReasoningEffort,
+		MaxOutputTokens: p.policy.PlannerMaxOutputTokens,
+	}
+
+	call, err := p.runStructuredJSON(ctx, plannerRequest, &output)
+	if err != nil && isOpenAIPlannerTimeoutError(err) {
+		if fallbackModel := plannerFallbackOpenAIModel(p.model); fallbackModel != "" {
+			plannerRequest.Model = fallbackModel
+			call, err = p.runStructuredJSON(ctx, plannerRequest, &output)
+		}
+	}
 	if err != nil {
 		return DiscoveryAgendaResult{}, err
 	}
@@ -309,6 +319,7 @@ func (p *OpenAIAnalysisProvider) ReviewStrategicCouncil(ctx context.Context, req
 }
 
 type openAIAnalysisRequest struct {
+	Model           string
 	Instructions    string
 	UserText        string
 	Attachment      *DocumentAttachment
@@ -342,8 +353,9 @@ func (p *OpenAIAnalysisProvider) runStructuredJSONAttempt(ctx context.Context, r
 		content = append([]map[string]any{filePart}, content...)
 	}
 
+	modelName := req.modelOrDefault(p.model)
 	body := map[string]any{
-		"model":        p.model,
+		"model":        modelName,
 		"store":        false,
 		"instructions": req.Instructions,
 		"input": []map[string]any{
@@ -364,7 +376,7 @@ func (p *OpenAIAnalysisProvider) runStructuredJSONAttempt(ctx context.Context, r
 	if req.MaxOutputTokens > 0 {
 		body["max_output_tokens"] = req.MaxOutputTokens
 	}
-	if supportsOpenAIReasoningEffort(p.model) {
+	if supportsOpenAIReasoningEffort(modelName) {
 		effort := strings.ToLower(strings.TrimSpace(req.ReasoningEffort))
 		if effort == "" {
 			effort = "medium"
@@ -477,17 +489,45 @@ func (p *OpenAIAnalysisProvider) runStructuredJSONAttempt(ctx context.Context, r
 	return call, nil
 }
 
+func (r openAIAnalysisRequest) modelOrDefault(fallback string) string {
+	model := strings.TrimSpace(r.Model)
+	if model != "" {
+		return model
+	}
+	return strings.TrimSpace(fallback)
+}
+
 func supportsOpenAIReasoningEffort(model string) bool {
 	model = strings.ToLower(strings.TrimSpace(model))
 	return strings.HasPrefix(model, "gpt-5")
+}
+
+func plannerFallbackOpenAIModel(model string) string {
+	model = strings.ToLower(strings.TrimSpace(model))
+	switch {
+	case strings.HasPrefix(model, "gpt-5.4-mini"):
+		return ""
+	case strings.HasPrefix(model, "gpt-5.4"):
+		return "gpt-5.4-mini"
+	case strings.HasPrefix(model, "gpt-5-mini"):
+		return ""
+	case strings.HasPrefix(model, "gpt-5"):
+		return "gpt-5.4-mini"
+	default:
+		return ""
+	}
 }
 
 func normalizeOpenAIAnalysisPolicy(policy OpenAIAnalysisPolicy) OpenAIAnalysisPolicy {
 	policy.ScoutReasoningEffort = normalizedEffort(policy.ScoutReasoningEffort, "medium")
 	policy.ArchitectReasoningEffort = normalizedEffort(policy.ArchitectReasoningEffort, "xhigh")
 	policy.ReviewerReasoningEffort = normalizedEffort(policy.ReviewerReasoningEffort, "xhigh")
+	policy.PlannerReasoningEffort = normalizedEffort(policy.PlannerReasoningEffort, "low")
 	if policy.ScoutMaxOutputTokens <= 0 {
 		policy.ScoutMaxOutputTokens = 6000
+	}
+	if policy.PlannerMaxOutputTokens <= 0 {
+		policy.PlannerMaxOutputTokens = 1200
 	}
 	return policy
 }
@@ -612,6 +652,17 @@ func isRetryableOpenAITransportError(err error) bool {
 	}
 	text := strings.ToLower(err.Error())
 	return strings.Contains(text, "tls handshake timeout") || strings.Contains(text, "connection reset by peer")
+}
+
+func isOpenAIPlannerTimeoutError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isRetryableOpenAITransportError(err) {
+		return true
+	}
+	text := strings.ToLower(err.Error())
+	return strings.Contains(text, "context deadline exceeded") || strings.Contains(text, "client.timeout exceeded while awaiting headers")
 }
 
 func cloneMap(input map[string]any) map[string]any {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -185,7 +186,7 @@ func TestOpenAIAnalysisProviderPlanDiscoveryAgenda(t *testing.T) {
 					"content":[
 						{
 							"type":"output_text",
-							"text":"{\"summary\":\"Broaden direction coverage with repo, feed, and community follow-ups.\",\"candidates\":[{\"source\":\"github\",\"query\":\"agent memory implementation benchmark\",\"novelty_class\":\"coverage_gap\",\"rationale\":\"Need implementation corroboration.\",\"confidence\":88,\"signal_family\":\"core\",\"preferred_mode\":\"auto\",\"max_results\":6},{\"source\":\"socialnews\",\"query\":\"agent memory benchmark discussion launch\",\"novelty_class\":\"community_signal\",\"rationale\":\"Track early community reaction in shadow mode.\",\"confidence\":63,\"signal_family\":\"social_news\",\"preferred_mode\":\"shadow\"}]}"
+							"text":"{\"summary\":\"Broaden direction coverage with repo, feed, and community follow-ups.\",\"candidates\":[{\"source\":\"github\",\"query\":\"agent memory implementation benchmark\",\"novelty_class\":\"coverage_gap\",\"rationale\":\"Need implementation corroboration.\",\"confidence\":88,\"signal_family\":\"core\",\"preferred_mode\":\"auto\",\"max_results\":6},{\"source\":\"socialnews\",\"query\":\"agent memory benchmark discussion launch\",\"novelty_class\":\"community_signal\",\"rationale\":\"Track early community reaction in shadow mode.\",\"confidence\":63,\"signal_family\":\"social_news\",\"preferred_mode\":\"shadow\",\"max_results\":null}]}"
 						}
 					]
 				}
@@ -195,8 +196,8 @@ func TestOpenAIAnalysisProviderPlanDiscoveryAgenda(t *testing.T) {
 	defer server.Close()
 
 	provider := NewOpenAIAnalysisProvider("test-key", server.URL, "gpt-5.4", 5*time.Second, OpenAIAnalysisPolicy{
-		ArchitectReasoningEffort: "high",
-		ArchitectMaxOutputTokens: 4096,
+		PlannerReasoningEffort: "high",
+		PlannerMaxOutputTokens: 4096,
 	})
 
 	result, err := provider.PlanDiscoveryAgenda(context.Background(), DiscoveryAgendaRequest{
@@ -243,6 +244,129 @@ func TestOpenAIAnalysisProviderPlanDiscoveryAgenda(t *testing.T) {
 	}
 	if result.Call.InputTokens != 144 || result.Call.OutputTokens != 66 || result.Call.LatencyMs != 210 {
 		t.Fatalf("unexpected call metadata %#v", result.Call)
+	}
+}
+
+func TestOpenAIAnalysisProviderPlanDiscoveryAgendaUsesPlannerDefaults(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatalf("read request body: %v", err)
+		}
+
+		var payload map[string]any
+		if err := json.Unmarshal(body, &payload); err != nil {
+			t.Fatalf("decode request body: %v", err)
+		}
+		if payload["max_output_tokens"] != float64(1200) {
+			t.Fatalf("expected planner default max_output_tokens 1200, got %v", payload["max_output_tokens"])
+		}
+		reasoning := payload["reasoning"].(map[string]any)
+		if reasoning["effort"] != "low" {
+			t.Fatalf("expected planner default low reasoning, got %v", reasoning["effort"])
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"id":"resp_plan_defaults",
+			"model":"gpt-5.4",
+			"usage":{"input_tokens":50,"output_tokens":20},
+			"output":[
+				{
+					"type":"message",
+					"content":[
+						{
+							"type":"output_text",
+							"text":"{\"summary\":\"Use compact planner defaults.\",\"candidates\":[]}"
+						}
+					]
+				}
+			]
+		}`))
+	}))
+	defer server.Close()
+
+	provider := NewOpenAIAnalysisProvider("test-key", server.URL, "gpt-5.4", 5*time.Second, OpenAIAnalysisPolicy{})
+	_, err := provider.PlanDiscoveryAgenda(context.Background(), DiscoveryAgendaRequest{
+		DirectionKey: "dir-defaults",
+		Summary:      "Default planner request",
+		TopicShard:   "agents",
+	})
+	if err != nil {
+		t.Fatalf("PlanDiscoveryAgenda returned error: %v", err)
+	}
+}
+
+func TestOpenAIAnalysisProviderPlanDiscoveryAgendaFallsBackToPlannerModelOnTimeout(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		requests []string
+	)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatalf("read request body: %v", err)
+		}
+
+		var payload map[string]any
+		if err := json.Unmarshal(body, &payload); err != nil {
+			t.Fatalf("decode request body: %v", err)
+		}
+
+		model := payload["model"].(string)
+		mu.Lock()
+		requests = append(requests, model)
+		mu.Unlock()
+
+		if model == "gpt-5.4" {
+			time.Sleep(40 * time.Millisecond)
+			return
+		}
+		if model != "gpt-5.4-mini" {
+			t.Fatalf("unexpected fallback model %q", model)
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"id":"resp_plan_fallback",
+			"model":"gpt-5.4-mini",
+			"usage":{"input_tokens":80,"output_tokens":30},
+			"output":[
+				{
+					"type":"message",
+					"content":[
+						{
+							"type":"output_text",
+							"text":"{\"summary\":\"Fallback planner succeeded.\",\"candidates\":[]}"
+						}
+					]
+				}
+			]
+		}`))
+	}))
+	defer server.Close()
+
+	provider := NewOpenAIAnalysisProvider("test-key", server.URL, "gpt-5.4", 15*time.Millisecond, OpenAIAnalysisPolicy{})
+	result, err := provider.PlanDiscoveryAgenda(context.Background(), DiscoveryAgendaRequest{
+		DirectionKey: "dir-timeout-fallback",
+		Summary:      "Planner timeout fallback",
+		TopicShard:   "agents",
+	})
+	if err != nil {
+		t.Fatalf("PlanDiscoveryAgenda returned error: %v", err)
+	}
+	if result.Call == nil || result.Call.ModelName != "gpt-5.4-mini" {
+		t.Fatalf("expected fallback model call metadata, got %#v", result.Call)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(requests) != 3 {
+		t.Fatalf("expected 3 requests (2 primary retries + 1 fallback), got %d (%v)", len(requests), requests)
+	}
+	if requests[0] != "gpt-5.4" || requests[1] != "gpt-5.4" || requests[2] != "gpt-5.4-mini" {
+		t.Fatalf("unexpected request sequence %v", requests)
 	}
 }
 

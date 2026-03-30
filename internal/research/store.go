@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -3206,6 +3207,8 @@ func (s *Store) upsertResearchObservation(
 	researchItemID string,
 	params UpsertResearchObservationParams,
 ) error {
+	params.RunMode = normalizeObservationRunMode(params.RunMode)
+
 	_, err := tx.Exec(ctx, `
 		INSERT INTO research_item_observations (
 			research_item_id,
@@ -3273,6 +3276,15 @@ func (s *Store) upsertResearchObservation(
 	}
 
 	return nil
+}
+
+func normalizeObservationRunMode(runMode string) string {
+	switch strings.ToLower(strings.TrimSpace(runMode)) {
+	case "interactive_web":
+		return "interactive_web"
+	default:
+		return "api"
+	}
 }
 
 func (s *Store) upsertSourceDocument(

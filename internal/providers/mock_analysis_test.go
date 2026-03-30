@@ -2,6 +2,7 @@ package providers
 
 import (
 	"context"
+	"strings"
 	"testing"
 )
 
@@ -111,5 +112,74 @@ func TestMockAnalysisProviderPlanDiscoveryAgenda(t *testing.T) {
 	}
 	if result.Call == nil {
 		t.Fatal("expected call metadata")
+	}
+}
+
+func TestBuildDiscoveryAgendaInputCompactsPromptContext(t *testing.T) {
+	longText := strings.Repeat("signal ", 80)
+	req := DiscoveryAgendaRequest{
+		DirectionKey: "dir-agent-memory",
+		Summary:      longText,
+		TopicShard:   "agents",
+		SupportSources: []string{
+			"openalex", "openalex", "github", "releasefeeds", "socialnews", "paperswithcode", "semanticscholar",
+			"websearch", "huggingface", "extra1", "extra2", "extra3", "extra4",
+		},
+		RecentTasks: []DiscoveryAgendaTask{
+			{Source: "openalex", Query: longText, Status: "succeeded"},
+			{Source: "github", Query: longText, Status: "succeeded"},
+			{Source: "releasefeeds", Query: longText, Status: "partial"},
+			{Source: "socialnews", Query: longText, Status: "failed"},
+			{Source: "paperswithcode", Query: longText, Status: "queued"},
+			{Source: "websearch", Query: longText, Status: "queued"},
+			{Source: "huggingface", Query: longText, Status: "queued"},
+		},
+		LatestFeedHits: []DiscoveryAgendaFeedHit{
+			{Source: "releasefeeds", Title: longText},
+			{Source: "releasefeeds", Title: longText},
+			{Source: "releasefeeds", Title: longText},
+			{Source: "releasefeeds", Title: longText},
+			{Source: "releasefeeds", Title: longText},
+		},
+		BaselineCandidates: []DiscoveryAgendaCandidate{
+			{Source: "openalex", Query: longText, Rationale: longText},
+			{Source: "github", Query: longText, Rationale: longText},
+			{Source: "releasefeeds", Query: longText, Rationale: longText},
+			{Source: "socialnews", Query: longText, Rationale: longText},
+			{Source: "paperswithcode", Query: longText, Rationale: longText},
+			{Source: "websearch", Query: longText, Rationale: longText},
+			{Source: "huggingface", Query: longText, Rationale: longText},
+		},
+	}
+
+	compacted := compactDiscoveryAgendaRequest(req)
+	if len(compacted.SupportSources) != discoveryAgendaPromptSourcesLimit {
+		t.Fatalf("expected support sources to be bounded to %d, got %d", discoveryAgendaPromptSourcesLimit, len(compacted.SupportSources))
+	}
+	if len(compacted.RecentTasks) != discoveryAgendaPromptRecentTasksLimit {
+		t.Fatalf("expected recent tasks to be bounded to %d, got %d", discoveryAgendaPromptRecentTasksLimit, len(compacted.RecentTasks))
+	}
+	if len(compacted.LatestFeedHits) != discoveryAgendaPromptFeedHitsLimit {
+		t.Fatalf("expected feed hits to be bounded to %d, got %d", discoveryAgendaPromptFeedHitsLimit, len(compacted.LatestFeedHits))
+	}
+	if len(compacted.BaselineCandidates) != discoveryAgendaPromptBaselineLimit {
+		t.Fatalf("expected baseline candidates to be bounded to %d, got %d", discoveryAgendaPromptBaselineLimit, len(compacted.BaselineCandidates))
+	}
+	if !strings.HasSuffix(compacted.Summary, "...") {
+		t.Fatalf("expected summary to be truncated, got %q", compacted.Summary)
+	}
+
+	prompt := buildDiscoveryAgendaInput(req)
+	if strings.Count(prompt, "\"status\"") != 6 {
+		t.Fatalf("expected recent tasks to be bounded to 6, got prompt %q", prompt)
+	}
+	if strings.Count(prompt, "\"title\"") < 4 || strings.Count(prompt, "\"title\"") > 4 {
+		t.Fatalf("expected feed hits to be bounded to 4, got prompt %q", prompt)
+	}
+	if strings.Count(prompt, "\"rationale\"") != 6 {
+		t.Fatalf("expected baseline candidates to be bounded to 6, got prompt %q", prompt)
+	}
+	if !strings.Contains(prompt, "...") {
+		t.Fatalf("expected long prompt text to be truncated, got %q", prompt)
 	}
 }
