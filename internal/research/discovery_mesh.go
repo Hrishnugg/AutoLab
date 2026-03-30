@@ -202,6 +202,11 @@ type ListDiscoveryDirectionWatchesParams struct {
 	DirectionKey string
 }
 
+type UpdateDiscoveryDirectionWatchStatusParams struct {
+	DirectionKey string
+	Status       string
+}
+
 func (s *Store) CreateDiscoveryBatch(ctx context.Context, params CreateDiscoveryBatchParams) (DiscoveryBatch, error) {
 	if s.db == nil {
 		return DiscoveryBatch{}, fmt.Errorf("database not configured")
@@ -1198,7 +1203,10 @@ func (s *Store) UpsertDiscoveryDirectionWatch(ctx context.Context, params Upsert
 				WHEN EXCLUDED.direction_summary <> '' THEN EXCLUDED.direction_summary
 				ELSE discovery_direction_watches.direction_summary
 			END,
-			status = EXCLUDED.status,
+			status = CASE
+				WHEN discovery_direction_watches.status IN ('paused', 'dismissed') THEN discovery_direction_watches.status
+				ELSE EXCLUDED.status
+			END,
 			lead_research_item_id = COALESCE(EXCLUDED.lead_research_item_id, discovery_direction_watches.lead_research_item_id),
 			lead_source = CASE
 				WHEN EXCLUDED.lead_source <> '' THEN EXCLUDED.lead_source
@@ -1430,4 +1438,69 @@ func (s *Store) ListDiscoveryDirectionWatches(ctx context.Context, params ListDi
 	}
 
 	return out, nil
+}
+
+func (s *Store) UpdateDiscoveryDirectionWatchStatus(ctx context.Context, params UpdateDiscoveryDirectionWatchStatusParams) (DiscoveryDirectionWatch, bool, error) {
+	if s.db == nil {
+		return DiscoveryDirectionWatch{}, false, fmt.Errorf("database not configured")
+	}
+
+	var watch DiscoveryDirectionWatch
+	err := s.db.QueryRow(ctx, `
+		UPDATE discovery_direction_watches
+		SET status = $2,
+			next_scheduled_for = CASE
+				WHEN $2 IN ('paused', 'dismissed') THEN NULL
+				ELSE next_scheduled_for
+			END
+		WHERE direction_key = $1
+		RETURNING
+			direction_key,
+			topic_shard,
+			direction_summary,
+			status,
+			CASE WHEN lead_research_item_id IS NULL THEN NULL ELSE lead_research_item_id::text END,
+			lead_source,
+			strongest_recommendation,
+			strongest_score,
+			strongest_confidence,
+			predicted_horizon_days,
+			merged_count,
+			support_sources,
+			agenda_sources,
+			last_merged_at,
+			last_scheduled_at,
+			next_scheduled_for,
+			metadata,
+			created_at,
+			updated_at
+	`, strings.TrimSpace(params.DirectionKey), strings.TrimSpace(params.Status)).Scan(
+		&watch.DirectionKey,
+		&watch.TopicShard,
+		&watch.DirectionSummary,
+		&watch.Status,
+		&watch.LeadResearchItemID,
+		&watch.LeadSource,
+		&watch.StrongestRecommendation,
+		&watch.StrongestScore,
+		&watch.StrongestConfidence,
+		&watch.PredictedHorizonDays,
+		&watch.MergedCount,
+		&watch.SupportSourcesJSON,
+		&watch.AgendaSourcesJSON,
+		&watch.LastMergedAt,
+		&watch.LastScheduledAt,
+		&watch.NextScheduledFor,
+		&watch.MetadataJSON,
+		&watch.CreatedAt,
+		&watch.UpdatedAt,
+	)
+	if err != nil {
+		if err == pgx.ErrNoRows {
+			return DiscoveryDirectionWatch{}, false, nil
+		}
+		return DiscoveryDirectionWatch{}, false, fmt.Errorf("update discovery direction watch status: %w", err)
+	}
+
+	return watch, true, nil
 }

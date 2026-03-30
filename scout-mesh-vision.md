@@ -149,8 +149,9 @@ A `source_scan` task:
 
 A `corroborate` task:
 
-- runs only for paper items in v1
-- searches alternate paper sources
+- now runs for paper, repo, and model items in the bounded mesh
+- searches alternate sources appropriate to the item type
+- uses source-specific corroboration surfaces for repos and models
 - persists any new observations
 - writes more `scout_evidence`
 - re-enqueues `merge_candidate`
@@ -215,7 +216,7 @@ These are generated at merge time and used for:
 - convergence detection in taste calibration
 - revisit scan scheduling
 
-In v1, there are no separate direction tables or portfolio watchlists yet. That is a deliberate simplification.
+The current mesh now persists separate `discovery_direction_watches` records so direction state, agenda sources, and revisit policy survive across merge cycles. Operators can also manually pause or dismiss a direction to suppress future revisit work.
 
 ## What Is Implemented Now
 
@@ -228,10 +229,14 @@ The codebase currently implements:
 - raw evidence persistence
 - source-scan -> corroborate/hydrate -> merge task flow
 - revisit scans with queue dedupe on `direction_key + topic_shard`
+- planner-built multi-source follow-up agendas for strong merged directions
+- `discovery_direction_watches` for persistent direction planning state and operator watch controls
+- direction-level publishing into the discovery board
 - read APIs for:
   - discovery batches
   - discovery tasks
   - scout evidence
+  - discovery direction watches
 
 ## What Is Still Deferred
 
@@ -243,16 +248,16 @@ The current mesh is not the end state.
 - recursive planners
 - multi-provider Scout seat composition
 - source-specific model routing beyond the default analysis provider
-- generalized corroboration for repos and models
+- deeper corroboration strategy beyond the current one-hop repo/model expansion
 - web search in the automatic background path
 - semantic task planner that proposes new queries from emerging themes
 
 ### Still missing for the final vision
 
-- true planner-generated task agendas
+- deeper semantic planners beyond the current source-templated agendas
 - explicit Scout worker identity and specialization beyond source/shard
 - better revisit cadence policies
-- repo/model corroboration strategies
+- richer repo/model corroboration strategies and benchmark surfaces
 - cross-direction clustering and trend tracking
 - stronger discovery-board publishing from Scout itself
 - richer operator UX over batch/task/evidence state
@@ -261,11 +266,11 @@ The current mesh is not the end state.
 
 The next clean expansions after v1 are:
 
-1. Add direction watchlists as first-class records.
+1. Add stronger operator policy controls on top of the direction watch records.
 2. Add source-specific model/routing policy for scan vs merge vs corroboration work.
-3. Extend corroboration beyond papers into repos and models.
-4. Add a planner that proposes high-value follow-up queries from strong merged directions.
-5. Make Scout publish higher-signal discovery-board entries directly from merge events.
+3. Deepen corroboration quality beyond the current one-hop repo/model expansion.
+4. Add a planner that proposes novel high-value follow-up queries beyond the current source-templated agendas.
+5. Make Scout publish higher-signal discovery-board entries and operator surfaces directly from merge events.
 
 ## Principles To Preserve
 

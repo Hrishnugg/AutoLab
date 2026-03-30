@@ -151,6 +151,47 @@ func TestPauseExperimentReturnsConflictWhenUnsupported(t *testing.T) {
 	}
 }
 
+func TestUpdateDiscoveryDirectionWatchStatusRejectsInvalidStatus(t *testing.T) {
+	handler := NewHandler(
+		testLogger(),
+		nil,
+		nil, nil, nil, nil, nil, research.NewStore(nil),
+		nil, nil, nil, nil,
+		nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil,
+		nil,
+	)
+
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/admin/discovery/directions/dir-1/status", strings.NewReader(`{"status":"unknown"}`))
+	request = request.WithContext(context.WithValue(request.Context(), chi.RouteCtxKey, routeContext("direction_key", "dir-1")))
+	recorder := httptest.NewRecorder()
+
+	handler.UpdateDiscoveryDirectionWatchStatus(recorder, request)
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("expected status 400, got %d", recorder.Code)
+	}
+}
+
+func TestUpdateDiscoveryDirectionWatchStatusRequiresDirectionKey(t *testing.T) {
+	handler := NewHandler(
+		testLogger(),
+		nil,
+		nil, nil, nil, nil, nil, research.NewStore(nil),
+		nil, nil, nil, nil,
+		nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil,
+		nil,
+	)
+
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/admin/discovery/directions//status", strings.NewReader(`{"status":"paused"}`))
+	recorder := httptest.NewRecorder()
+
+	handler.UpdateDiscoveryDirectionWatchStatus(recorder, request)
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("expected status 400, got %d", recorder.Code)
+	}
+}
+
 func routeContext(key, value string) *chi.Context {
 	routeCtx := chi.NewRouteContext()
 	routeCtx.URLParams.Add(key, value)

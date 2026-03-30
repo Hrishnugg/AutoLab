@@ -21,6 +21,7 @@ The repository currently has:
   - extracted `full_text` `source_documents`
 - merged Scout read model with persisted `scout_findings`
 - first-class `discovery_direction_watches` records for persistent direction planning state
+- operator status overrides for direction watches, including manual `paused` and `dismissed` suppression of revisit work
 - direction-level Scout publishing into the discovery board
 - first-pass `taste_scores`
 - taste calibration and backtesting with:

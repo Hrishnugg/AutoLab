@@ -186,6 +186,25 @@ func TestDirectionWatchStatusPromotesStrongDirections(t *testing.T) {
 	}
 }
 
+func TestDirectionWatchBlocksAutomationStatus(t *testing.T) {
+	testCases := []struct {
+		status  string
+		blocked bool
+	}{
+		{status: "paused", blocked: true},
+		{status: "dismissed", blocked: true},
+		{status: " active ", blocked: false},
+		{status: "cooling_off", blocked: false},
+		{status: "", blocked: false},
+	}
+
+	for _, testCase := range testCases {
+		if blocked := directionWatchBlocksAutomationStatus(testCase.status); blocked != testCase.blocked {
+			t.Fatalf("status %q blocked=%t, want %t", testCase.status, blocked, testCase.blocked)
+		}
+	}
+}
+
 type fakeSource struct {
 	name string
 }

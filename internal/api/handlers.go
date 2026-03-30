@@ -714,6 +714,49 @@ func (h *Handler) ListDiscoveryDirectionWatches(w http.ResponseWriter, r *http.R
 	})
 }
 
+func (h *Handler) UpdateDiscoveryDirectionWatchStatus(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "discovery direction watch status")
+		return
+	}
+
+	directionKey := strings.TrimSpace(chi.URLParam(r, "direction_key"))
+	if directionKey == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_direction_key"})
+		return
+	}
+
+	var request struct {
+		Status string `json:"status"`
+	}
+	if !decodeJSONBody(w, r, &request) {
+		return
+	}
+
+	status := normalizeDiscoveryDirectionWatchStatus(request.Status)
+	if !isValidDiscoveryDirectionWatchStatus(status) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_status"})
+		return
+	}
+
+	watch, ok, err := h.research.UpdateDiscoveryDirectionWatchStatus(r.Context(), research.UpdateDiscoveryDirectionWatchStatusParams{
+		DirectionKey: directionKey,
+		Status:       status,
+	})
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "direction_watch_not_found"})
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"watch": watch,
+	})
+}
+
 func (h *Handler) SearchMemory(w http.ResponseWriter, r *http.Request) {
 	if h.memorySearch == nil {
 		notImplemented(w, "memory search")
@@ -2446,6 +2489,19 @@ func parseLimit(r *http.Request) int {
 	}
 
 	return value
+}
+
+func normalizeDiscoveryDirectionWatchStatus(status string) string {
+	return strings.ToLower(strings.TrimSpace(status))
+}
+
+func isValidDiscoveryDirectionWatchStatus(status string) bool {
+	switch normalizeDiscoveryDirectionWatchStatus(status) {
+	case "active", "cooling_off", "paused", "dismissed":
+		return true
+	default:
+		return false
+	}
 }
 
 func (h *Handler) lookupProposalThreadID(ctx context.Context, proposalID string) (string, error) {

@@ -468,6 +468,15 @@ type mergeTaskResult struct {
 }
 
 func (s *Service) executeSourceScanTask(ctx context.Context, task research.DiscoveryTask) (sourceScanTaskResult, string, error) {
+	if blocked, err := s.directionWatchBlocksAutomation(ctx, task.DirectionKey); err != nil {
+		return sourceScanTaskResult{}, "failed", err
+	} else if blocked {
+		return sourceScanTaskResult{
+			Source:     task.Source,
+			TopicShard: task.TopicShard,
+		}, "succeeded", nil
+	}
+
 	var payload sourceScanPayload
 	if len(task.InputPayloadJSON) > 0 {
 		if err := json.Unmarshal(task.InputPayloadJSON, &payload); err != nil {
@@ -912,6 +921,11 @@ func (s *Service) scheduleRevisitIfNeeded(ctx context.Context, candidate researc
 	if merged.Score.FinalScore < s.config.RevisitScoreThreshold || merged.Score.Confidence < s.config.RevisitConfidenceThreshold {
 		return false, nil, nil, nil
 	}
+	if blocked, err := s.directionWatchBlocksAutomation(ctx, merged.DirectionKey); err != nil {
+		return false, nil, nil, err
+	} else if blocked {
+		return false, nil, nil, nil
+	}
 
 	agendaPlan := s.buildDirectionAgendaPlan(candidate, merged, evidence)
 	if len(agendaPlan.Tasks) == 0 {
@@ -975,6 +989,30 @@ func (s *Service) scheduleRevisitIfNeeded(ctx context.Context, candidate researc
 	}
 
 	return true, agendaPlan.Sources, &scheduledFor, nil
+}
+
+func (s *Service) directionWatchBlocksAutomation(ctx context.Context, directionKey string) (bool, error) {
+	if s.research == nil || strings.TrimSpace(directionKey) == "" {
+		return false, nil
+	}
+
+	watch, ok, err := s.research.GetDiscoveryDirectionWatch(ctx, directionKey)
+	if err != nil {
+		return false, fmt.Errorf("get discovery direction watch: %w", err)
+	}
+	if !ok {
+		return false, nil
+	}
+	return directionWatchBlocksAutomationStatus(watch.Status), nil
+}
+
+func directionWatchBlocksAutomationStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "paused", "dismissed":
+		return true
+	default:
+		return false
+	}
 }
 
 func batchResultFromRecord(batch research.DiscoveryBatch, rootTaskCount int) BatchResult {
