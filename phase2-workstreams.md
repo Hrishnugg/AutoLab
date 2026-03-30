@@ -15,7 +15,7 @@ Move from active multi-source sync into source-specialized Scout subagents that 
 ### Current State
 
 - Arxiv ingestion is live.
-- OpenAlex, Semantic Scholar, GitHub, and Hugging Face source sync are live.
+- OpenAlex, Semantic Scholar, GitHub, and Hugging Face source sync are live, plus a benchmark-adjacent papers surface via the public Hugging Face Papers feed.
 - Scout can triage persisted `research_items`.
 - Discovery entries are generated for source sync results.
 - canonicalized `research_item_observations` exist across sources

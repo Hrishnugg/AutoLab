@@ -229,6 +229,7 @@ The codebase currently implements:
 - raw evidence persistence
 - source-scan -> corroborate/hydrate -> merge task flow
 - OpenAlex plus Semantic Scholar paper-search coverage inside the bounded source mesh
+- a benchmark-adjacent public papers surface via Hugging Face Papers, filling the old Papers with Code slot pragmatically
 - revisit scans with queue dedupe on `direction_key + topic_shard`
 - planner-built multi-source follow-up agendas for strong merged directions
 - `discovery_direction_watches` for persistent direction planning state and operator watch controls

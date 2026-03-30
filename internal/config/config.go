@@ -77,6 +77,11 @@ type Config struct {
 	SemanticScholarQuery           string
 	SemanticScholarMaxResults      int
 	SemanticScholarAPIKey          string
+	EnablePapersWithCodeDiscovery  bool
+	PapersWithCodeAPIURL           string
+	PapersWithCodeHTTPTimeout      time.Duration
+	PapersWithCodeQuery            string
+	PapersWithCodeMaxResults       int
 	EnableGitHubDiscovery          bool
 	GitHubAPIURL                   string
 	GitHubHTTPTimeout              time.Duration
@@ -200,6 +205,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("parse SEMANTIC_SCHOLAR_HTTP_TIMEOUT: %w", err)
 	}
+	papersWithCodeHTTPTimeout, err := time.ParseDuration(envOrDefault("PAPERSWITHCODE_HTTP_TIMEOUT", "20s"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse PAPERSWITHCODE_HTTP_TIMEOUT: %w", err)
+	}
 	gitHubHTTPTimeout, err := time.ParseDuration(envOrDefault("GITHUB_HTTP_TIMEOUT", "20s"))
 	if err != nil {
 		return Config{}, fmt.Errorf("parse GITHUB_HTTP_TIMEOUT: %w", err)
@@ -218,6 +227,10 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	semanticScholarMaxResults, err := parsePositiveInt("SEMANTIC_SCHOLAR_MAX_RESULTS", 10)
+	if err != nil {
+		return Config{}, err
+	}
+	papersWithCodeMaxResults, err := parsePositiveInt("PAPERSWITHCODE_MAX_RESULTS", 10)
 	if err != nil {
 		return Config{}, err
 	}
@@ -455,6 +468,11 @@ func Load() (Config, error) {
 		SemanticScholarQuery:           envOrDefault("SEMANTIC_SCHOLAR_QUERY", "artificial intelligence machine learning language model agents multimodal"),
 		SemanticScholarMaxResults:      semanticScholarMaxResults,
 		SemanticScholarAPIKey:          strings.TrimSpace(os.Getenv("SEMANTIC_SCHOLAR_API_KEY")),
+		EnablePapersWithCodeDiscovery:  parseBool("ENABLE_PAPERSWITHCODE_DISCOVERY", false),
+		PapersWithCodeAPIURL:           envOrDefault("PAPERSWITHCODE_API_URL", "https://huggingface.co/papers/trending"),
+		PapersWithCodeHTTPTimeout:      papersWithCodeHTTPTimeout,
+		PapersWithCodeQuery:            envOrDefault("PAPERSWITHCODE_QUERY", "benchmark leaderboard sota evaluation"),
+		PapersWithCodeMaxResults:       papersWithCodeMaxResults,
 		EnableGitHubDiscovery:          parseBool("ENABLE_GITHUB_DISCOVERY", false),
 		GitHubAPIURL:                   envOrDefault("GITHUB_API_URL", "https://api.github.com/search/repositories"),
 		GitHubHTTPTimeout:              gitHubHTTPTimeout,

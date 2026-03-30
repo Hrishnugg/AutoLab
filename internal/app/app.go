@@ -27,6 +27,7 @@ import (
 	githubsource "github.com/Hrishnugg/AutoLab/internal/discoverysources/github"
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources/huggingface"
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources/openalex"
+	"github.com/Hrishnugg/AutoLab/internal/discoverysources/paperswithcode"
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources/semanticscholar"
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources/websearch"
 	"github.com/Hrishnugg/AutoLab/internal/engineer"
@@ -488,7 +489,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 }
 
 func buildDiscoverySourceSyncer(logger *slog.Logger, researchStore *research.Store, cfg config.Config) *discoverysources.Service {
-	sources := make([]discoverysources.Source, 0, 5)
+	sources := make([]discoverysources.Source, 0, 6)
 	defaultRequests := map[string]discoverysources.DiscoverRequest{}
 
 	if cfg.EnableOpenAlexDiscovery {
@@ -503,6 +504,13 @@ func buildDiscoverySourceSyncer(logger *slog.Logger, researchStore *research.Sto
 		defaultRequests["semanticscholar"] = discoverysources.DiscoverRequest{
 			Query:      cfg.SemanticScholarQuery,
 			MaxResults: cfg.SemanticScholarMaxResults,
+		}
+	}
+	if cfg.EnablePapersWithCodeDiscovery {
+		sources = append(sources, paperswithcode.NewClient(cfg.PapersWithCodeAPIURL, cfg.PapersWithCodeHTTPTimeout))
+		defaultRequests["paperswithcode"] = discoverysources.DiscoverRequest{
+			Query:      cfg.PapersWithCodeQuery,
+			MaxResults: cfg.PapersWithCodeMaxResults,
 		}
 	}
 	if cfg.EnableGitHubDiscovery {

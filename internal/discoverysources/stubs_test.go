@@ -11,6 +11,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources"
 	githubsource "github.com/Hrishnugg/AutoLab/internal/discoverysources/github"
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources/huggingface"
+	"github.com/Hrishnugg/AutoLab/internal/discoverysources/paperswithcode"
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources/semanticscholar"
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources/websearch"
 )
@@ -38,6 +39,9 @@ func TestHTTPDiscoverySourcesConstructAndRespond(t *testing.T) {
 		case "/s2":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"data":[]}`))
+		case "/pwc":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(`<div data-target="DailyPapers" data-props="{&quot;dailyPapers&quot;:[]}"></div>`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -47,6 +51,7 @@ func TestHTTPDiscoverySourcesConstructAndRespond(t *testing.T) {
 	sources := []discoverysources.Source{
 		githubsource.NewClient(server.URL+"/github", "", time.Second),
 		huggingface.NewClient(server.URL+"/hf", "", time.Second),
+		paperswithcode.NewClient(server.URL+"/pwc", time.Second),
 		semanticscholar.NewClient(server.URL+"/s2", "", time.Second),
 	}
 
