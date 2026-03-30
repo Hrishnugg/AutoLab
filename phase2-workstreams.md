@@ -196,6 +196,7 @@ Turn Scout from a single triage pass into a durable bounded discovery mesh that 
 - strong merged directions now schedule planner-built multi-source follow-up agendas keyed by `direction_key`
 - durable `discovery_direction_watches` records now persist direction state between merge cycles
 - manual `paused` and `dismissed` watch states now block future planner scheduling and queued revisit execution
+- operators can now inspect a direction watch with recent task history and queued/succeeded task counts
 - merged Scout decisions now publish direction-level entries into the discovery board
 - Architect and the rest of the lab still consume the existing merged Scout read model
 

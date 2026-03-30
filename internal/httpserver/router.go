@@ -29,6 +29,7 @@ func NewRouter(handler *api.Handler, timeout time.Duration) http.Handler {
 		r.Get("/research-items", handler.ListResearchItems)
 		r.Get("/discovery/batches/{id}", handler.GetDiscoveryBatch)
 		r.Get("/discovery/directions", handler.ListDiscoveryDirectionWatches)
+		r.Get("/discovery/directions/{direction_key}", handler.GetDiscoveryDirectionDetail)
 		r.Get("/discovery/tasks", handler.ListDiscoveryTasks)
 		r.Get("/discovery/tasks/{id}", handler.GetDiscoveryTask)
 		r.Get("/scout/findings", handler.ListScoutFindings)

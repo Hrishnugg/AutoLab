@@ -97,6 +97,25 @@ type DiscoveryDirectionWatch struct {
 	UpdatedAt               time.Time       `json:"updated_at"`
 }
 
+type DiscoveryDirectionTaskSummary struct {
+	TotalTasks          int        `json:"total_tasks"`
+	QueuedTasks         int        `json:"queued_tasks"`
+	RunningTasks        int        `json:"running_tasks"`
+	SucceededTasks      int        `json:"succeeded_tasks"`
+	FailedTasks         int        `json:"failed_tasks"`
+	PartialTasks        int        `json:"partial_tasks"`
+	SourceScanTasks     int        `json:"source_scan_tasks"`
+	ActiveSourceScans   int        `json:"active_source_scans"`
+	LatestTaskCreatedAt *time.Time `json:"latest_task_created_at,omitempty"`
+	NextQueuedFor       *time.Time `json:"next_queued_for,omitempty"`
+}
+
+type DiscoveryDirectionDetail struct {
+	Watch       DiscoveryDirectionWatch       `json:"watch"`
+	TaskSummary DiscoveryDirectionTaskSummary `json:"task_summary"`
+	RecentTasks []DiscoveryTask               `json:"recent_tasks"`
+}
+
 type CreateDiscoveryBatchParams struct {
 	TriggerKind     string
 	RootFiltersJSON json.RawMessage
@@ -133,12 +152,13 @@ type CompleteDiscoveryTaskParams struct {
 }
 
 type ListDiscoveryTasksParams struct {
-	Limit      int
-	BatchID    string
-	Status     string
-	TaskKind   string
-	TargetKind string
-	TargetID   string
+	Limit        int
+	BatchID      string
+	Status       string
+	TaskKind     string
+	TargetKind   string
+	TargetID     string
+	DirectionKey string
 }
 
 type ListScoutEvidenceParams struct {
@@ -770,9 +790,10 @@ func (s *Store) ListDiscoveryTasks(ctx context.Context, params ListDiscoveryTask
 		  AND ($3 = '' OR task_kind = $3)
 		  AND ($4 = '' OR target_kind = $4)
 		  AND ($5 = '' OR target_id = $5::uuid)
+		  AND ($6 = '' OR direction_key = $6)
 		ORDER BY created_at DESC
-		LIMIT $6
-	`, strings.TrimSpace(params.BatchID), strings.TrimSpace(params.Status), strings.TrimSpace(params.TaskKind), strings.TrimSpace(params.TargetKind), strings.TrimSpace(params.TargetID), params.Limit)
+		LIMIT $7
+	`, strings.TrimSpace(params.BatchID), strings.TrimSpace(params.Status), strings.TrimSpace(params.TaskKind), strings.TrimSpace(params.TargetKind), strings.TrimSpace(params.TargetID), strings.TrimSpace(params.DirectionKey), params.Limit)
 	if err != nil {
 		return nil, fmt.Errorf("list discovery tasks: %w", err)
 	}
@@ -1503,4 +1524,66 @@ func (s *Store) UpdateDiscoveryDirectionWatchStatus(ctx context.Context, params 
 	}
 
 	return watch, true, nil
+}
+
+func (s *Store) GetDiscoveryDirectionDetail(ctx context.Context, directionKey string, recentTaskLimit int) (DiscoveryDirectionDetail, bool, error) {
+	if s.db == nil {
+		return DiscoveryDirectionDetail{}, false, fmt.Errorf("database not configured")
+	}
+	if recentTaskLimit <= 0 {
+		recentTaskLimit = 10
+	}
+
+	watch, ok, err := s.GetDiscoveryDirectionWatch(ctx, directionKey)
+	if err != nil {
+		return DiscoveryDirectionDetail{}, false, err
+	}
+	if !ok {
+		return DiscoveryDirectionDetail{}, false, nil
+	}
+
+	var summary DiscoveryDirectionTaskSummary
+	err = s.db.QueryRow(ctx, `
+		SELECT
+			COUNT(*)::int,
+			COUNT(*) FILTER (WHERE status = 'queued')::int,
+			COUNT(*) FILTER (WHERE status = 'running')::int,
+			COUNT(*) FILTER (WHERE status = 'succeeded')::int,
+			COUNT(*) FILTER (WHERE status = 'failed')::int,
+			COUNT(*) FILTER (WHERE status = 'partial')::int,
+			COUNT(*) FILTER (WHERE task_kind = 'source_scan')::int,
+			COUNT(*) FILTER (WHERE task_kind = 'source_scan' AND status IN ('queued', 'running'))::int,
+			MAX(created_at),
+			MIN(scheduled_for) FILTER (WHERE status = 'queued')
+		FROM discovery_tasks
+		WHERE direction_key = $1
+	`, strings.TrimSpace(directionKey)).Scan(
+		&summary.TotalTasks,
+		&summary.QueuedTasks,
+		&summary.RunningTasks,
+		&summary.SucceededTasks,
+		&summary.FailedTasks,
+		&summary.PartialTasks,
+		&summary.SourceScanTasks,
+		&summary.ActiveSourceScans,
+		&summary.LatestTaskCreatedAt,
+		&summary.NextQueuedFor,
+	)
+	if err != nil {
+		return DiscoveryDirectionDetail{}, false, fmt.Errorf("get discovery direction task summary: %w", err)
+	}
+
+	recentTasks, err := s.ListDiscoveryTasks(ctx, ListDiscoveryTasksParams{
+		Limit:        recentTaskLimit,
+		DirectionKey: directionKey,
+	})
+	if err != nil {
+		return DiscoveryDirectionDetail{}, false, err
+	}
+
+	return DiscoveryDirectionDetail{
+		Watch:       watch,
+		TaskSummary: summary,
+		RecentTasks: recentTasks,
+	}, true, nil
 }

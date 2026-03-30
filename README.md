@@ -261,6 +261,7 @@ Scout discovery is now split conceptually:
   - `taste_scores`
 - strong merged directions now create planner-built multi-source follow-up agendas keyed by `direction_key`
 - durable direction watches are exposed at `GET /api/v1/discovery/directions`
+- direction watch detail, recent tasks, and queued/succeeded task summaries are exposed at `GET /api/v1/discovery/directions/{direction_key}`
 - operators can manually set direction watch policy at `POST /api/v1/admin/discovery/directions/{direction_key}/status`
 - `POST /api/v1/admin/scout/run` is now a merge-only rerun over already persisted canonical items
 - `GET /api/v1/discovery/batches/{id}`, `GET /api/v1/discovery/tasks`, and `GET /api/v1/scout/evidence` expose the batch/task/evidence layer

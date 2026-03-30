@@ -714,6 +714,33 @@ func (h *Handler) ListDiscoveryDirectionWatches(w http.ResponseWriter, r *http.R
 	})
 }
 
+func (h *Handler) GetDiscoveryDirectionDetail(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "discovery direction detail")
+		return
+	}
+
+	directionKey := strings.TrimSpace(chi.URLParam(r, "direction_key"))
+	if directionKey == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_direction_key"})
+		return
+	}
+
+	detail, ok, err := h.research.GetDiscoveryDirectionDetail(r.Context(), directionKey, parseLimit(r))
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "direction_watch_not_found"})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"direction": detail,
+	})
+}
+
 func (h *Handler) UpdateDiscoveryDirectionWatchStatus(w http.ResponseWriter, r *http.Request) {
 	if h.research == nil {
 		notImplemented(w, "discovery direction watch status")
@@ -1444,12 +1471,13 @@ func (h *Handler) ListDiscoveryTasks(w http.ResponseWriter, r *http.Request) {
 	}
 
 	items, err := h.discoveryMesh.ListTasks(r.Context(), research.ListDiscoveryTasksParams{
-		Limit:      parseLimit(r),
-		BatchID:    strings.TrimSpace(r.URL.Query().Get("batch_id")),
-		Status:     strings.TrimSpace(r.URL.Query().Get("status")),
-		TaskKind:   strings.TrimSpace(r.URL.Query().Get("task_kind")),
-		TargetKind: strings.TrimSpace(r.URL.Query().Get("target_kind")),
-		TargetID:   strings.TrimSpace(r.URL.Query().Get("target_id")),
+		Limit:        parseLimit(r),
+		BatchID:      strings.TrimSpace(r.URL.Query().Get("batch_id")),
+		Status:       strings.TrimSpace(r.URL.Query().Get("status")),
+		TaskKind:     strings.TrimSpace(r.URL.Query().Get("task_kind")),
+		TargetKind:   strings.TrimSpace(r.URL.Query().Get("target_kind")),
+		TargetID:     strings.TrimSpace(r.URL.Query().Get("target_id")),
+		DirectionKey: strings.TrimSpace(r.URL.Query().Get("direction_key")),
 	})
 	if err != nil {
 		h.serverError(w, err)

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Hrishnugg/AutoLab/internal/discoverymesh"
 	"github.com/Hrishnugg/AutoLab/internal/jobs"
 	"github.com/Hrishnugg/AutoLab/internal/providers"
 	"github.com/Hrishnugg/AutoLab/internal/research"
@@ -192,6 +193,26 @@ func TestUpdateDiscoveryDirectionWatchStatusRequiresDirectionKey(t *testing.T) {
 	}
 }
 
+func TestGetDiscoveryDirectionDetailRequiresDirectionKey(t *testing.T) {
+	handler := NewHandler(
+		testLogger(),
+		nil,
+		nil, nil, nil, nil, nil, research.NewStore(nil),
+		nil, nil, nil, nil,
+		nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil,
+		nil,
+	)
+
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/discovery/directions/", nil)
+	recorder := httptest.NewRecorder()
+
+	handler.GetDiscoveryDirectionDetail(recorder, request)
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("expected status 400, got %d", recorder.Code)
+	}
+}
+
 func routeContext(key, value string) *chi.Context {
 	routeCtx := chi.NewRouteContext()
 	routeCtx.URLParams.Add(key, value)
@@ -201,6 +222,49 @@ func routeContext(key, value string) *chi.Context {
 type stubScoutRunner struct {
 	result scout.RunResult
 	err    error
+}
+
+type stubDiscoveryPlanner struct {
+	lastListTasksParams research.ListDiscoveryTasksParams
+	listTasks           []research.DiscoveryTask
+	listTasksErr        error
+}
+
+func (s *stubDiscoveryPlanner) PlanBatch(context.Context, discoverymesh.BatchRequest) (discoverymesh.BatchResult, error) {
+	return discoverymesh.BatchResult{}, nil
+}
+
+func (s *stubDiscoveryPlanner) WaitBatch(context.Context, string) (discoverymesh.BatchResult, error) {
+	return discoverymesh.BatchResult{}, nil
+}
+
+func (s *stubDiscoveryPlanner) RunMerge(context.Context, discoverymesh.MergeRequest) (discoverymesh.MergeResult, error) {
+	return discoverymesh.MergeResult{}, nil
+}
+
+func (s *stubDiscoveryPlanner) ExecuteWorkflowTask(context.Context) (any, error) {
+	return nil, nil
+}
+
+func (s *stubDiscoveryPlanner) GetBatch(context.Context, string) (research.DiscoveryBatch, bool, error) {
+	return research.DiscoveryBatch{}, false, nil
+}
+
+func (s *stubDiscoveryPlanner) ListTasks(_ context.Context, params research.ListDiscoveryTasksParams) ([]research.DiscoveryTask, error) {
+	s.lastListTasksParams = params
+	return s.listTasks, s.listTasksErr
+}
+
+func (s *stubDiscoveryPlanner) GetTask(context.Context, string) (research.DiscoveryTask, bool, error) {
+	return research.DiscoveryTask{}, false, nil
+}
+
+func (s *stubDiscoveryPlanner) ListScoutEvidence(context.Context, research.ListScoutEvidenceParams) ([]research.ScoutEvidence, error) {
+	return nil, nil
+}
+
+func (s *stubDiscoveryPlanner) RequeueRunningTasks(context.Context) error {
+	return nil
 }
 
 func (s stubScoutRunner) Run(context.Context, scout.RunRequest) (scout.RunResult, error) {
@@ -251,6 +315,30 @@ func TestRunScoutReturnsAsyncJob(t *testing.T) {
 			t.Fatalf("job did not finish, last status=%s", job.Status)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestListDiscoveryTasksPassesDirectionKeyFilter(t *testing.T) {
+	planner := &stubDiscoveryPlanner{}
+	handler := NewHandler(
+		testLogger(),
+		nil,
+		nil, nil, nil, planner, nil, nil,
+		nil, nil, nil, nil,
+		nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil,
+		nil,
+	)
+
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/discovery/tasks?direction_key=agents::planner", nil)
+	recorder := httptest.NewRecorder()
+
+	handler.ListDiscoveryTasks(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d", recorder.Code)
+	}
+	if planner.lastListTasksParams.DirectionKey != "agents::planner" {
+		t.Fatalf("expected direction_key filter to be forwarded, got %#v", planner.lastListTasksParams)
 	}
 }
 

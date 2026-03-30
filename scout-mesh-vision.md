@@ -238,6 +238,7 @@ The codebase currently implements:
   - discovery tasks
   - scout evidence
   - discovery direction watches
+  - discovery direction detail with recent task history and task summaries
 
 ## What Is Still Deferred
 
