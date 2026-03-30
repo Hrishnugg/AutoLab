@@ -197,6 +197,7 @@ Turn Scout from a single triage pass into a durable bounded discovery mesh that 
 - durable `discovery_direction_watches` records now persist direction state between merge cycles
 - manual `paused` and `dismissed` watch states now block future planner scheduling and queued revisit execution
 - operators can now inspect a direction watch with recent task history and queued/succeeded task counts
+- revisit timing now uses watch history and corroboration breadth instead of only score/confidence thresholds
 - merged Scout decisions now publish direction-level entries into the discovery board
 - Architect and the rest of the lab still consume the existing merged Scout read model
 

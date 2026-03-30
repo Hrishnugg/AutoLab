@@ -927,7 +927,18 @@ func (s *Service) scheduleRevisitIfNeeded(ctx context.Context, candidate researc
 		return false, nil, nil, nil
 	}
 
-	agendaPlan := s.buildDirectionAgendaPlan(candidate, merged, evidence)
+	var watch *research.DiscoveryDirectionWatch
+	if s.research != nil {
+		existingWatch, ok, err := s.research.GetDiscoveryDirectionWatch(ctx, merged.DirectionKey)
+		if err != nil {
+			return false, nil, nil, err
+		}
+		if ok {
+			watch = &existingWatch
+		}
+	}
+
+	agendaPlan := s.buildDirectionAgendaPlan(candidate, merged, evidence, watch)
 	if len(agendaPlan.Tasks) == 0 {
 		return false, nil, nil, nil
 	}

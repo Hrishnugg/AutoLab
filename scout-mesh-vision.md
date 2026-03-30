@@ -233,6 +233,7 @@ The codebase currently implements:
 - revisit scans with queue dedupe on `direction_key + topic_shard`
 - planner-built multi-source follow-up agendas for strong merged directions
 - `discovery_direction_watches` for persistent direction planning state and operator watch controls
+- revisit timing that now considers watch history and corroboration breadth
 - direction-level publishing into the discovery board
 - read APIs for:
   - discovery batches

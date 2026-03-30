@@ -2,6 +2,7 @@ package discoverymesh
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -24,7 +25,7 @@ type directionAgendaPlan struct {
 	Sources    []string
 }
 
-func (s *Service) buildDirectionAgendaPlan(candidate research.ScoutCandidate, merged scout.MergeOutput, evidence []scout.ObservationEvidence) directionAgendaPlan {
+func (s *Service) buildDirectionAgendaPlan(candidate research.ScoutCandidate, merged scout.MergeOutput, evidence []scout.ObservationEvidence, watch *research.DiscoveryDirectionWatch) directionAgendaPlan {
 	topicShard := primaryTopicShardFromEvidence(evidence)
 	if topicShard == "" {
 		topicShard = "general_ml"
@@ -34,7 +35,7 @@ func (s *Service) buildDirectionAgendaPlan(candidate research.ScoutCandidate, me
 	plan := directionAgendaPlan{
 		TopicShard: topicShard,
 		Query:      query,
-		Delay:      plannerAgendaDelay(s.config.RevisitDelay, candidate, merged, evidence),
+		Delay:      plannerAgendaDelay(s.config.RevisitDelay, candidate, merged, evidence, watch),
 		Tasks:      make([]discoverysources.DiscoveryTask, 0, 4),
 		Sources:    make([]string, 0, 4),
 	}
@@ -44,7 +45,7 @@ func (s *Service) buildDirectionAgendaPlan(candidate research.ScoutCandidate, me
 	}
 
 	seen := make(map[string]struct{}, 4)
-	for _, sourceName := range plannerAgendaSources(candidate, evidence) {
+	for _, sourceName := range plannerAgendaSources(candidate, evidence, watch) {
 		request := plannerDiscoverRequest(sourceName, candidate, merged, topicShard)
 		tasks, err := s.sources.PlanTasks(sourceName, request)
 		if err != nil {
@@ -69,10 +70,13 @@ func (s *Service) buildDirectionAgendaPlan(candidate research.ScoutCandidate, me
 	return plan
 }
 
-func plannerAgendaSources(candidate research.ScoutCandidate, evidence []scout.ObservationEvidence) []string {
-	sources := make([]string, 0, 6)
-	sources = append(sources, supportSourcesFromEvidence(evidence)...)
-	sources = append(sources, candidate.Source)
+func plannerAgendaSources(candidate research.ScoutCandidate, evidence []scout.ObservationEvidence, watch *research.DiscoveryDirectionWatch) []string {
+	sources := make([]string, 0, 8)
+	supportSources := orderedUniqueNonEmpty(append(
+		supportSourcesFromEvidence(evidence),
+		directionWatchSupportSources(watch)...,
+	))
+	hasBroadPaperSignal := plannerPaperSignalBreadth(supportSources) >= 2
 
 	switch strings.TrimSpace(candidate.Kind) {
 	case "repo":
@@ -80,8 +84,15 @@ func plannerAgendaSources(candidate research.ScoutCandidate, evidence []scout.Ob
 	case "model":
 		sources = append(sources, "huggingface", "github", "websearch", "openalex", "semanticscholar")
 	default:
-		sources = append(sources, "semanticscholar", "openalex", "github", "huggingface", "websearch")
+		if hasBroadPaperSignal {
+			sources = append(sources, "github", "websearch", "huggingface", "semanticscholar", "openalex")
+		} else {
+			sources = append(sources, "semanticscholar", "openalex", "github", "huggingface", "websearch")
+		}
 	}
+	sources = append(sources, supportSources...)
+	sources = append(sources, directionWatchAgendaSources(watch)...)
+	sources = append(sources, candidate.Source)
 
 	return orderedUniqueNonEmpty(sources)
 }
@@ -137,7 +148,7 @@ func plannerMaxResultsForSource(sourceName string) int {
 	}
 }
 
-func plannerAgendaDelay(base time.Duration, candidate research.ScoutCandidate, merged scout.MergeOutput, evidence []scout.ObservationEvidence) time.Duration {
+func plannerAgendaDelay(base time.Duration, candidate research.ScoutCandidate, merged scout.MergeOutput, evidence []scout.ObservationEvidence, watch *research.DiscoveryDirectionWatch) time.Duration {
 	if base <= 0 {
 		base = 14 * 24 * time.Hour
 	}
@@ -151,12 +162,33 @@ func plannerAgendaDelay(base time.Duration, candidate research.ScoutCandidate, m
 		delay = time.Duration(float64(delay) * 0.75)
 	}
 
-	sourceCount := len(orderedUniqueNonEmpty(append([]string{candidate.Source}, supportSourcesFromEvidence(evidence)...)))
+	sourceInputs := append([]string{candidate.Source}, supportSourcesFromEvidence(evidence)...)
+	sourceInputs = append(sourceInputs, directionWatchSupportSources(watch)...)
+	sourceCount := len(orderedUniqueNonEmpty(sourceInputs))
 	switch {
+	case sourceCount >= 4:
+		delay = time.Duration(float64(delay) * 0.70)
 	case sourceCount >= 3:
 		delay = time.Duration(float64(delay) * 0.80)
 	case sourceCount <= 1:
 		delay = time.Duration(float64(delay) * 0.90)
+	}
+
+	if watch != nil {
+		switch strings.ToLower(strings.TrimSpace(watch.Status)) {
+		case "active":
+			if watch.MergedCount >= 3 {
+				delay = time.Duration(float64(delay) * 0.85)
+			}
+			if len(directionWatchAgendaSources(watch)) >= 3 {
+				delay = time.Duration(float64(delay) * 0.90)
+			}
+		case "cooling_off":
+			delay = time.Duration(float64(delay) * 1.25)
+		}
+		if !watch.LastMergedAt.IsZero() && time.Since(watch.LastMergedAt) < 72*time.Hour && watch.MergedCount > 1 {
+			delay = time.Duration(float64(delay) * 1.15)
+		}
 	}
 
 	if merged.PredictedHorizonDays > 0 {
@@ -171,6 +203,42 @@ func plannerAgendaDelay(base time.Duration, candidate research.ScoutCandidate, m
 		delay = maxPlannerAgendaDelay
 	}
 	return delay
+}
+
+func plannerPaperSignalBreadth(sources []string) int {
+	count := 0
+	for _, source := range orderedUniqueNonEmpty(sources) {
+		switch strings.TrimSpace(source) {
+		case "arxiv", "openalex", "semanticscholar":
+			count++
+		}
+	}
+	return count
+}
+
+func directionWatchSupportSources(watch *research.DiscoveryDirectionWatch) []string {
+	if watch == nil {
+		return nil
+	}
+	return decodeStringJSONArray(watch.SupportSourcesJSON)
+}
+
+func directionWatchAgendaSources(watch *research.DiscoveryDirectionWatch) []string {
+	if watch == nil {
+		return nil
+	}
+	return decodeStringJSONArray(watch.AgendaSourcesJSON)
+}
+
+func decodeStringJSONArray(raw json.RawMessage) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var values []string
+	if err := json.Unmarshal(raw, &values); err != nil {
+		return nil
+	}
+	return orderedUniqueNonEmpty(values)
 }
 
 func (s *Service) directionWatchStatus(merged scout.MergeOutput) string {

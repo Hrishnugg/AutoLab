@@ -44,6 +44,7 @@ func TestBuildDirectionAgendaPlanExpandsCrossSourceCoverage(t *testing.T) {
 			Source:     "arxiv",
 			TopicShard: "agents",
 		}},
+		nil,
 	)
 
 	if plan.TopicShard != "agents" {
@@ -110,6 +111,7 @@ func TestBuildDirectionAgendaPlanPrefersExecutionSurfacesForModels(t *testing.T)
 			Source:     "huggingface",
 			TopicShard: "model_releases",
 		}},
+		nil,
 	)
 
 	if len(plan.Sources) < 3 {
@@ -141,6 +143,7 @@ func TestPlannerAgendaDelayUsesDirectionUrgency(t *testing.T) {
 			PredictedHorizonDays: 6,
 		},
 		[]scout.ObservationEvidence{{Source: "openalex"}},
+		nil,
 	)
 
 	if delay != 6*24*time.Hour {
@@ -163,6 +166,7 @@ func TestPlannerAgendaDelayAcceleratesExecutionReadyDirections(t *testing.T) {
 			{Source: "github"},
 			{Source: "websearch"},
 		},
+		nil,
 	)
 
 	if delay >= 5*24*time.Hour {
@@ -170,6 +174,100 @@ func TestPlannerAgendaDelayAcceleratesExecutionReadyDirections(t *testing.T) {
 	}
 	if delay < 3*24*time.Hour {
 		t.Fatalf("expected delay clamp to stay above 3 days, got %s", delay)
+	}
+}
+
+func TestPlannerAgendaDelayAcceleratesPersistentActiveDirections(t *testing.T) {
+	candidate := research.ScoutCandidate{
+		Kind:   "paper",
+		Source: "openalex",
+	}
+	merged := scout.MergeOutput{
+		Recommendation: "watch",
+	}
+	evidence := []scout.ObservationEvidence{
+		{Source: "openalex"},
+		{Source: "semanticscholar"},
+		{Source: "github"},
+	}
+	watch := &research.DiscoveryDirectionWatch{
+		Status:             "active",
+		MergedCount:        4,
+		LastMergedAt:       time.Now().UTC().Add(-7 * 24 * time.Hour),
+		AgendaSourcesJSON:  mustJSON([]string{"github", "websearch", "huggingface"}),
+		SupportSourcesJSON: mustJSON([]string{"openalex", "semanticscholar", "github"}),
+	}
+
+	withWatch := plannerAgendaDelay(14*24*time.Hour, candidate, merged, evidence, watch)
+	withoutWatch := plannerAgendaDelay(14*24*time.Hour, candidate, merged, evidence, nil)
+	if withWatch >= withoutWatch {
+		t.Fatalf("expected persistent active watch to accelerate revisit delay, got with_watch=%s without_watch=%s", withWatch, withoutWatch)
+	}
+}
+
+func TestPlannerAgendaDelaySlowsCoolingOffDirections(t *testing.T) {
+	candidate := research.ScoutCandidate{
+		Kind:   "paper",
+		Source: "openalex",
+	}
+	merged := scout.MergeOutput{
+		Recommendation: "watch",
+	}
+	evidence := []scout.ObservationEvidence{{Source: "openalex"}}
+	watch := &research.DiscoveryDirectionWatch{
+		Status:       "cooling_off",
+		MergedCount:  2,
+		LastMergedAt: time.Now().UTC().Add(-10 * 24 * time.Hour),
+	}
+
+	withWatch := plannerAgendaDelay(14*24*time.Hour, candidate, merged, evidence, watch)
+	withoutWatch := plannerAgendaDelay(14*24*time.Hour, candidate, merged, evidence, nil)
+	if withWatch <= withoutWatch {
+		t.Fatalf("expected cooling-off watch to slow revisit delay, got with_watch=%s without_watch=%s", withWatch, withoutWatch)
+	}
+}
+
+func TestBuildDirectionAgendaPlanShiftsPaperDirectionsTowardExecutionSurfacesAfterBroadCorroboration(t *testing.T) {
+	sourceService := discoverysources.NewService(
+		nil,
+		nil,
+		"paper",
+		"ai_ml",
+		[]string{"agents"},
+		nil,
+		fakeSource{name: "semanticscholar"},
+		fakeSource{name: "openalex"},
+		fakeSource{name: "github"},
+		fakeSource{name: "huggingface"},
+		fakeSource{name: "websearch"},
+	)
+	service := NewService(nil, nil, sourceService, nil, nil, Config{})
+
+	plan := service.buildDirectionAgendaPlan(
+		research.ScoutCandidate{
+			ID:      "item-3",
+			Kind:    "paper",
+			Source:  "openalex",
+			Title:   "Planning-Driven Agent Discovery",
+			Summary: "A planner-centered research workflow for agents.",
+		},
+		scout.MergeOutput{
+			DirectionKey:     "agents::planner-driven-agent-discovery",
+			DirectionSummary: "planner-driven agent discovery",
+			Recommendation:   "watch",
+		},
+		[]scout.ObservationEvidence{
+			{Source: "openalex", TopicShard: "agents"},
+			{Source: "semanticscholar", TopicShard: "agents"},
+		},
+		nil,
+	)
+
+	if len(plan.Sources) < 2 {
+		t.Fatalf("expected multiple agenda sources, got %#v", plan.Sources)
+	}
+	if plan.Sources[0] != "github" || plan.Sources[1] != "websearch" {
+		t.Fatalf("expected broad paper corroboration to prioritize execution surfaces, got %#v", plan.Sources)
 	}
 }
 

@@ -23,6 +23,7 @@ The repository currently has:
 - first-class `discovery_direction_watches` records for persistent direction planning state
 - operator status overrides for direction watches, including manual `paused` and `dismissed` suppression of revisit work
 - direction-detail read APIs for recent discovery-task history and queued/running/succeeded summaries
+- richer revisit cadence policy using watch history and corroboration breadth
 - direction-level Scout publishing into the discovery board
 - first-pass `taste_scores`
 - taste calibration and backtesting with:
