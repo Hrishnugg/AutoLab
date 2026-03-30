@@ -14,11 +14,13 @@ The repository currently has:
   - `discovery_tasks`
   - `scout_evidence`
   - one-hop `source_scan`, `corroborate`, `hydrate_paper`, and `merge_candidate` workers
-  - delayed revisit scans keyed by `direction_key + topic_shard`
+  - delayed direction agendas keyed by `direction_key + topic_shard`
+  - planner-built multi-source follow-up batches from strong merged directions
 - PDF hydration into:
   - raw `source_pdf` artifacts
   - extracted `full_text` `source_documents`
 - merged Scout read model with persisted `scout_findings`
+- direction-level Scout publishing into the discovery board
 - first-pass `taste_scores`
 - taste calibration and backtesting with:
   - historical OpenAlex backtest runs kept outside `research_items`
@@ -106,7 +108,7 @@ V1 is complete when the system can run a usable internal research loop:
 
 ### Discovery
 
-- move from the bounded discovery mesh into richer query-planning and direction-watch behavior
+- deepen the current planner-driven direction agendas into richer query-planning and first-class watchlists
 - expand corroboration beyond papers into repo/model-first discovery
 - deepen Scout publishing and operator visibility over task/evidence state
 

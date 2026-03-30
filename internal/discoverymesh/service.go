@@ -826,11 +826,14 @@ func (s *Service) executeMergeTask(ctx context.Context, task research.DiscoveryT
 	}
 
 	out.Recommendation = merged.Recommendation
-	revisitScheduled, err := s.scheduleRevisitIfNeeded(ctx, candidate, merged, mergeInput)
+	revisitScheduled, agendaSources, err := s.scheduleRevisitIfNeeded(ctx, candidate, merged, mergeInput)
 	if err != nil {
 		return out, "failed", err
 	}
 	out.RevisitScheduled = revisitScheduled
+	if err := s.publishMergedDiscoveryEntry(ctx, candidate, merged, mergeInput, revisitScheduled, agendaSources); err != nil && s.logger != nil {
+		s.logger.Error("publish merged scout discovery entry", "research_item_id", candidate.ID, "error", err)
+	}
 	return out, "succeeded", nil
 }
 
@@ -909,76 +912,76 @@ func (s *Service) ensureHydrateTask(ctx context.Context, batchID string, researc
 	return true, nil
 }
 
-func (s *Service) scheduleRevisitIfNeeded(ctx context.Context, candidate research.ScoutCandidate, merged scout.MergeOutput, evidence []scout.ObservationEvidence) (bool, error) {
+func (s *Service) scheduleRevisitIfNeeded(ctx context.Context, candidate research.ScoutCandidate, merged scout.MergeOutput, evidence []scout.ObservationEvidence) (bool, []string, error) {
 	if strings.TrimSpace(merged.DirectionKey) == "" {
-		return false, nil
+		return false, nil, nil
 	}
 	if merged.Score.FinalScore < s.config.RevisitScoreThreshold || merged.Score.Confidence < s.config.RevisitConfidenceThreshold {
-		return false, nil
+		return false, nil, nil
 	}
 
-	topicShard := primaryTopicShardFromEvidence(evidence)
-	if topicShard == "" {
-		topicShard = "general_ml"
+	agendaPlan := s.buildDirectionAgendaPlan(candidate, merged, evidence)
+	if len(agendaPlan.Tasks) == 0 {
+		return false, nil, nil
 	}
-	until := time.Now().UTC().Add(s.config.RevisitDelay)
-	exists, err := s.research.HasQueuedDirectionScan(ctx, merged.DirectionKey, topicShard, until)
+
+	until := time.Now().UTC().Add(agendaPlan.Delay)
+	exists, err := s.research.HasQueuedDirectionScan(ctx, merged.DirectionKey, agendaPlan.TopicShard, until)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if exists {
-		return false, nil
+		return false, agendaPlan.Sources, nil
 	}
 	priority := 90
 	if dispatchPolicy, queuePriority, found, err := s.research.ResearchItemThreadAllocationHint(ctx, candidate.ID); err == nil && found {
 		if dispatchPolicy == "hold" {
-			return false, nil
+			return false, agendaPlan.Sources, nil
 		}
 		if queuePriority > priority {
 			priority = queuePriority
 		}
 	} else if err != nil {
-		return false, err
+		return false, nil, err
 	}
 
 	batch, err := s.research.CreateDiscoveryBatch(ctx, research.CreateDiscoveryBatchParams{
 		TriggerKind: "watch_revisit",
 		RootFiltersJSON: mustJSON(map[string]any{
-			"direction_key": merged.DirectionKey,
-			"topic_shard":   topicShard,
-			"query":         firstNonEmpty(merged.DirectionSummary, candidate.Title),
-			"source":        candidate.Source,
+			"direction_key":       merged.DirectionKey,
+			"direction_summary":   merged.DirectionSummary,
+			"topic_shard":         agendaPlan.TopicShard,
+			"query":               agendaPlan.Query,
+			"source":              candidate.Source,
+			"planner_agenda":      true,
+			"planner_sources":     agendaPlan.Sources,
+			"predicted_horizon":   merged.PredictedHorizonDays,
+			"recommended_delay_h": int(agendaPlan.Delay.Hours()),
 		}),
 	})
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 
 	scheduledFor := until
-	payloadJSON, _ := json.Marshal(sourceScanPayload{
-		Task: discoverysources.DiscoveryTask{
-			Source:     candidate.Source,
-			TopicShard: topicShard,
-			Query:      firstNonEmpty(merged.DirectionSummary, candidate.Title),
-			MaxResults: 5,
-			RunMode:    "api",
-		},
-	})
-	_, err = s.research.CreateDiscoveryTaskWithWorkflow(ctx, research.CreateDiscoveryTaskParams{
-		BatchID:          batch.ID,
-		TaskKind:         "source_scan",
-		Priority:         priority,
-		Source:           candidate.Source,
-		TopicShard:       topicShard,
-		Query:            firstNonEmpty(merged.DirectionSummary, candidate.Title),
-		DirectionKey:     merged.DirectionKey,
-		ScheduledFor:     &scheduledFor,
-		InputPayloadJSON: payloadJSON,
-	})
-	if err != nil {
-		return false, err
+	for _, plannedTask := range agendaPlan.Tasks {
+		payloadJSON, _ := json.Marshal(sourceScanPayload{Task: plannedTask})
+		if _, err := s.research.CreateDiscoveryTaskWithWorkflow(ctx, research.CreateDiscoveryTaskParams{
+			BatchID:          batch.ID,
+			TaskKind:         "source_scan",
+			Priority:         priority,
+			Source:           plannedTask.Source,
+			TopicShard:       plannedTask.TopicShard,
+			Query:            plannedTask.Query,
+			DirectionKey:     merged.DirectionKey,
+			ScheduledFor:     &scheduledFor,
+			InputPayloadJSON: payloadJSON,
+		}); err != nil {
+			return false, nil, err
+		}
 	}
-	return true, nil
+
+	return true, agendaPlan.Sources, nil
 }
 
 func batchResultFromRecord(batch research.DiscoveryBatch, rootTaskCount int) BatchResult {

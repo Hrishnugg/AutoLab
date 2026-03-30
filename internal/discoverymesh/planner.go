@@ -1,0 +1,270 @@
+package discoverymesh
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/Hrishnugg/AutoLab/internal/discoverysources"
+	"github.com/Hrishnugg/AutoLab/internal/research"
+	"github.com/Hrishnugg/AutoLab/internal/scout"
+)
+
+const (
+	minPlannerAgendaDelay = 72 * time.Hour
+	maxPlannerAgendaDelay = 21 * 24 * time.Hour
+)
+
+type directionAgendaPlan struct {
+	TopicShard string
+	Query      string
+	Delay      time.Duration
+	Tasks      []discoverysources.DiscoveryTask
+	Sources    []string
+}
+
+func (s *Service) buildDirectionAgendaPlan(candidate research.ScoutCandidate, merged scout.MergeOutput, evidence []scout.ObservationEvidence) directionAgendaPlan {
+	topicShard := primaryTopicShardFromEvidence(evidence)
+	if topicShard == "" {
+		topicShard = "general_ml"
+	}
+
+	query := firstNonEmpty(merged.DirectionSummary, candidate.Title)
+	plan := directionAgendaPlan{
+		TopicShard: topicShard,
+		Query:      query,
+		Delay:      plannerAgendaDelay(s.config.RevisitDelay, candidate, merged, evidence),
+		Tasks:      make([]discoverysources.DiscoveryTask, 0, 4),
+		Sources:    make([]string, 0, 4),
+	}
+
+	if s.sources == nil {
+		return plan
+	}
+
+	seen := make(map[string]struct{}, 4)
+	for _, sourceName := range plannerAgendaSources(candidate, evidence) {
+		request := plannerDiscoverRequest(sourceName, candidate, merged, topicShard)
+		tasks, err := s.sources.PlanTasks(sourceName, request)
+		if err != nil {
+			continue
+		}
+		for _, task := range tasks {
+			key := strings.Join([]string{
+				strings.TrimSpace(task.Source),
+				strings.TrimSpace(task.TopicShard),
+				strings.TrimSpace(task.Query),
+				strings.TrimSpace(task.RunMode),
+			}, "|")
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			plan.Tasks = append(plan.Tasks, task)
+			plan.Sources = append(plan.Sources, task.Source)
+		}
+	}
+	plan.Sources = orderedUniqueNonEmpty(plan.Sources)
+	return plan
+}
+
+func plannerAgendaSources(candidate research.ScoutCandidate, evidence []scout.ObservationEvidence) []string {
+	sources := make([]string, 0, 6)
+	sources = append(sources, supportSourcesFromEvidence(evidence)...)
+	sources = append(sources, candidate.Source)
+
+	switch strings.TrimSpace(candidate.Kind) {
+	case "repo":
+		sources = append(sources, "github", "websearch", "huggingface", "openalex")
+	case "model":
+		sources = append(sources, "huggingface", "github", "websearch", "openalex")
+	default:
+		sources = append(sources, "openalex", "github", "huggingface", "websearch")
+	}
+
+	return orderedUniqueNonEmpty(sources)
+}
+
+func plannerDiscoverRequest(sourceName string, candidate research.ScoutCandidate, merged scout.MergeOutput, topicShard string) discoverysources.DiscoverRequest {
+	request := discoverysources.DiscoverRequest{
+		Query:      plannerQueryForSource(sourceName, candidate, merged.DirectionSummary),
+		TopicShard: strings.TrimSpace(topicShard),
+		MaxResults: plannerMaxResultsForSource(sourceName),
+	}
+
+	switch strings.TrimSpace(sourceName) {
+	case "websearch":
+		request.RunMode = "interactive_web"
+		request.DisableDefaultSince = true
+		request.MaxPages = 3
+	case "huggingface":
+		request.DisableDefaultSince = true
+	}
+
+	return request
+}
+
+func plannerQueryForSource(sourceName string, candidate research.ScoutCandidate, directionSummary string) string {
+	base := firstNonEmpty(directionSummary, candidate.Title)
+	switch strings.TrimSpace(sourceName) {
+	case "github":
+		switch strings.TrimSpace(candidate.Kind) {
+		case "model":
+			return strings.TrimSpace(base + " inference repo implementation benchmark")
+		default:
+			return strings.TrimSpace(base + " open source repo implementation benchmark")
+		}
+	case "huggingface":
+		return strings.TrimSpace(base + " model release checkpoint benchmark")
+	case "openalex":
+		return strings.TrimSpace(base + " research paper benchmark")
+	case "websearch":
+		return strings.TrimSpace(base + " benchmark release implementation")
+	default:
+		return strings.TrimSpace(base)
+	}
+}
+
+func plannerMaxResultsForSource(sourceName string) int {
+	switch strings.TrimSpace(sourceName) {
+	case "websearch":
+		return 5
+	default:
+		return 8
+	}
+}
+
+func plannerAgendaDelay(base time.Duration, candidate research.ScoutCandidate, merged scout.MergeOutput, evidence []scout.ObservationEvidence) time.Duration {
+	if base <= 0 {
+		base = 14 * 24 * time.Hour
+	}
+
+	delay := base
+	switch strings.TrimSpace(candidate.Kind) {
+	case "repo", "model":
+		delay = minDuration(delay, 7*24*time.Hour)
+	}
+	if strings.TrimSpace(merged.Recommendation) == "propose" {
+		delay = time.Duration(float64(delay) * 0.75)
+	}
+
+	sourceCount := len(orderedUniqueNonEmpty(append([]string{candidate.Source}, supportSourcesFromEvidence(evidence)...)))
+	switch {
+	case sourceCount >= 3:
+		delay = time.Duration(float64(delay) * 0.80)
+	case sourceCount <= 1:
+		delay = time.Duration(float64(delay) * 0.90)
+	}
+
+	if merged.PredictedHorizonDays > 0 {
+		predicted := time.Duration(merged.PredictedHorizonDays) * 24 * time.Hour
+		delay = minDuration(delay, predicted)
+	}
+
+	if delay < minPlannerAgendaDelay {
+		delay = minPlannerAgendaDelay
+	}
+	if delay > maxPlannerAgendaDelay {
+		delay = maxPlannerAgendaDelay
+	}
+	return delay
+}
+
+func (s *Service) shouldPublishMergedDiscoveryEntry(merged scout.MergeOutput, evidence []scout.ObservationEvidence) bool {
+	if strings.TrimSpace(merged.DirectionKey) == "" {
+		return false
+	}
+	switch strings.TrimSpace(merged.Recommendation) {
+	case "", "archive":
+		return false
+	case "propose", "hydrate":
+		return true
+	}
+	supportSources := orderedUniqueNonEmpty(supportSourcesFromEvidence(evidence))
+	return len(supportSources) >= 2 || (merged.Score.FinalScore >= s.config.RevisitScoreThreshold && merged.Score.Confidence >= s.config.RevisitConfidenceThreshold)
+}
+
+func (s *Service) publishMergedDiscoveryEntry(ctx context.Context, candidate research.ScoutCandidate, merged scout.MergeOutput, evidence []scout.ObservationEvidence, agendaScheduled bool, agendaSources []string) error {
+	if s.research == nil || !s.shouldPublishMergedDiscoveryEntry(merged, evidence) {
+		return nil
+	}
+
+	supportSources := orderedUniqueNonEmpty(append([]string{candidate.Source}, supportSourcesFromEvidence(evidence)...))
+	topicShard := primaryTopicShardFromEvidence(evidence)
+	if topicShard == "" {
+		topicShard = "general_ml"
+	}
+
+	body := fmt.Sprintf(
+		"Scout merged %q into a %s direction with score %.1f and confidence %.1f across %s.",
+		candidate.Title,
+		merged.Recommendation,
+		merged.Score.FinalScore,
+		merged.Score.Confidence,
+		strings.Join(supportSources, ", "),
+	)
+	if agendaScheduled && len(agendaSources) > 0 {
+		body += fmt.Sprintf(" Planner queued follow-up discovery across %s.", strings.Join(agendaSources, ", "))
+	}
+
+	return s.research.InsertDiscoveryEntry(ctx, research.InsertDiscoveryEntryParams{
+		SourceWorkflow: "scout",
+		EntryType:      "insight",
+		Title:          fmt.Sprintf("Scout direction: %s", firstNonEmpty(merged.DirectionSummary, candidate.Title)),
+		Body:           body,
+		PayloadJSON: mustJSON(map[string]any{
+			"research_item_id":         candidate.ID,
+			"kind":                     candidate.Kind,
+			"source":                   candidate.Source,
+			"recommendation":           merged.Recommendation,
+			"direction_key":            merged.DirectionKey,
+			"direction_summary":        merged.DirectionSummary,
+			"predicted_horizon_days":   merged.PredictedHorizonDays,
+			"topic_shard":              topicShard,
+			"support_sources":          supportSources,
+			"final_score":              merged.Score.FinalScore,
+			"confidence":               merged.Score.Confidence,
+			"planner_agenda_scheduled": agendaScheduled,
+			"planner_sources":          orderedUniqueNonEmpty(agendaSources),
+		}),
+	})
+}
+
+func supportSourcesFromEvidence(evidence []scout.ObservationEvidence) []string {
+	sources := make([]string, 0, len(evidence))
+	for _, item := range evidence {
+		sources = append(sources, item.Source)
+	}
+	return orderedUniqueNonEmpty(sources)
+}
+
+func orderedUniqueNonEmpty(values []string) []string {
+	seen := make(map[string]struct{}, len(values))
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		out = append(out, value)
+	}
+	return out
+}
+
+func minDuration(a, b time.Duration) time.Duration {
+	if a <= 0 {
+		return b
+	}
+	if b <= 0 {
+		return a
+	}
+	if a < b {
+		return a
+	}
+	return b
+}
