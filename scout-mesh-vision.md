@@ -228,6 +228,7 @@ The codebase currently implements:
 - merge-only reruns from `POST /api/v1/admin/scout/run`
 - raw evidence persistence
 - source-scan -> corroborate/hydrate -> merge task flow
+- OpenAlex plus Semantic Scholar paper-search coverage inside the bounded source mesh
 - revisit scans with queue dedupe on `direction_key + topic_shard`
 - planner-built multi-source follow-up agendas for strong merged directions
 - `discovery_direction_watches` for persistent direction planning state and operator watch controls

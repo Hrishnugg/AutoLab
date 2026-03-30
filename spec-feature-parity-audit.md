@@ -51,7 +51,7 @@ This estimate is intentionally lower than the practical V1 completion estimate. 
 
 | Final-Vision Pillar | Status | What Exists Today | Biggest Remaining Delta |
 |---|---|---|---|
-| Discovery Network | Partial | Multi-source ingestion, canonicalization, a bounded Scout discovery mesh, raw `scout_evidence`, and merged candidate outputs. | No planner-generated agendas, no broader corroboration beyond the current bounded mesh, no first-class discovery-board publishing from Scout, and no live Semantic Scholar / Papers with Code / social-source coverage. |
+| Discovery Network | Partial | Multi-source ingestion, canonicalization, a bounded Scout discovery mesh, raw `scout_evidence`, merged candidate outputs, and live Semantic Scholar coverage alongside the other paper/repo/model sources. | No deeper semantic planner beyond the current bounded mesh, no Papers with Code / benchmark-specific source yet, and no social-source early-signal coverage. |
 | Governance | Partial | Proposal-level Reviewer plus three-provider Council, and a separate five-seat strategic Council with thread/portfolio review, allocation controls, and human-gated lifecycle actions. | Still no richer operator UX around governance, no broader strategic dashboard, and no deeper authority above the current thread/portfolio allocator. |
 | Planning / Research Programs | Partial | Architect proposals, thread creation/reuse, and structured experiment plans. | No long-lived Architect ownership of research programs, no proposal revision loop, no explicit ablation/portfolio planner. |
 | Execution Engine | Partial | Local + Modal execution, run-spec validation, workspace materialization, artifacts, retries, and sync. | No broader provider set, limited cost governance, limited operator controls, and no stronger code-authoring / experiment-iteration loop inside Engineer. |
@@ -165,7 +165,7 @@ Scout:
   - provider-backed paper analysis
   - taste score persistence
   - recommendation outputs like `hydrate`, `propose`, `watch`, and `archive`
-  - active source sync for OpenAlex, GitHub, and Hugging Face
+  - active source sync for OpenAlex, Semantic Scholar, GitHub, and Hugging Face
   - durable `discovery_batches`, `discovery_tasks`, and `scout_evidence`
   - bounded one-hop Scout mesh behavior for source scans, corroboration, hydration, and revisit scans
   - source foundation code for web search normalization
@@ -173,7 +173,7 @@ Scout:
   - fuller query-planning autonomy across sources
   - broader corroboration for repos/models and deeper direction watch behavior
   - lab/researcher/social early-signal monitoring
-  - broader source coverage closer to the spec, such as Semantic Scholar / Papers with Code style sources
+  - broader source coverage closer to the spec, especially Papers with Code / benchmark surfaces and social-style early signals
   - source-driven discovery board posting as a first-class behavior
 
 Architect:

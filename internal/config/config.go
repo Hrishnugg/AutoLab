@@ -71,6 +71,12 @@ type Config struct {
 	OpenAlexHTTPTimeout            time.Duration
 	OpenAlexQuery                  string
 	OpenAlexMaxResults             int
+	EnableSemanticScholarDiscovery bool
+	SemanticScholarAPIURL          string
+	SemanticScholarHTTPTimeout     time.Duration
+	SemanticScholarQuery           string
+	SemanticScholarMaxResults      int
+	SemanticScholarAPIKey          string
 	EnableGitHubDiscovery          bool
 	GitHubAPIURL                   string
 	GitHubHTTPTimeout              time.Duration
@@ -190,6 +196,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("parse OPENALEX_HTTP_TIMEOUT: %w", err)
 	}
+	semanticScholarHTTPTimeout, err := time.ParseDuration(envOrDefault("SEMANTIC_SCHOLAR_HTTP_TIMEOUT", "20s"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse SEMANTIC_SCHOLAR_HTTP_TIMEOUT: %w", err)
+	}
 	gitHubHTTPTimeout, err := time.ParseDuration(envOrDefault("GITHUB_HTTP_TIMEOUT", "20s"))
 	if err != nil {
 		return Config{}, fmt.Errorf("parse GITHUB_HTTP_TIMEOUT: %w", err)
@@ -204,6 +214,10 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	openAlexMaxResults, err := parsePositiveInt("OPENALEX_MAX_RESULTS", 10)
+	if err != nil {
+		return Config{}, err
+	}
+	semanticScholarMaxResults, err := parsePositiveInt("SEMANTIC_SCHOLAR_MAX_RESULTS", 10)
 	if err != nil {
 		return Config{}, err
 	}
@@ -435,6 +449,12 @@ func Load() (Config, error) {
 		OpenAlexHTTPTimeout:            openAlexHTTPTimeout,
 		OpenAlexQuery:                  envOrDefault("OPENALEX_QUERY", "artificial intelligence machine learning language model agents multimodal"),
 		OpenAlexMaxResults:             openAlexMaxResults,
+		EnableSemanticScholarDiscovery: parseBool("ENABLE_SEMANTIC_SCHOLAR_DISCOVERY", false),
+		SemanticScholarAPIURL:          envOrDefault("SEMANTIC_SCHOLAR_API_URL", "https://api.semanticscholar.org/graph/v1/paper/search/bulk"),
+		SemanticScholarHTTPTimeout:     semanticScholarHTTPTimeout,
+		SemanticScholarQuery:           envOrDefault("SEMANTIC_SCHOLAR_QUERY", "artificial intelligence machine learning language model agents multimodal"),
+		SemanticScholarMaxResults:      semanticScholarMaxResults,
+		SemanticScholarAPIKey:          strings.TrimSpace(os.Getenv("SEMANTIC_SCHOLAR_API_KEY")),
 		EnableGitHubDiscovery:          parseBool("ENABLE_GITHUB_DISCOVERY", false),
 		GitHubAPIURL:                   envOrDefault("GITHUB_API_URL", "https://api.github.com/search/repositories"),
 		GitHubHTTPTimeout:              gitHubHTTPTimeout,

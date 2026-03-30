@@ -11,6 +11,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources"
 	githubsource "github.com/Hrishnugg/AutoLab/internal/discoverysources/github"
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources/huggingface"
+	"github.com/Hrishnugg/AutoLab/internal/discoverysources/semanticscholar"
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources/websearch"
 )
 
@@ -34,6 +35,9 @@ func TestHTTPDiscoverySourcesConstructAndRespond(t *testing.T) {
 		case "/hf":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`[]`))
+		case "/s2":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[]}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -43,6 +47,7 @@ func TestHTTPDiscoverySourcesConstructAndRespond(t *testing.T) {
 	sources := []discoverysources.Source{
 		githubsource.NewClient(server.URL+"/github", "", time.Second),
 		huggingface.NewClient(server.URL+"/hf", "", time.Second),
+		semanticscholar.NewClient(server.URL+"/s2", "", time.Second),
 	}
 
 	for _, source := range sources {

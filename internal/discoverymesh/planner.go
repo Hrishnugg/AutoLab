@@ -76,11 +76,11 @@ func plannerAgendaSources(candidate research.ScoutCandidate, evidence []scout.Ob
 
 	switch strings.TrimSpace(candidate.Kind) {
 	case "repo":
-		sources = append(sources, "github", "websearch", "huggingface", "openalex")
+		sources = append(sources, "github", "websearch", "huggingface", "openalex", "semanticscholar")
 	case "model":
-		sources = append(sources, "huggingface", "github", "websearch", "openalex")
+		sources = append(sources, "huggingface", "github", "websearch", "openalex", "semanticscholar")
 	default:
-		sources = append(sources, "openalex", "github", "huggingface", "websearch")
+		sources = append(sources, "semanticscholar", "openalex", "github", "huggingface", "websearch")
 	}
 
 	return orderedUniqueNonEmpty(sources)
@@ -117,6 +117,8 @@ func plannerQueryForSource(sourceName string, candidate research.ScoutCandidate,
 		}
 	case "huggingface":
 		return strings.TrimSpace(base + " model release checkpoint benchmark")
+	case "semanticscholar":
+		return strings.TrimSpace(base + " research paper benchmark citation")
 	case "openalex":
 		return strings.TrimSpace(base + " research paper benchmark")
 	case "websearch":

@@ -51,6 +51,9 @@ func TestCorroborationSourcesForCandidateBroadensBeyondPapers(t *testing.T) {
 	if got := strings.Join(corroborationSourcesForCandidate("huggingface", "model"), ","); got != "github,websearch" {
 		t.Fatalf("expected model corroboration to use github and websearch, got %q", got)
 	}
+	if got := strings.Join(corroborationSourcesForCandidate("openalex", "paper"), ","); got != "semanticscholar,websearch" {
+		t.Fatalf("expected openalex paper corroboration to use semanticscholar and websearch, got %q", got)
+	}
 }
 
 func TestCorroborationQueryForSourceUsesSourceSpecificContext(t *testing.T) {
@@ -60,6 +63,14 @@ func TestCorroborationQueryForSourceUsesSourceSpecificContext(t *testing.T) {
 	})
 	if !strings.Contains(modelQuery, "inference repo implementation benchmark") {
 		t.Fatalf("expected github model corroboration query to emphasize implementation, got %q", modelQuery)
+	}
+
+	paperQuery := corroborationQueryForSource("semanticscholar", research.ScoutCandidate{
+		Kind:  "paper",
+		Title: "Planner Agents",
+	})
+	if !strings.Contains(paperQuery, "research paper benchmark citation") {
+		t.Fatalf("expected semanticscholar paper corroboration query to emphasize citations, got %q", paperQuery)
 	}
 
 	repoQuery := corroborationQueryForSource("websearch", research.ScoutCandidate{

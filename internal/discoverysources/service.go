@@ -433,12 +433,12 @@ func buildTopicShards(keys []string) []TopicShard {
 	}
 
 	definitions := map[string]TopicShard{
-		"agents":            {Key: "agents", Query: "agents autonomous reasoning tool use", SourceFilter: map[string]bool{"arxiv": true, "openalex": true, "github": true, "huggingface": true, "websearch": true}},
-		"foundation_models": {Key: "foundation_models", Query: "foundation models llm transformer alignment", SourceFilter: map[string]bool{"arxiv": true, "openalex": true, "github": true, "huggingface": true, "websearch": true}},
-		"multimodal":        {Key: "multimodal", Query: "multimodal vision audio video", SourceFilter: map[string]bool{"arxiv": true, "openalex": true, "github": true, "huggingface": true, "websearch": true}},
-		"ml_systems":        {Key: "ml_systems", Query: "ml systems inference serving optimization", SourceFilter: map[string]bool{"arxiv": true, "openalex": true, "github": true, "websearch": true}},
+		"agents":            {Key: "agents", Query: "agents autonomous reasoning tool use", SourceFilter: map[string]bool{"arxiv": true, "openalex": true, "semanticscholar": true, "github": true, "huggingface": true, "websearch": true}},
+		"foundation_models": {Key: "foundation_models", Query: "foundation models llm transformer alignment", SourceFilter: map[string]bool{"arxiv": true, "openalex": true, "semanticscholar": true, "github": true, "huggingface": true, "websearch": true}},
+		"multimodal":        {Key: "multimodal", Query: "multimodal vision audio video", SourceFilter: map[string]bool{"arxiv": true, "openalex": true, "semanticscholar": true, "github": true, "huggingface": true, "websearch": true}},
+		"ml_systems":        {Key: "ml_systems", Query: "ml systems inference serving optimization", SourceFilter: map[string]bool{"arxiv": true, "openalex": true, "semanticscholar": true, "github": true, "websearch": true}},
 		"open_source_repos": {Key: "open_source_repos", Query: "open source ai repositories releases frameworks", SourceFilter: map[string]bool{"github": true, "websearch": true}},
-		"model_releases":    {Key: "model_releases", Query: "model releases checkpoints benchmarks", SourceFilter: map[string]bool{"huggingface": true, "websearch": true, "github": true}},
+		"model_releases":    {Key: "model_releases", Query: "model releases checkpoints benchmarks", SourceFilter: map[string]bool{"huggingface": true, "websearch": true, "github": true, "openalex": true, "semanticscholar": true}},
 	}
 
 	out := make([]TopicShard, 0, len(keys))

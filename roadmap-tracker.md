@@ -67,7 +67,7 @@ The repository currently has:
 - memory chunking plus retrieval across papers and reports
 - provider-backed Scout/Architect/Reviewer/Council analysis contracts
 - persisted `prompt_versions` and `llm_runs` traces for provider-backed planning calls
-- active multi-source discovery sync for OpenAlex, GitHub, and Hugging Face, plus web-search scaffolding
+- active multi-source discovery sync for OpenAlex, Semantic Scholar, GitHub, and Hugging Face, plus web-search scaffolding
 - mesh read APIs for discovery batches, discovery tasks, and scout evidence
 - live-validated OpenAI + Modal smoke path across the full internal loop
 - internal read APIs for inbox, scout findings, proposals, council votes/escalations, experiments, and manifests

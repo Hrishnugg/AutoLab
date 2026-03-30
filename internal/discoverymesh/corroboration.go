@@ -41,9 +41,11 @@ func corroborationSourcesForCandidate(sourceName string, kind string) []string {
 	default:
 		switch strings.TrimSpace(sourceName) {
 		case "openalex":
-			return []string{"websearch"}
+			return []string{"semanticscholar", "websearch"}
+		case "semanticscholar":
+			return []string{"openalex", "websearch"}
 		default:
-			return orderedUniqueNonEmpty([]string{"openalex", "websearch"})
+			return orderedUniqueNonEmpty([]string{"openalex", "semanticscholar", "websearch"})
 		}
 	}
 }
@@ -67,6 +69,8 @@ func corroborationQueryForSource(sourceName string, candidate research.ScoutCand
 	switch strings.TrimSpace(sourceName) {
 	case "github":
 		return strings.TrimSpace(base + " inference repo implementation benchmark")
+	case "semanticscholar":
+		return strings.TrimSpace(base + " research paper benchmark citation")
 	case "websearch":
 		switch strings.TrimSpace(candidate.Kind) {
 		case "repo":

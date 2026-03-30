@@ -19,6 +19,7 @@ func TestBuildDirectionAgendaPlanExpandsCrossSourceCoverage(t *testing.T) {
 		"ai_ml",
 		[]string{"agents"},
 		nil,
+		fakeSource{name: "semanticscholar"},
 		fakeSource{name: "openalex"},
 		fakeSource{name: "github"},
 		fakeSource{name: "huggingface"},
@@ -48,10 +49,10 @@ func TestBuildDirectionAgendaPlanExpandsCrossSourceCoverage(t *testing.T) {
 	if plan.TopicShard != "agents" {
 		t.Fatalf("expected agents topic shard, got %q", plan.TopicShard)
 	}
-	if len(plan.Tasks) != 4 {
-		t.Fatalf("expected 4 planner tasks, got %d", len(plan.Tasks))
+	if len(plan.Tasks) != 5 {
+		t.Fatalf("expected 5 planner tasks, got %d", len(plan.Tasks))
 	}
-	if strings.Join(plan.Sources, ",") != "openalex,github,huggingface,websearch" {
+	if strings.Join(plan.Sources, ",") != "semanticscholar,openalex,github,huggingface,websearch" {
 		t.Fatalf("unexpected agenda sources: %#v", plan.Sources)
 	}
 
@@ -68,6 +69,9 @@ func TestBuildDirectionAgendaPlanExpandsCrossSourceCoverage(t *testing.T) {
 	if !strings.Contains(queriesBySource["huggingface"], "model release checkpoint benchmark") {
 		t.Fatalf("expected huggingface query to include model-release context, got %q", queriesBySource["huggingface"])
 	}
+	if !strings.Contains(queriesBySource["semanticscholar"], "research paper benchmark citation") {
+		t.Fatalf("expected semanticscholar query to include citation context, got %q", queriesBySource["semanticscholar"])
+	}
 	if runModesBySource["websearch"] != "interactive_web" {
 		t.Fatalf("expected websearch planner task to use interactive_web, got %q", runModesBySource["websearch"])
 	}
@@ -81,6 +85,7 @@ func TestBuildDirectionAgendaPlanPrefersExecutionSurfacesForModels(t *testing.T)
 		"ai_ml",
 		[]string{"model_releases"},
 		nil,
+		fakeSource{name: "semanticscholar"},
 		fakeSource{name: "openalex"},
 		fakeSource{name: "github"},
 		fakeSource{name: "huggingface"},
