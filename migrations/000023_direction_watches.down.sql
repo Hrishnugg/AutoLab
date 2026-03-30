@@ -1,0 +1,5 @@
+DROP INDEX IF EXISTS idx_discovery_direction_watches_next_scheduled_for;
+DROP INDEX IF EXISTS idx_discovery_direction_watches_topic_shard_updated_at;
+DROP INDEX IF EXISTS idx_discovery_direction_watches_status_updated_at;
+DROP TRIGGER IF EXISTS trg_discovery_direction_watches_updated_at ON discovery_direction_watches;
+DROP TABLE IF EXISTS discovery_direction_watches;

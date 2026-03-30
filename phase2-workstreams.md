@@ -194,6 +194,7 @@ Turn Scout from a single triage pass into a durable bounded discovery mesh that 
 - `POST /api/v1/admin/scout/run` now performs merge-only reruns over persisted canonical items
 - one-hop `corroborate`, `hydrate_paper`, and delayed revisit scans are implemented
 - strong merged directions now schedule planner-built multi-source follow-up agendas keyed by `direction_key`
+- durable `discovery_direction_watches` records now persist direction state between merge cycles
 - merged Scout decisions now publish direction-level entries into the discovery board
 - Architect and the rest of the lab still consume the existing merged Scout read model
 

@@ -75,6 +75,28 @@ type ScoutEvidence struct {
 	UpdatedAt         time.Time       `json:"updated_at"`
 }
 
+type DiscoveryDirectionWatch struct {
+	DirectionKey            string          `json:"direction_key"`
+	TopicShard              string          `json:"topic_shard"`
+	DirectionSummary        string          `json:"direction_summary"`
+	Status                  string          `json:"status"`
+	LeadResearchItemID      *string         `json:"lead_research_item_id,omitempty"`
+	LeadSource              string          `json:"lead_source"`
+	StrongestRecommendation string          `json:"strongest_recommendation"`
+	StrongestScore          float64         `json:"strongest_score"`
+	StrongestConfidence     float64         `json:"strongest_confidence"`
+	PredictedHorizonDays    int             `json:"predicted_horizon_days"`
+	MergedCount             int             `json:"merged_count"`
+	SupportSourcesJSON      json.RawMessage `json:"support_sources"`
+	AgendaSourcesJSON       json.RawMessage `json:"agenda_sources"`
+	LastMergedAt            time.Time       `json:"last_merged_at"`
+	LastScheduledAt         *time.Time      `json:"last_scheduled_at,omitempty"`
+	NextScheduledFor        *time.Time      `json:"next_scheduled_for,omitempty"`
+	MetadataJSON            json.RawMessage `json:"metadata"`
+	CreatedAt               time.Time       `json:"created_at"`
+	UpdatedAt               time.Time       `json:"updated_at"`
+}
+
 type CreateDiscoveryBatchParams struct {
 	TriggerKind     string
 	RootFiltersJSON json.RawMessage
@@ -151,6 +173,33 @@ type CreateScoutEvidenceParams struct {
 	ExplanationJSON   json.RawMessage
 	ModelProvider     string
 	ModelName         string
+}
+
+type UpsertDiscoveryDirectionWatchParams struct {
+	DirectionKey            string
+	TopicShard              string
+	DirectionSummary        string
+	Status                  string
+	LeadResearchItemID      *string
+	LeadSource              string
+	StrongestRecommendation string
+	StrongestScore          float64
+	StrongestConfidence     float64
+	PredictedHorizonDays    int
+	MergedCount             int
+	SupportSourcesJSON      json.RawMessage
+	AgendaSourcesJSON       json.RawMessage
+	LastMergedAt            time.Time
+	LastScheduledAt         *time.Time
+	NextScheduledFor        *time.Time
+	MetadataJSON            json.RawMessage
+}
+
+type ListDiscoveryDirectionWatchesParams struct {
+	Limit        int
+	Status       string
+	TopicShard   string
+	DirectionKey string
 }
 
 func (s *Store) CreateDiscoveryBatch(ctx context.Context, params CreateDiscoveryBatchParams) (DiscoveryBatch, error) {
@@ -1101,4 +1150,284 @@ func (s *Store) HasPendingDiscoveryTask(ctx context.Context, batchID string, tas
 		return false, fmt.Errorf("query pending discovery task: %w", err)
 	}
 	return exists, nil
+}
+
+func (s *Store) UpsertDiscoveryDirectionWatch(ctx context.Context, params UpsertDiscoveryDirectionWatchParams) (DiscoveryDirectionWatch, error) {
+	if s.db == nil {
+		return DiscoveryDirectionWatch{}, fmt.Errorf("database not configured")
+	}
+	if params.MergedCount <= 0 {
+		params.MergedCount = 1
+	}
+	if params.LastMergedAt.IsZero() {
+		params.LastMergedAt = time.Now().UTC()
+	}
+	if strings.TrimSpace(params.Status) == "" {
+		params.Status = "active"
+	}
+
+	var watch DiscoveryDirectionWatch
+	err := s.db.QueryRow(ctx, `
+		INSERT INTO discovery_direction_watches (
+			direction_key,
+			topic_shard,
+			direction_summary,
+			status,
+			lead_research_item_id,
+			lead_source,
+			strongest_recommendation,
+			strongest_score,
+			strongest_confidence,
+			predicted_horizon_days,
+			merged_count,
+			support_sources,
+			agenda_sources,
+			last_merged_at,
+			last_scheduled_at,
+			next_scheduled_for,
+			metadata
+		) VALUES (
+			$1, $2, $3, $4, $5::uuid, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17
+		)
+		ON CONFLICT (direction_key) DO UPDATE
+		SET topic_shard = CASE
+				WHEN EXCLUDED.topic_shard <> '' THEN EXCLUDED.topic_shard
+				ELSE discovery_direction_watches.topic_shard
+			END,
+			direction_summary = CASE
+				WHEN EXCLUDED.direction_summary <> '' THEN EXCLUDED.direction_summary
+				ELSE discovery_direction_watches.direction_summary
+			END,
+			status = EXCLUDED.status,
+			lead_research_item_id = COALESCE(EXCLUDED.lead_research_item_id, discovery_direction_watches.lead_research_item_id),
+			lead_source = CASE
+				WHEN EXCLUDED.lead_source <> '' THEN EXCLUDED.lead_source
+				ELSE discovery_direction_watches.lead_source
+			END,
+			strongest_recommendation = CASE
+				WHEN EXCLUDED.strongest_score >= discovery_direction_watches.strongest_score THEN EXCLUDED.strongest_recommendation
+				ELSE discovery_direction_watches.strongest_recommendation
+			END,
+			strongest_score = GREATEST(discovery_direction_watches.strongest_score, EXCLUDED.strongest_score),
+			strongest_confidence = CASE
+				WHEN EXCLUDED.strongest_score >= discovery_direction_watches.strongest_score THEN EXCLUDED.strongest_confidence
+				ELSE GREATEST(discovery_direction_watches.strongest_confidence, EXCLUDED.strongest_confidence)
+			END,
+			predicted_horizon_days = CASE
+				WHEN EXCLUDED.predicted_horizon_days > 0 THEN EXCLUDED.predicted_horizon_days
+				ELSE discovery_direction_watches.predicted_horizon_days
+			END,
+			merged_count = discovery_direction_watches.merged_count + EXCLUDED.merged_count,
+			support_sources = EXCLUDED.support_sources,
+			agenda_sources = CASE
+				WHEN jsonb_typeof(EXCLUDED.agenda_sources) = 'array' AND jsonb_array_length(EXCLUDED.agenda_sources) > 0 THEN EXCLUDED.agenda_sources
+				ELSE discovery_direction_watches.agenda_sources
+			END,
+			last_merged_at = GREATEST(discovery_direction_watches.last_merged_at, EXCLUDED.last_merged_at),
+			last_scheduled_at = COALESCE(EXCLUDED.last_scheduled_at, discovery_direction_watches.last_scheduled_at),
+			next_scheduled_for = COALESCE(EXCLUDED.next_scheduled_for, discovery_direction_watches.next_scheduled_for),
+			metadata = CASE
+				WHEN EXCLUDED.metadata <> '{}'::jsonb THEN EXCLUDED.metadata
+				ELSE discovery_direction_watches.metadata
+			END
+		RETURNING
+			direction_key,
+			topic_shard,
+			direction_summary,
+			status,
+			CASE WHEN lead_research_item_id IS NULL THEN NULL ELSE lead_research_item_id::text END,
+			lead_source,
+			strongest_recommendation,
+			strongest_score,
+			strongest_confidence,
+			predicted_horizon_days,
+			merged_count,
+			support_sources,
+			agenda_sources,
+			last_merged_at,
+			last_scheduled_at,
+			next_scheduled_for,
+			metadata,
+			created_at,
+			updated_at
+	`,
+		strings.TrimSpace(params.DirectionKey),
+		strings.TrimSpace(params.TopicShard),
+		strings.TrimSpace(params.DirectionSummary),
+		strings.TrimSpace(params.Status),
+		nullableStringPtr(params.LeadResearchItemID),
+		strings.TrimSpace(params.LeadSource),
+		strings.TrimSpace(params.StrongestRecommendation),
+		params.StrongestScore,
+		params.StrongestConfidence,
+		params.PredictedHorizonDays,
+		params.MergedCount,
+		coalesceJSON(params.SupportSourcesJSON, json.RawMessage(`[]`)),
+		coalesceJSON(params.AgendaSourcesJSON, json.RawMessage(`[]`)),
+		params.LastMergedAt.UTC(),
+		params.LastScheduledAt,
+		params.NextScheduledFor,
+		coalesceJSON(params.MetadataJSON, json.RawMessage(`{}`)),
+	).Scan(
+		&watch.DirectionKey,
+		&watch.TopicShard,
+		&watch.DirectionSummary,
+		&watch.Status,
+		&watch.LeadResearchItemID,
+		&watch.LeadSource,
+		&watch.StrongestRecommendation,
+		&watch.StrongestScore,
+		&watch.StrongestConfidence,
+		&watch.PredictedHorizonDays,
+		&watch.MergedCount,
+		&watch.SupportSourcesJSON,
+		&watch.AgendaSourcesJSON,
+		&watch.LastMergedAt,
+		&watch.LastScheduledAt,
+		&watch.NextScheduledFor,
+		&watch.MetadataJSON,
+		&watch.CreatedAt,
+		&watch.UpdatedAt,
+	)
+	if err != nil {
+		return DiscoveryDirectionWatch{}, fmt.Errorf("upsert discovery direction watch: %w", err)
+	}
+
+	return watch, nil
+}
+
+func (s *Store) GetDiscoveryDirectionWatch(ctx context.Context, directionKey string) (DiscoveryDirectionWatch, bool, error) {
+	if s.db == nil {
+		return DiscoveryDirectionWatch{}, false, fmt.Errorf("database not configured")
+	}
+
+	var watch DiscoveryDirectionWatch
+	err := s.db.QueryRow(ctx, `
+		SELECT
+			direction_key,
+			topic_shard,
+			direction_summary,
+			status,
+			CASE WHEN lead_research_item_id IS NULL THEN NULL ELSE lead_research_item_id::text END,
+			lead_source,
+			strongest_recommendation,
+			strongest_score,
+			strongest_confidence,
+			predicted_horizon_days,
+			merged_count,
+			support_sources,
+			agenda_sources,
+			last_merged_at,
+			last_scheduled_at,
+			next_scheduled_for,
+			metadata,
+			created_at,
+			updated_at
+		FROM discovery_direction_watches
+		WHERE direction_key = $1
+	`, strings.TrimSpace(directionKey)).Scan(
+		&watch.DirectionKey,
+		&watch.TopicShard,
+		&watch.DirectionSummary,
+		&watch.Status,
+		&watch.LeadResearchItemID,
+		&watch.LeadSource,
+		&watch.StrongestRecommendation,
+		&watch.StrongestScore,
+		&watch.StrongestConfidence,
+		&watch.PredictedHorizonDays,
+		&watch.MergedCount,
+		&watch.SupportSourcesJSON,
+		&watch.AgendaSourcesJSON,
+		&watch.LastMergedAt,
+		&watch.LastScheduledAt,
+		&watch.NextScheduledFor,
+		&watch.MetadataJSON,
+		&watch.CreatedAt,
+		&watch.UpdatedAt,
+	)
+	if err != nil {
+		if err == pgx.ErrNoRows {
+			return DiscoveryDirectionWatch{}, false, nil
+		}
+		return DiscoveryDirectionWatch{}, false, fmt.Errorf("get discovery direction watch: %w", err)
+	}
+
+	return watch, true, nil
+}
+
+func (s *Store) ListDiscoveryDirectionWatches(ctx context.Context, params ListDiscoveryDirectionWatchesParams) ([]DiscoveryDirectionWatch, error) {
+	if s.db == nil {
+		return nil, fmt.Errorf("database not configured")
+	}
+	if params.Limit <= 0 {
+		params.Limit = 50
+	}
+
+	rows, err := s.db.Query(ctx, `
+		SELECT
+			direction_key,
+			topic_shard,
+			direction_summary,
+			status,
+			CASE WHEN lead_research_item_id IS NULL THEN NULL ELSE lead_research_item_id::text END,
+			lead_source,
+			strongest_recommendation,
+			strongest_score,
+			strongest_confidence,
+			predicted_horizon_days,
+			merged_count,
+			support_sources,
+			agenda_sources,
+			last_merged_at,
+			last_scheduled_at,
+			next_scheduled_for,
+			metadata,
+			created_at,
+			updated_at
+		FROM discovery_direction_watches
+		WHERE ($1 = '' OR status = $1)
+		  AND ($2 = '' OR topic_shard = $2)
+		  AND ($3 = '' OR direction_key = $3)
+		ORDER BY updated_at DESC
+		LIMIT $4
+	`, strings.TrimSpace(params.Status), strings.TrimSpace(params.TopicShard), strings.TrimSpace(params.DirectionKey), params.Limit)
+	if err != nil {
+		return nil, fmt.Errorf("list discovery direction watches: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]DiscoveryDirectionWatch, 0)
+	for rows.Next() {
+		var watch DiscoveryDirectionWatch
+		if err := rows.Scan(
+			&watch.DirectionKey,
+			&watch.TopicShard,
+			&watch.DirectionSummary,
+			&watch.Status,
+			&watch.LeadResearchItemID,
+			&watch.LeadSource,
+			&watch.StrongestRecommendation,
+			&watch.StrongestScore,
+			&watch.StrongestConfidence,
+			&watch.PredictedHorizonDays,
+			&watch.MergedCount,
+			&watch.SupportSourcesJSON,
+			&watch.AgendaSourcesJSON,
+			&watch.LastMergedAt,
+			&watch.LastScheduledAt,
+			&watch.NextScheduledFor,
+			&watch.MetadataJSON,
+			&watch.CreatedAt,
+			&watch.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan discovery direction watch: %w", err)
+		}
+		out = append(out, watch)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate discovery direction watches: %w", err)
+	}
+
+	return out, nil
 }

@@ -20,6 +20,7 @@ The repository currently has:
   - raw `source_pdf` artifacts
   - extracted `full_text` `source_documents`
 - merged Scout read model with persisted `scout_findings`
+- first-class `discovery_direction_watches` records for persistent direction planning state
 - direction-level Scout publishing into the discovery board
 - first-pass `taste_scores`
 - taste calibration and backtesting with:
@@ -108,7 +109,7 @@ V1 is complete when the system can run a usable internal research loop:
 
 ### Discovery
 
-- deepen the current planner-driven direction agendas into richer query-planning and first-class watchlists
+- deepen the current planner-driven direction agendas and watchlists into richer query-planning and stronger policy controls
 - expand corroboration beyond papers into repo/model-first discovery
 - deepen Scout publishing and operator visibility over task/evidence state
 

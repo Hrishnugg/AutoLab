@@ -171,6 +171,67 @@ func plannerAgendaDelay(base time.Duration, candidate research.ScoutCandidate, m
 	return delay
 }
 
+func (s *Service) directionWatchStatus(merged scout.MergeOutput) string {
+	switch strings.TrimSpace(merged.Recommendation) {
+	case "", "archive":
+		return "dismissed"
+	case "propose", "hydrate":
+		return "active"
+	}
+	if merged.Score.FinalScore >= s.config.RevisitScoreThreshold && merged.Score.Confidence >= s.config.RevisitConfidenceThreshold {
+		return "active"
+	}
+	return "cooling_off"
+}
+
+func (s *Service) upsertDirectionWatch(ctx context.Context, candidate research.ScoutCandidate, merged scout.MergeOutput, evidence []scout.ObservationEvidence, agendaSources []string, nextScheduledFor *time.Time) error {
+	if s.research == nil || strings.TrimSpace(merged.DirectionKey) == "" {
+		return nil
+	}
+
+	topicShard := primaryTopicShardFromEvidence(evidence)
+	if topicShard == "" {
+		topicShard = "general_ml"
+	}
+	leadResearchItemID := candidate.ID
+	now := time.Now().UTC()
+	var lastScheduledAt *time.Time
+	if nextScheduledFor != nil {
+		lastScheduledAt = &now
+	}
+
+	_, err := s.research.UpsertDiscoveryDirectionWatch(ctx, research.UpsertDiscoveryDirectionWatchParams{
+		DirectionKey:            merged.DirectionKey,
+		TopicShard:              topicShard,
+		DirectionSummary:        firstNonEmpty(merged.DirectionSummary, candidate.Title),
+		Status:                  s.directionWatchStatus(merged),
+		LeadResearchItemID:      &leadResearchItemID,
+		LeadSource:              candidate.Source,
+		StrongestRecommendation: merged.Recommendation,
+		StrongestScore:          merged.Score.FinalScore,
+		StrongestConfidence:     merged.Score.Confidence,
+		PredictedHorizonDays:    merged.PredictedHorizonDays,
+		MergedCount:             1,
+		SupportSourcesJSON:      mustJSON(supportSourcesFromEvidence(evidence)),
+		AgendaSourcesJSON:       mustJSON(orderedUniqueNonEmpty(agendaSources)),
+		LastMergedAt:            now,
+		LastScheduledAt:         lastScheduledAt,
+		NextScheduledFor:        nextScheduledFor,
+		MetadataJSON: mustJSON(map[string]any{
+			"research_item_id":       candidate.ID,
+			"title":                  candidate.Title,
+			"kind":                   candidate.Kind,
+			"source":                 candidate.Source,
+			"recommendation":         merged.Recommendation,
+			"predicted_horizon_days": merged.PredictedHorizonDays,
+		}),
+	})
+	if err != nil {
+		return fmt.Errorf("upsert direction watch: %w", err)
+	}
+	return nil
+}
+
 func (s *Service) shouldPublishMergedDiscoveryEntry(merged scout.MergeOutput, evidence []scout.ObservationEvidence) bool {
 	if strings.TrimSpace(merged.DirectionKey) == "" {
 		return false

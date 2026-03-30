@@ -253,9 +253,12 @@ Scout discovery is now split conceptually:
 - `merge_candidate` is the only task kind that writes the public merged read model:
   - `scout_findings` with `scout_key = merged__all`
   - `taste_scores`
+- strong merged directions now create planner-built multi-source follow-up agendas keyed by `direction_key`
+- durable direction watches are exposed at `GET /api/v1/discovery/directions`
 - `POST /api/v1/admin/scout/run` is now a merge-only rerun over already persisted canonical items
 - `GET /api/v1/discovery/batches/{id}`, `GET /api/v1/discovery/tasks`, and `GET /api/v1/scout/evidence` expose the batch/task/evidence layer
 - `GET /api/v1/scout/findings` still shows the downstream merged recommendations that Architect reads
+- merged Scout direction decisions also publish into `GET /api/v1/discovery`
 - `POST /api/v1/admin/architect/run` converts `scout_recommendation='propose'` items into draft proposals and seed threads
 - `POST /api/v1/admin/review/run` performs the first review panel and either resolves the proposal directly or escalates it to Council
 - `POST /api/v1/admin/council/run` resolves `council_required` proposals with a three-seat Council panel

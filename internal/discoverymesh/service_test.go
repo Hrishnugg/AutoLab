@@ -168,6 +168,24 @@ func TestPlannerAgendaDelayAcceleratesExecutionReadyDirections(t *testing.T) {
 	}
 }
 
+func TestDirectionWatchStatusPromotesStrongDirections(t *testing.T) {
+	service := NewService(nil, nil, nil, nil, nil, Config{})
+
+	if status := service.directionWatchStatus(scout.MergeOutput{
+		Recommendation: "propose",
+		Score:          research.UpsertTasteScoreParams{FinalScore: 82, Confidence: 78},
+	}); status != "active" {
+		t.Fatalf("expected propose direction to be active, got %q", status)
+	}
+
+	if status := service.directionWatchStatus(scout.MergeOutput{
+		Recommendation: "watch",
+		Score:          research.UpsertTasteScoreParams{FinalScore: 60, Confidence: 55},
+	}); status != "cooling_off" {
+		t.Fatalf("expected weaker watch direction to cool off, got %q", status)
+	}
+}
+
 type fakeSource struct {
 	name string
 }

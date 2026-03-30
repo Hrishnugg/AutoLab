@@ -338,12 +338,12 @@ func (h *Handler) ListThreads(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 
 	type thread struct {
-		ID                string    `json:"id"`
-		Slug              string    `json:"slug"`
-		Title             string    `json:"title"`
-		Status            string    `json:"status"`
-		CurrentManifestID *string   `json:"current_manifest_id"`
-		Priority          int       `json:"priority"`
+		ID                string  `json:"id"`
+		Slug              string  `json:"slug"`
+		Title             string  `json:"title"`
+		Status            string  `json:"status"`
+		CurrentManifestID *string `json:"current_manifest_id"`
+		Priority          int     `json:"priority"`
 		Allocation        struct {
 			PortfolioTier          string `json:"portfolio_tier"`
 			QueuePriority          int    `json:"queue_priority"`
@@ -351,7 +351,7 @@ func (h *Handler) ListThreads(w http.ResponseWriter, r *http.Request) {
 			TargetBudgetCents      int64  `json:"target_budget_cents"`
 			MaxParallelExperiments int    `json:"max_parallel_experiments"`
 		} `json:"allocation"`
-		UpdatedAt         time.Time `json:"updated_at"`
+		UpdatedAt time.Time `json:"updated_at"`
 	}
 
 	items := make([]thread, 0)
@@ -682,6 +682,28 @@ func (h *Handler) ListDiscoveryEntries(w http.ResponseWriter, r *http.Request) {
 	}
 
 	items, err := h.research.ListDiscoveryEntries(r.Context(), parseLimit(r))
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items,
+	})
+}
+
+func (h *Handler) ListDiscoveryDirectionWatches(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "discovery direction watches")
+		return
+	}
+
+	items, err := h.research.ListDiscoveryDirectionWatches(r.Context(), research.ListDiscoveryDirectionWatchesParams{
+		Limit:        parseLimit(r),
+		Status:       strings.TrimSpace(r.URL.Query().Get("status")),
+		TopicShard:   strings.TrimSpace(r.URL.Query().Get("topic_shard")),
+		DirectionKey: strings.TrimSpace(r.URL.Query().Get("direction_key")),
+	})
 	if err != nil {
 		h.serverError(w, err)
 		return

@@ -826,11 +826,14 @@ func (s *Service) executeMergeTask(ctx context.Context, task research.DiscoveryT
 	}
 
 	out.Recommendation = merged.Recommendation
-	revisitScheduled, agendaSources, err := s.scheduleRevisitIfNeeded(ctx, candidate, merged, mergeInput)
+	revisitScheduled, agendaSources, nextScheduledFor, err := s.scheduleRevisitIfNeeded(ctx, candidate, merged, mergeInput)
 	if err != nil {
 		return out, "failed", err
 	}
 	out.RevisitScheduled = revisitScheduled
+	if err := s.upsertDirectionWatch(ctx, candidate, merged, mergeInput, agendaSources, nextScheduledFor); err != nil {
+		return out, "failed", err
+	}
 	if err := s.publishMergedDiscoveryEntry(ctx, candidate, merged, mergeInput, revisitScheduled, agendaSources); err != nil && s.logger != nil {
 		s.logger.Error("publish merged scout discovery entry", "research_item_id", candidate.ID, "error", err)
 	}
@@ -912,37 +915,37 @@ func (s *Service) ensureHydrateTask(ctx context.Context, batchID string, researc
 	return true, nil
 }
 
-func (s *Service) scheduleRevisitIfNeeded(ctx context.Context, candidate research.ScoutCandidate, merged scout.MergeOutput, evidence []scout.ObservationEvidence) (bool, []string, error) {
+func (s *Service) scheduleRevisitIfNeeded(ctx context.Context, candidate research.ScoutCandidate, merged scout.MergeOutput, evidence []scout.ObservationEvidence) (bool, []string, *time.Time, error) {
 	if strings.TrimSpace(merged.DirectionKey) == "" {
-		return false, nil, nil
+		return false, nil, nil, nil
 	}
 	if merged.Score.FinalScore < s.config.RevisitScoreThreshold || merged.Score.Confidence < s.config.RevisitConfidenceThreshold {
-		return false, nil, nil
+		return false, nil, nil, nil
 	}
 
 	agendaPlan := s.buildDirectionAgendaPlan(candidate, merged, evidence)
 	if len(agendaPlan.Tasks) == 0 {
-		return false, nil, nil
+		return false, nil, nil, nil
 	}
 
 	until := time.Now().UTC().Add(agendaPlan.Delay)
 	exists, err := s.research.HasQueuedDirectionScan(ctx, merged.DirectionKey, agendaPlan.TopicShard, until)
 	if err != nil {
-		return false, nil, err
+		return false, nil, nil, err
 	}
 	if exists {
-		return false, agendaPlan.Sources, nil
+		return false, agendaPlan.Sources, nil, nil
 	}
 	priority := 90
 	if dispatchPolicy, queuePriority, found, err := s.research.ResearchItemThreadAllocationHint(ctx, candidate.ID); err == nil && found {
 		if dispatchPolicy == "hold" {
-			return false, agendaPlan.Sources, nil
+			return false, agendaPlan.Sources, nil, nil
 		}
 		if queuePriority > priority {
 			priority = queuePriority
 		}
 	} else if err != nil {
-		return false, nil, err
+		return false, nil, nil, err
 	}
 
 	batch, err := s.research.CreateDiscoveryBatch(ctx, research.CreateDiscoveryBatchParams{
@@ -960,7 +963,7 @@ func (s *Service) scheduleRevisitIfNeeded(ctx context.Context, candidate researc
 		}),
 	})
 	if err != nil {
-		return false, nil, err
+		return false, nil, nil, err
 	}
 
 	scheduledFor := until
@@ -977,11 +980,11 @@ func (s *Service) scheduleRevisitIfNeeded(ctx context.Context, candidate researc
 			ScheduledFor:     &scheduledFor,
 			InputPayloadJSON: payloadJSON,
 		}); err != nil {
-			return false, nil, err
+			return false, nil, nil, err
 		}
 	}
 
-	return true, agendaPlan.Sources, nil
+	return true, agendaPlan.Sources, &scheduledFor, nil
 }
 
 func batchResultFromRecord(batch research.DiscoveryBatch, rootTaskCount int) BatchResult {
