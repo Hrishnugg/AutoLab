@@ -13,7 +13,7 @@ The repository currently has:
   - `discovery_batches`
   - `discovery_tasks`
   - `scout_evidence`
-  - one-hop `source_scan`, `corroborate`, `hydrate_paper`, and `merge_candidate` workers
+  - one-hop `source_scan`, paper/repo/model `corroborate`, `hydrate_paper`, and `merge_candidate` workers
   - delayed direction agendas keyed by `direction_key + topic_shard`
   - planner-built multi-source follow-up batches from strong merged directions
 - PDF hydration into:

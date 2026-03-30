@@ -249,7 +249,7 @@ Scout discovery is now split conceptually:
 - `POST /api/v1/admin/discovery/sync` now plans a durable Scout mesh batch instead of doing a one-shot source sync
 - each batch creates bounded `source_scan` tasks per enabled `source + topic_shard`
 - source scans persist canonical items and `research_item_observations`, then write raw `scout_evidence`
-- strong paper evidence can trigger one-hop `corroborate` and `hydrate_paper` tasks
+- strong paper, repo, and model evidence can trigger one-hop `corroborate` tasks, and strong paper evidence can still trigger `hydrate_paper`
 - `merge_candidate` is the only task kind that writes the public merged read model:
   - `scout_findings` with `scout_key = merged__all`
   - `taste_scores`

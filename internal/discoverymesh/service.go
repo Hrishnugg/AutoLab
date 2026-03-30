@@ -512,7 +512,6 @@ func (s *Service) executeSourceScanTask(ctx context.Context, task research.Disco
 			return out, "failed", err
 		}
 
-		strongPaper := false
 		for _, item := range evidence {
 			if _, err := s.research.CreateScoutEvidence(ctx, research.CreateScoutEvidenceParams{
 				ResearchItemID:    item.ResearchItemID,
@@ -542,13 +541,8 @@ func (s *Service) executeSourceScanTask(ctx context.Context, task research.Disco
 				return out, "failed", err
 			}
 			out.EvidenceWritten++
-			if candidate.Kind == "paper" &&
-				(item.Recommendation == "propose" || item.Recommendation == "hydrate") &&
-				item.FinalScore >= s.config.CorroborateScoreThreshold &&
-				item.Confidence >= s.config.CorroborateConfidenceThreshold {
-				strongPaper = true
-			}
 		}
+		shouldCorroborate, shouldHydrate := shouldSpawnCorroboration(candidate, evidence, s.config)
 
 		created, err := s.ensureMergeTask(ctx, task.BatchID, candidate.ID)
 		if err != nil {
@@ -558,7 +552,7 @@ func (s *Service) executeSourceScanTask(ctx context.Context, task research.Disco
 			out.MergeTasks++
 		}
 
-		if strongPaper {
+		if shouldCorroborate {
 			created, err := s.ensureCorroborateTask(ctx, task, candidate)
 			if err != nil {
 				return out, "failed", err
@@ -567,7 +561,7 @@ func (s *Service) executeSourceScanTask(ctx context.Context, task research.Disco
 				out.CorroborateTasks++
 			}
 
-			if !candidate.HasPDFArtifact && !candidate.HasFullText {
+			if shouldHydrate {
 				created, err := s.ensureHydrateTask(ctx, task.BatchID, candidate.ID)
 				if err != nil {
 					return out, "failed", err
@@ -610,7 +604,7 @@ func (s *Service) executeCorroborateTask(ctx context.Context, task research.Disc
 		payload.MaxResults = s.config.CorroborateMaxResults
 	}
 	if len(payload.Sources) == 0 {
-		payload.Sources = alternatePaperSources(task.Source)
+		payload.Sources = corroborationSourcesForCandidate(task.Source, candidate.Kind)
 	}
 
 	out := corroborateTaskResult{
@@ -619,11 +613,7 @@ func (s *Service) executeCorroborateTask(ctx context.Context, task research.Disc
 	}
 
 	for _, sourceName := range payload.Sources {
-		result, err := s.sources.SyncSource(ctx, sourceName, discoverysources.DiscoverRequest{
-			Query:      candidate.Title,
-			TopicShard: task.TopicShard,
-			MaxResults: payload.MaxResults,
-		})
+		result, err := s.sources.SyncSource(ctx, sourceName, corroborationRequestForSource(sourceName, candidate, task.TopicShard, payload.MaxResults))
 		if err != nil {
 			out.Failed++
 			continue
@@ -873,7 +863,7 @@ func (s *Service) ensureCorroborateTask(ctx context.Context, parentTask research
 	}
 
 	payloadJSON, _ := json.Marshal(corroboratePayload{
-		Sources:    alternatePaperSources(parentTask.Source),
+		Sources:    corroborationSourcesForCandidate(parentTask.Source, candidate.Kind),
 		MaxResults: s.config.CorroborateMaxResults,
 	})
 	_, err = s.research.CreateDiscoveryTaskWithWorkflow(ctx, research.CreateDiscoveryTaskParams{
@@ -1004,17 +994,6 @@ func batchResultFromRecord(batch research.DiscoveryBatch, rootTaskCount int) Bat
 		SummaryJSON:   batch.SummaryJSON,
 		CreatedAt:     batch.CreatedAt,
 		FinishedAt:    batch.FinishedAt,
-	}
-}
-
-func alternatePaperSources(source string) []string {
-	switch strings.TrimSpace(source) {
-	case "arxiv":
-		return []string{"openalex"}
-	case "openalex":
-		return []string{"arxiv"}
-	default:
-		return []string{"arxiv", "openalex"}
 	}
 }
 

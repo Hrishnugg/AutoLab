@@ -192,7 +192,7 @@ Turn Scout from a single triage pass into a durable bounded discovery mesh that 
 - `scout_evidence` exists as the raw pre-merge evidence layer
 - `POST /api/v1/admin/discovery/sync` plans root `source_scan` tasks
 - `POST /api/v1/admin/scout/run` now performs merge-only reruns over persisted canonical items
-- one-hop `corroborate`, `hydrate_paper`, and delayed revisit scans are implemented
+- one-hop paper, repo, and model `corroborate` tasks, `hydrate_paper`, and delayed revisit scans are implemented
 - strong merged directions now schedule planner-built multi-source follow-up agendas keyed by `direction_key`
 - durable `discovery_direction_watches` records now persist direction state between merge cycles
 - merged Scout decisions now publish direction-level entries into the discovery board
