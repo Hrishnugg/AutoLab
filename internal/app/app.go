@@ -42,6 +42,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/reviewer"
 	"github.com/Hrishnugg/AutoLab/internal/scout"
 	"github.com/Hrishnugg/AutoLab/internal/storage"
+	"github.com/Hrishnugg/AutoLab/internal/strategic"
 	"github.com/Hrishnugg/AutoLab/internal/taste"
 )
 
@@ -68,6 +69,8 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	var architectRunner architect.Runner
 	var reviewerRunner reviewer.Runner
 	var councilRunner council.Runner
+	var strategicRunner strategic.Runner
+	var strategicScheduler strategic.Scheduler
 	var engineerDispatcher engineer.Dispatcher
 	var engineerSyncer engineer.Syncer
 	var engineerReader engineer.Reader
@@ -122,6 +125,28 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 				providers.GeminiAnalysisPolicy{
 					ThinkingLevel:  cfg.GeminiCouncilThinkingLevel,
 					ThinkingBudget: cfg.GeminiCouncilThinkingBudget,
+				},
+			))
+		}
+		if cfg.DeepSeekAPIKey != "" {
+			analysisProviders = append(analysisProviders, providers.NewDeepSeekAnalysisProvider(
+				cfg.DeepSeekAPIKey,
+				cfg.DeepSeekAPIBaseURL,
+				cfg.DeepSeekStrategicModel,
+				cfg.DeepSeekAnalysisTimeout,
+				providers.OpenAIAnalysisPolicy{
+					ReviewerReasoningEffort: cfg.OpenAIReviewerReasoningEffort,
+				},
+			))
+		}
+		if cfg.KimiAPIKey != "" {
+			analysisProviders = append(analysisProviders, providers.NewKimiAnalysisProvider(
+				cfg.KimiAPIKey,
+				cfg.KimiAPIBaseURL,
+				cfg.KimiStrategicModel,
+				cfg.KimiAnalysisTimeout,
+				providers.OpenAIAnalysisPolicy{
+					ReviewerReasoningEffort: cfg.OpenAIReviewerReasoningEffort,
 				},
 			))
 		}
@@ -186,12 +211,14 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		manifestService := manifests.NewService(logger, researchStore, artifactStore, analysisProvider, memorySearcher)
 		manifestRebuilder = manifestService
 		manifestRefresher := manifests.NewPersistedRefresher(researchStore)
+		strategicScheduler = strategic.NewPersistedScheduler(researchStore)
 		fullTextHydrator = fullTextService.WithManifestRefresher(manifestRefresher)
 		scoutService := scout.NewService(logger, researchStore, analysisProvider).WithManifestRefresher(manifestRefresher)
 		scoutRunner = scoutService
-		architectRunner = architect.NewService(logger, researchStore, analysisProvider).WithManifestRefresher(manifestRefresher)
+		architectRunner = architect.NewService(logger, researchStore, analysisProvider).WithManifestRefresher(manifestRefresher).WithStrategicScheduler(strategicScheduler)
 		reviewerRunner = reviewer.NewService(logger, researchStore, analysisProvider).WithManifestRefresher(manifestRefresher).WithContextBuilder(manifestService)
 		councilRunner = newCouncilService(logger, researchStore, cfg).WithManifestRefresher(manifestRefresher).WithContextBuilder(manifestService)
+		strategicRunner = newStrategicService(logger, researchStore, cfg).WithManifestRefresher(manifestRefresher).WithContextBuilder(manifestService)
 		engineerService := engineer.NewService(logger, researchStore, providerRegistry, artifactStore, engineer.ServiceConfig{
 			WorkspacesDir:                cfg.WorkspacesDir,
 			DefaultProvider:              cfg.DefaultComputeProvider,
@@ -201,12 +228,12 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 			LocalPromotionMaxRuntime:     cfg.LocalPromotionMaxRuntime,
 			LocalPromotionMaxBudgetCents: cfg.LocalPromotionMaxBudgetCents,
 		})
-		engineerService = engineerService.WithManifestRefresher(manifestRefresher)
+		engineerService = engineerService.WithManifestRefresher(manifestRefresher).WithStrategicScheduler(strategicScheduler)
 		engineerDispatcher = engineerService
 		engineerSyncer = engineerService
 		engineerReader = engineerService
 		engineerController = engineerService
-		chroniclerRunner = chronicler.NewService(logger, researchStore, artifactStore).WithManifestRefresher(manifestRefresher).WithTasteScheduler(tasteScheduler)
+		chroniclerRunner = chronicler.NewService(logger, researchStore, artifactStore).WithManifestRefresher(manifestRefresher).WithTasteScheduler(tasteScheduler).WithStrategicScheduler(strategicScheduler)
 		discoverySourceService := buildDiscoverySourceSyncer(logger, researchStore, cfg)
 		discoverySourceSyncer = discoverySourceService
 		if discoverySourceService != nil {
@@ -291,6 +318,17 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 					}
 				}
 				return architectRunner.Run(ctx, request)
+			})
+		}
+		if strategicRunner != nil {
+			jobManager.Register("strategic_council", func(ctx context.Context, payload json.RawMessage) (any, error) {
+				var request strategic.RunRequest
+				if len(payload) > 0 {
+					if err := json.Unmarshal(payload, &request); err != nil {
+						return nil, err
+					}
+				}
+				return strategicRunner.Run(ctx, request)
 			})
 		}
 		if reviewerRunner != nil {
@@ -407,12 +445,31 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 					}
 				})
 			}
+			if strategicScheduler != nil {
+				backgroundJobs = append(backgroundJobs, func(ctx context.Context) {
+					ticker := time.NewTicker(cfg.StrategicCouncilInterval)
+					defer ticker.Stop()
+					for {
+						select {
+						case <-ctx.Done():
+							return
+						case <-ticker.C:
+							if err := strategicScheduler.Schedule(ctx, strategic.RunRequest{
+								Limit:       cfg.StrategicCouncilLimit,
+								TriggerKind: "background",
+							}); err != nil && logger != nil && ctx.Err() == nil {
+								logger.Error("schedule strategic council run", "error", err)
+							}
+						}
+					}
+				})
+			}
 		}
 	}
 
 	handler := api.NewHandler(logger, func(ctx context.Context) error {
 		return postgres.Ready(ctx, db)
-	}, db, arxivSyncer, discoverySourceSyncer, discoveryMesh, fullTextHydrator, researchStore, scoutRunner, architectRunner, reviewerRunner, councilRunner, engineerDispatcher, engineerSyncer, engineerReader, engineerController, chroniclerRunner, manifestRebuilder, memoryEmbedder, memorySearcher, tasteBacktester, tasteConvergenceRunner, tasteInternalConsistencyRunner, jobManager)
+	}, db, arxivSyncer, discoverySourceSyncer, discoveryMesh, fullTextHydrator, researchStore, scoutRunner, architectRunner, reviewerRunner, councilRunner, strategicRunner, engineerDispatcher, engineerSyncer, engineerReader, engineerController, chroniclerRunner, manifestRebuilder, memoryEmbedder, memorySearcher, tasteBacktester, tasteConvergenceRunner, tasteInternalConsistencyRunner, jobManager)
 
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
@@ -490,6 +547,14 @@ func newCouncilService(logger *slog.Logger, researchStore *research.Store, cfg c
 		WithConfigurationError(configurationError)
 }
 
+func newStrategicService(logger *slog.Logger, researchStore *research.Store, cfg config.Config) *strategic.Service {
+	members, configurationError := buildStrategicMembers(cfg)
+	return strategic.NewService(logger, researchStore, strategic.Config{
+		PrimaryAxisWeight:     cfg.StrategicPrimaryAxisWeight,
+		DisagreementThreshold: cfg.StrategicDisagreementThreshold,
+	}, members...).WithProviderPolicy(5).WithConfigurationError(configurationError)
+}
+
 func buildCouncilMembers(cfg config.Config) ([]council.Member, string) {
 	members := make([]council.Member, 0, 3)
 	missing := make([]string, 0, 3)
@@ -561,6 +626,111 @@ func buildCouncilMembers(cfg config.Config) ([]council.Member, string) {
 	}
 	sort.Strings(missing)
 	return members, "council requires distinct OpenAI, Anthropic, and Gemini providers; missing: " + strings.Join(missing, ", ")
+}
+
+func buildStrategicMembers(cfg config.Config) ([]strategic.Member, string) {
+	members := make([]strategic.Member, 0, 5)
+	missing := make([]string, 0, 5)
+
+	if cfg.AnthropicAPIKey == "" {
+		missing = append(missing, "anthropic")
+	} else {
+		members = append(members, strategic.Member{
+			Role:        "novelty_evaluator",
+			PrimaryAxis: "novelty",
+			Analyzer: providers.NewAnthropicAnalysisProvider(
+				cfg.AnthropicAPIKey,
+				cfg.AnthropicAPIBaseURL,
+				cfg.AnthropicCouncilModel,
+				cfg.AnthropicAnalysisTimeout,
+				providers.AnthropicAnalysisPolicy{
+					ThinkingType:   cfg.AnthropicCouncilThinkingType,
+					ThinkingEffort: cfg.AnthropicCouncilThinkingEffort,
+					ThinkingBudget: cfg.AnthropicCouncilThinkingBudget,
+				},
+			),
+		})
+	}
+
+	if cfg.GeminiAPIKey == "" {
+		missing = append(missing, "gemini")
+	} else {
+		members = append(members, strategic.Member{
+			Role:        "pragmatist",
+			PrimaryAxis: "pragmatism",
+			Analyzer: providers.NewGeminiAnalysisProvider(
+				cfg.GeminiAPIKey,
+				cfg.GeminiAPIBaseURL,
+				cfg.GeminiCouncilModel,
+				cfg.GeminiAnalysisTimeout,
+				providers.GeminiAnalysisPolicy{
+					ThinkingLevel:  cfg.GeminiCouncilThinkingLevel,
+					ThinkingBudget: cfg.GeminiCouncilThinkingBudget,
+				},
+			),
+		})
+	}
+
+	if cfg.KimiAPIKey == "" {
+		missing = append(missing, "kimi")
+	} else {
+		members = append(members, strategic.Member{
+			Role:        "bridge_builder",
+			PrimaryAxis: "bridge_potential",
+			Analyzer: providers.NewKimiAnalysisProvider(
+				cfg.KimiAPIKey,
+				cfg.KimiAPIBaseURL,
+				cfg.KimiStrategicModel,
+				cfg.KimiAnalysisTimeout,
+				providers.OpenAIAnalysisPolicy{
+					ReviewerReasoningEffort: cfg.OpenAIReviewerReasoningEffort,
+				},
+			),
+		})
+	}
+
+	if cfg.DeepSeekAPIKey == "" {
+		missing = append(missing, "deepseek")
+	} else {
+		members = append(members, strategic.Member{
+			Role:        "skeptic",
+			PrimaryAxis: "skepticism",
+			Analyzer: providers.NewDeepSeekAnalysisProvider(
+				cfg.DeepSeekAPIKey,
+				cfg.DeepSeekAPIBaseURL,
+				cfg.DeepSeekStrategicModel,
+				cfg.DeepSeekAnalysisTimeout,
+				providers.OpenAIAnalysisPolicy{
+					ReviewerReasoningEffort: cfg.OpenAIReviewerReasoningEffort,
+				},
+			),
+		})
+	}
+
+	if cfg.OpenAIAPIKey == "" {
+		missing = append(missing, "openai")
+	} else {
+		members = append(members, strategic.Member{
+			Role:        "strategist",
+			PrimaryAxis: "strategy",
+			Analyzer: providers.NewNamedOpenAIAnalysisProvider(
+				"openai-strategist",
+				cfg.OpenAIAPIKey,
+				cfg.OpenAIAPIBaseURL,
+				cfg.OpenAICouncilPrimaryModel,
+				cfg.OpenAIAnalysisTimeout,
+				providers.OpenAIAnalysisPolicy{
+					ReviewerReasoningEffort: cfg.OpenAICouncilPrimaryReasoning,
+				},
+			),
+		})
+	}
+
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		return members, "missing strategic council providers: " + strings.Join(missing, ", ")
+	}
+	return members, ""
 }
 
 func (a *App) Run(ctx context.Context) error {

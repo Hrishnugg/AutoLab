@@ -12,6 +12,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/manifests"
 	"github.com/Hrishnugg/AutoLab/internal/providers"
 	"github.com/Hrishnugg/AutoLab/internal/research"
+	"github.com/Hrishnugg/AutoLab/internal/strategic"
 )
 
 type Runner interface {
@@ -41,6 +42,7 @@ type Service struct {
 	goalPrefix     string
 	maxTitleLength int
 	refresher      manifests.RefreshScheduler
+	strategic      strategic.Scheduler
 }
 
 func NewService(logger *slog.Logger, researchStore *research.Store, analyzers ...providers.AnalysisProvider) *Service {
@@ -62,6 +64,11 @@ func NewService(logger *slog.Logger, researchStore *research.Store, analyzers ..
 
 func (s *Service) WithManifestRefresher(refresher manifests.RefreshScheduler) *Service {
 	s.refresher = refresher
+	return s
+}
+
+func (s *Service) WithStrategicScheduler(scheduler strategic.Scheduler) *Service {
+	s.strategic = scheduler
 	return s
 }
 
@@ -143,6 +150,11 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		if s.refresher != nil {
 			if err := s.refresher.ScheduleProposalAndThread(ctx, proposal.ID, thread.ID, "architect_created_or_updated_proposal"); err != nil {
 				return RunResult{}, fmt.Errorf("schedule manifest refresh from architect: %w", err)
+			}
+		}
+		if createdThread && s.strategic != nil {
+			if err := s.strategic.ScheduleThreadReview(ctx, thread.ID, "thread_created"); err != nil {
+				return RunResult{}, fmt.Errorf("schedule strategic thread review from architect: %w", err)
 			}
 		}
 	}

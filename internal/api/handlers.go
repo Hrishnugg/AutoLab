@@ -30,6 +30,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/research"
 	"github.com/Hrishnugg/AutoLab/internal/reviewer"
 	"github.com/Hrishnugg/AutoLab/internal/scout"
+	"github.com/Hrishnugg/AutoLab/internal/strategic"
 	"github.com/Hrishnugg/AutoLab/internal/taste"
 )
 
@@ -81,6 +82,7 @@ type Handler struct {
 	architect        architect.Runner
 	reviewer         reviewer.Runner
 	council          council.Runner
+	strategic        strategic.Runner
 	engineerDispatch engineer.Dispatcher
 	engineerSync     engineer.Syncer
 	engineerRead     engineer.Reader
@@ -108,6 +110,7 @@ func NewHandler(
 	architectRunner architect.Runner,
 	reviewerRunner reviewer.Runner,
 	councilRunner council.Runner,
+	strategicRunner strategic.Runner,
 	engineerDispatcher engineer.Dispatcher,
 	engineerSyncer engineer.Syncer,
 	engineerReader engineer.Reader,
@@ -134,6 +137,7 @@ func NewHandler(
 		architect:        architectRunner,
 		reviewer:         reviewerRunner,
 		council:          councilRunner,
+		strategic:        strategicRunner,
 		engineerDispatch: engineerDispatcher,
 		engineerSync:     engineerSyncer,
 		engineerRead:     engineerReader,
@@ -310,15 +314,21 @@ func (h *Handler) ListThreads(w http.ResponseWriter, r *http.Request) {
 
 	rows, err := h.db.Query(r.Context(), `
 		SELECT
-			id::text,
-			slug,
-			title,
-			status,
-			CASE WHEN current_manifest_id IS NULL THEN NULL ELSE current_manifest_id::text END,
-			priority,
-			updated_at
-		FROM research_threads
-		ORDER BY updated_at DESC
+			t.id::text,
+			t.slug,
+			t.title,
+			t.status,
+			CASE WHEN t.current_manifest_id IS NULL THEN NULL ELSE t.current_manifest_id::text END,
+			t.priority,
+			COALESCE(ta.portfolio_tier, 'core'),
+			COALESCE(ta.queue_priority, t.priority),
+			COALESCE(ta.dispatch_policy, 'eligible'),
+			COALESCE(ta.target_budget_cents, 0),
+			COALESCE(ta.max_parallel_experiments, 1),
+			t.updated_at
+		FROM research_threads t
+		LEFT JOIN thread_allocations ta ON ta.thread_id = t.id
+		ORDER BY t.updated_at DESC
 		LIMIT $1
 	`, parseLimit(r))
 	if err != nil {
@@ -334,6 +344,13 @@ func (h *Handler) ListThreads(w http.ResponseWriter, r *http.Request) {
 		Status            string    `json:"status"`
 		CurrentManifestID *string   `json:"current_manifest_id"`
 		Priority          int       `json:"priority"`
+		Allocation        struct {
+			PortfolioTier          string `json:"portfolio_tier"`
+			QueuePriority          int    `json:"queue_priority"`
+			DispatchPolicy         string `json:"dispatch_policy"`
+			TargetBudgetCents      int64  `json:"target_budget_cents"`
+			MaxParallelExperiments int    `json:"max_parallel_experiments"`
+		} `json:"allocation"`
 		UpdatedAt         time.Time `json:"updated_at"`
 	}
 
@@ -347,6 +364,11 @@ func (h *Handler) ListThreads(w http.ResponseWriter, r *http.Request) {
 			&item.Status,
 			&item.CurrentManifestID,
 			&item.Priority,
+			&item.Allocation.PortfolioTier,
+			&item.Allocation.QueuePriority,
+			&item.Allocation.DispatchPolicy,
+			&item.Allocation.TargetBudgetCents,
+			&item.Allocation.MaxParallelExperiments,
 			&item.UpdatedAt,
 		); err != nil {
 			h.serverError(w, err)
@@ -849,6 +871,112 @@ func (h *Handler) ListCouncilVotes(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items": items,
 	})
+}
+
+func (h *Handler) ListStrategicCouncilSessions(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "strategic council sessions")
+		return
+	}
+
+	items, err := h.research.ListStrategicCouncilSessions(r.Context(), research.ListStrategicCouncilSessionsParams{
+		Limit:       parseLimit(r),
+		SessionKind: strings.TrimSpace(r.URL.Query().Get("session_kind")),
+		Status:      strings.TrimSpace(r.URL.Query().Get("status")),
+		ScopeKind:   strings.TrimSpace(r.URL.Query().Get("scope_kind")),
+		ScopeRef:    strings.TrimSpace(r.URL.Query().Get("scope_ref")),
+	})
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (h *Handler) GetStrategicCouncilSession(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "strategic council session")
+		return
+	}
+
+	sessionID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if sessionID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_session_id"})
+		return
+	}
+
+	session, ok, err := h.research.GetStrategicCouncilSession(r.Context(), sessionID)
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "strategic_session_not_found"})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"session": session})
+}
+
+func (h *Handler) ListStrategicCouncilVotes(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "strategic council votes")
+		return
+	}
+
+	round := 0
+	if raw := strings.TrimSpace(r.URL.Query().Get("round")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil {
+			round = parsed
+		}
+	}
+
+	items, err := h.research.ListStrategicCouncilVotes(r.Context(), research.ListStrategicCouncilVotesParams{
+		Limit:     parseLimit(r),
+		SessionID: strings.TrimSpace(r.URL.Query().Get("session_id")),
+		Round:     round,
+	})
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (h *Handler) ListThreadAllocations(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "thread allocations")
+		return
+	}
+
+	items, err := h.research.ListThreadAllocations(r.Context(), parseLimit(r))
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (h *Handler) GetAllocationPolicy(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "allocation policy")
+		return
+	}
+
+	policy, ok, err := h.research.GetActivePortfolioPolicy(r.Context())
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{"policy": nil})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"policy": policy})
 }
 
 func (h *Handler) ListTasteBacktests(w http.ResponseWriter, r *http.Request) {
@@ -1441,6 +1569,66 @@ func (h *Handler) RunCouncil(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, result)
 }
 
+func (h *Handler) RunStrategicCouncil(w http.ResponseWriter, r *http.Request) {
+	if h.strategic == nil {
+		notImplemented(w, "strategic council")
+		return
+	}
+
+	var request strategic.RunRequest
+	async := true
+	if r.Body != nil {
+		defer r.Body.Close()
+		var payload struct {
+			Limit       int    `json:"limit"`
+			SessionKind string `json:"session_kind"`
+			ThreadID    string `json:"thread_id"`
+			TriggerKind string `json:"trigger_kind"`
+			Async       *bool  `json:"async"`
+		}
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&payload); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+			return
+		}
+		request = strategic.RunRequest{
+			Limit:       payload.Limit,
+			SessionKind: payload.SessionKind,
+			ThreadID:    payload.ThreadID,
+			TriggerKind: payload.TriggerKind,
+		}
+		if payload.Async != nil {
+			async = *payload.Async
+		}
+	}
+
+	if async && h.jobs != nil {
+		job, err := h.jobs.SubmitPersisted(r.Context(), "strategic_council", request)
+		if err != nil {
+			if errors.Is(err, jobs.ErrPersistentStoreNotConfigured) {
+				job := h.jobs.Submit("strategic_council", func(ctx context.Context) (any, error) {
+					return h.strategic.Run(ctx, request)
+				})
+				writeJSON(w, http.StatusAccepted, map[string]any{"job": job})
+				return
+			}
+			h.serverError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"job": job})
+		return
+	}
+
+	result, err := h.strategic.Run(r.Context(), request)
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, result)
+}
+
 func (h *Handler) RunEngineerDispatch(w http.ResponseWriter, r *http.Request) {
 	if h.engineerDispatch == nil {
 		notImplemented(w, "engineer dispatch")
@@ -1725,6 +1913,14 @@ func (h *Handler) ApproveProposal(w http.ResponseWriter, r *http.Request) {
 			h.serverError(w, err)
 			return
 		}
+		if h.jobs != nil {
+			_, _ = h.jobs.SubmitPersisted(r.Context(), "strategic_council", strategic.RunRequest{
+				SessionKind: "thread_review",
+				ThreadID:    threadID,
+				TriggerKind: "human_override",
+				Limit:       1,
+			})
+		}
 	}
 
 	writeJSON(w, http.StatusAccepted, map[string]any{
@@ -1793,6 +1989,103 @@ func (h *Handler) ResolveCouncilEscalation(w http.ResponseWriter, r *http.Reques
 		"proposal_status": proposalStatusForCouncilDecision(decision),
 		"resolved_by":     defaultResolvedBy(request.ResolvedBy),
 	})
+}
+
+func (h *Handler) ResolveStrategicCouncilSession(w http.ResponseWriter, r *http.Request) {
+	if h.strategic == nil {
+		notImplemented(w, "strategic council")
+		return
+	}
+
+	sessionID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if sessionID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_session_id"})
+		return
+	}
+
+	var request struct {
+		Decision string `json:"decision"`
+		Summary  string `json:"summary"`
+	}
+	if r.Body != nil {
+		defer r.Body.Close()
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+			return
+		}
+	}
+
+	decision := strings.ToLower(strings.TrimSpace(request.Decision))
+	switch decision {
+	case "apply", "dismiss":
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_decision"})
+		return
+	}
+
+	if err := h.strategic.Resolve(r.Context(), strategic.ResolveRequest{
+		SessionID: sessionID,
+		Decision:  decision,
+		Summary:   strings.TrimSpace(request.Summary),
+	}); err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"session_id": sessionID,
+		"decision":   decision,
+		"status":     "resolved",
+	})
+}
+
+func (h *Handler) UpdateAllocationPolicy(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "allocation policy")
+		return
+	}
+
+	var request struct {
+		MoonshotTargetPct  int             `json:"moonshot_target_pct"`
+		CoreTargetPct      int             `json:"core_target_pct"`
+		MicroTargetPct     int             `json:"micro_target_pct"`
+		MinActiveMoonshots int             `json:"min_active_moonshots"`
+		TierDefaults       json.RawMessage `json:"tier_defaults"`
+		Rationale          string          `json:"rationale"`
+	}
+	if r.Body != nil {
+		defer r.Body.Close()
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+			return
+		}
+	}
+
+	policy, err := h.research.UpsertPortfolioPolicy(r.Context(), research.UpsertPortfolioPolicyParams{
+		MoonshotTargetPct:  request.MoonshotTargetPct,
+		CoreTargetPct:      request.CoreTargetPct,
+		MicroTargetPct:     request.MicroTargetPct,
+		MinActiveMoonshots: request.MinActiveMoonshots,
+		TierDefaultsJSON:   request.TierDefaults,
+		Rationale:          strings.TrimSpace(request.Rationale),
+	})
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	if h.jobs != nil {
+		_, _ = h.jobs.SubmitPersisted(r.Context(), "strategic_council", strategic.RunRequest{
+			SessionKind: "portfolio_review",
+			TriggerKind: "human_override",
+		})
+	}
+
+	writeJSON(w, http.StatusAccepted, map[string]any{"policy": policy})
 }
 
 func proposalStatusForCouncilDecision(decision string) string {

@@ -17,6 +17,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/providers"
 	"github.com/Hrishnugg/AutoLab/internal/research"
 	"github.com/Hrishnugg/AutoLab/internal/storage"
+	"github.com/Hrishnugg/AutoLab/internal/strategic"
 )
 
 type Dispatcher interface {
@@ -69,6 +70,7 @@ type Service struct {
 	storage   *storage.LocalStore
 	config    ServiceConfig
 	refresher manifests.RefreshScheduler
+	strategic strategic.Scheduler
 }
 
 func NewService(
@@ -105,6 +107,11 @@ func NewService(
 
 func (s *Service) WithManifestRefresher(refresher manifests.RefreshScheduler) *Service {
 	s.refresher = refresher
+	return s
+}
+
+func (s *Service) WithStrategicScheduler(scheduler strategic.Scheduler) *Service {
+	s.strategic = scheduler
 	return s
 }
 
@@ -230,6 +237,11 @@ func (s *Service) Sync(ctx context.Context, req SyncRequest) (SyncResult, error)
 		if s.refresher != nil {
 			if err := s.refresher.ScheduleProposalAndThread(ctx, candidate.ProposalID, candidate.ThreadID, "engineer_sync_updated_run_state"); err != nil {
 				return SyncResult{}, fmt.Errorf("schedule manifest refresh from engineer sync: %w", err)
+			}
+		}
+		if s.strategic != nil && isTerminalRunStatus(status.Status) {
+			if err := s.strategic.ScheduleThreadReview(ctx, candidate.ThreadID, "experiment_transition"); err != nil {
+				return SyncResult{}, fmt.Errorf("schedule strategic thread review from engineer sync: %w", err)
 			}
 		}
 	}

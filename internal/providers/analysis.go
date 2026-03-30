@@ -2,7 +2,9 @@ package providers
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Hrishnugg/AutoLab/internal/research"
@@ -196,12 +198,89 @@ type ManifestComposition struct {
 	Call            *AnalysisCall
 }
 
+type StrategicCouncilRequest struct {
+	SessionKind         string
+	ScopeKind           string
+	ScopeRef            string
+	SeatRole            string
+	PrimaryAxis         string
+	DeliberationStage   string
+	CouncilRound        int
+	ThreadSnapshotJSON  json.RawMessage
+	PortfolioSnapshotJSON json.RawMessage
+	AllocationPolicyJSON json.RawMessage
+	RecentSignalsJSON   json.RawMessage
+	WorkingContext      string
+	PriorSessionSummary string
+	PriorVotes          []StrategicVoteContext
+}
+
+type StrategicVoteContext struct {
+	SeatRole         string             `json:"seat_role"`
+	ModelProvider    string             `json:"model_provider"`
+	ModelName        string             `json:"model_name"`
+	PrimaryAxis      string             `json:"primary_axis"`
+	Recommendation   string             `json:"recommendation"`
+	Confidence       float64            `json:"confidence"`
+	HardVeto         bool               `json:"hard_veto"`
+	Summary          string             `json:"summary"`
+	AxisScores       map[string]float64 `json:"axis_scores"`
+	ProposedActions  StrategicActions   `json:"proposed_actions"`
+	Round            int                `json:"round"`
+}
+
+type StrategicActions struct {
+	PortfolioTier          string `json:"portfolio_tier"`
+	QueuePriority          int    `json:"queue_priority"`
+	DispatchPolicy         string `json:"dispatch_policy"`
+	TargetBudgetCents      int64  `json:"target_budget_cents"`
+	MaxParallelExperiments int    `json:"max_parallel_experiments"`
+	LifecycleAction        string `json:"lifecycle_action,omitempty"`
+}
+
+type StrategicCouncilResult struct {
+	Recommendation    string             `json:"recommendation"`
+	Confidence        float64            `json:"confidence"`
+	HardVeto          bool               `json:"hard_veto"`
+	Summary           string             `json:"summary"`
+	AxisScores        map[string]float64 `json:"axis_scores"`
+	CrossAxisTensions []string           `json:"cross_axis_tensions"`
+	ProposedActions   StrategicActions   `json:"proposed_actions"`
+	Reasoning         map[string]any     `json:"reasoning"`
+	Call              *AnalysisCall      `json:"call"`
+}
+
+func normalizeStrategicActions(actions StrategicActions) StrategicActions {
+	if strings.EqualFold(strings.TrimSpace(actions.LifecycleAction), "none") {
+		actions.LifecycleAction = ""
+	}
+	return actions
+}
+
+func normalizeStrategicReasoning(value any) map[string]any {
+	switch typed := value.(type) {
+	case nil:
+		return map[string]any{}
+	case map[string]any:
+		return typed
+	case string:
+		trimmed := strings.TrimSpace(typed)
+		if trimmed == "" {
+			return map[string]any{}
+		}
+		return map[string]any{"summary": trimmed}
+	default:
+		return map[string]any{"value": typed}
+	}
+}
+
 type AnalysisProvider interface {
 	Name() string
 	AnalyzeResearchItem(context.Context, ScoutAnalysisRequest) (ScoutAssessment, error)
 	DraftProposal(context.Context, ProposalDraftRequest) (ProposalDraft, error)
 	ReviewProposal(context.Context, ProposalReviewRequest) (ProposalReviewResult, error)
 	ComposeManifest(context.Context, ManifestComposeRequest) (ManifestComposition, error)
+	ReviewStrategicCouncil(context.Context, StrategicCouncilRequest) (StrategicCouncilResult, error)
 }
 
 type AnalysisRegistry struct {

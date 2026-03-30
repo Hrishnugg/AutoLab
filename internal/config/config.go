@@ -27,6 +27,7 @@ type Config struct {
 	EngineerDispatchLimit          int
 	EngineerSyncLimit              int
 	MemoryEmbedLimit               int
+	StrategicCouncilLimit          int
 	DefaultAnalysisProvider        string
 	DefaultComputeProvider         string
 	OpenAIAPIKey                   string
@@ -50,6 +51,14 @@ type Config struct {
 	GeminiCouncilModel             string
 	GeminiCouncilThinkingLevel     string
 	GeminiCouncilThinkingBudget    int
+	DeepSeekAPIKey                 string
+	DeepSeekAPIBaseURL             string
+	DeepSeekAnalysisTimeout        time.Duration
+	DeepSeekStrategicModel         string
+	KimiAPIKey                     string
+	KimiAPIBaseURL                 string
+	KimiAnalysisTimeout            time.Duration
+	KimiStrategicModel             string
 	ModalTokenID                   string
 	ModalTokenSecret               string
 	ModalEnvironment               string
@@ -87,6 +96,13 @@ type Config struct {
 	BrowserUseMaxPagesPerTask      int
 	OpenAICouncilPrimaryModel      string
 	OpenAICouncilPrimaryReasoning  string
+	StrategicCouncilInterval       time.Duration
+	StrategicPrimaryAxisWeight     float64
+	StrategicDisagreementThreshold float64
+	StrategicMoonshotTargetPct     int
+	StrategicCoreTargetPct         int
+	StrategicMicroTargetPct        int
+	StrategicMinActiveMoonshots    int
 	TasteConvergenceInterval       time.Duration
 	TasteBacktestSampleLimit       int
 	TasteHighThreshold             float64
@@ -143,6 +159,10 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	councilRunLimit, err := parsePositiveInt("COUNCIL_RUN_LIMIT", 10)
+	if err != nil {
+		return Config{}, err
+	}
+	strategicCouncilLimit, err := parsePositiveInt("STRATEGIC_COUNCIL_LIMIT", 10)
 	if err != nil {
 		return Config{}, err
 	}
@@ -221,9 +241,21 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("parse GEMINI_ANALYSIS_TIMEOUT: %w", err)
 	}
+	deepSeekAnalysisTimeout, err := time.ParseDuration(envOrDefault("DEEPSEEK_ANALYSIS_TIMEOUT", "10m"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse DEEPSEEK_ANALYSIS_TIMEOUT: %w", err)
+	}
+	kimiAnalysisTimeout, err := time.ParseDuration(envOrDefault("KIMI_ANALYSIS_TIMEOUT", "10m"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse KIMI_ANALYSIS_TIMEOUT: %w", err)
+	}
 	browserUseTaskTimeout, err := time.ParseDuration(envOrDefault("BROWSER_USE_TASK_TIMEOUT", "3m"))
 	if err != nil {
 		return Config{}, fmt.Errorf("parse BROWSER_USE_TASK_TIMEOUT: %w", err)
+	}
+	strategicCouncilInterval, err := time.ParseDuration(envOrDefault("STRATEGIC_COUNCIL_INTERVAL", "6h"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse STRATEGIC_COUNCIL_INTERVAL: %w", err)
 	}
 	tasteConvergenceInterval, err := time.ParseDuration(envOrDefault("TASTE_CONVERGENCE_INTERVAL", "24h"))
 	if err != nil {
@@ -316,6 +348,30 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	strategicPrimaryAxisWeight, err := parsePositiveFloat64("STRATEGIC_PRIMARY_AXIS_WEIGHT", 2)
+	if err != nil {
+		return Config{}, err
+	}
+	strategicDisagreementThreshold, err := parsePositiveFloat64("STRATEGIC_DISAGREEMENT_THRESHOLD", 25)
+	if err != nil {
+		return Config{}, err
+	}
+	strategicMoonshotTargetPct, err := parsePositiveInt("STRATEGIC_MOONSHOT_TARGET_PCT", 15)
+	if err != nil {
+		return Config{}, err
+	}
+	strategicCoreTargetPct, err := parsePositiveInt("STRATEGIC_CORE_TARGET_PCT", 65)
+	if err != nil {
+		return Config{}, err
+	}
+	strategicMicroTargetPct, err := parsePositiveInt("STRATEGIC_MICRO_TARGET_PCT", 20)
+	if err != nil {
+		return Config{}, err
+	}
+	strategicMinActiveMoonshots, err := parsePositiveInt("STRATEGIC_MIN_ACTIVE_MOONSHOTS", 1)
+	if err != nil {
+		return Config{}, err
+	}
 
 	return Config{
 		AppEnv:                         envOrDefault("APP_ENV", "development"),
@@ -332,6 +388,7 @@ func Load() (Config, error) {
 		ArchitectRunLimit:              architectRunLimit,
 		ReviewRunLimit:                 reviewRunLimit,
 		CouncilRunLimit:                councilRunLimit,
+		StrategicCouncilLimit:          strategicCouncilLimit,
 		EngineerDispatchLimit:          engineerDispatchLimit,
 		EngineerSyncLimit:              engineerSyncLimit,
 		MemoryEmbedLimit:               memoryEmbedLimit,
@@ -358,6 +415,14 @@ func Load() (Config, error) {
 		GeminiCouncilModel:             envOrDefault("GEMINI_COUNCIL_MODEL", "gemini-2.5-pro"),
 		GeminiCouncilThinkingLevel:     strings.ToLower(strings.TrimSpace(os.Getenv("GEMINI_COUNCIL_THINKING_LEVEL"))),
 		GeminiCouncilThinkingBudget:    geminiCouncilThinkingBudget,
+		DeepSeekAPIKey:                 strings.TrimSpace(os.Getenv("DEEPSEEK_API_KEY")),
+		DeepSeekAPIBaseURL:             envOrAliasDefault([]string{"DEEPSEEK_API_BASE_URL"}, "https://api.deepseek.com"),
+		DeepSeekAnalysisTimeout:        deepSeekAnalysisTimeout,
+		DeepSeekStrategicModel:         envOrDefault("DEEPSEEK_STRATEGIC_MODEL", "deepseek-reasoner"),
+		KimiAPIKey:                     strings.TrimSpace(envOrAliasDefault([]string{"MOONSHOT_API_KEY", "KIMI_API_KEY"}, "")),
+		KimiAPIBaseURL:                 envOrAliasDefault([]string{"MOONSHOT_API_BASE_URL", "KIMI_API_BASE_URL"}, "https://api.moonshot.ai/v1"),
+		KimiAnalysisTimeout:            kimiAnalysisTimeout,
+		KimiStrategicModel:             envOrAliasDefault([]string{"MOONSHOT_STRATEGIC_MODEL", "KIMI_STRATEGIC_MODEL"}, "kimi-k2.5"),
 		ModalTokenID:                   strings.TrimSpace(os.Getenv("MODAL_TOKEN_ID")),
 		ModalTokenSecret:               strings.TrimSpace(os.Getenv("MODAL_TOKEN_SECRET")),
 		ModalEnvironment:               strings.TrimSpace(os.Getenv("MODAL_ENVIRONMENT")),
@@ -395,6 +460,13 @@ func Load() (Config, error) {
 		BrowserUseMaxPagesPerTask:      browserUseMaxPagesPerTask,
 		OpenAICouncilPrimaryModel:      envOrDefault("OPENAI_COUNCIL_PRIMARY_MODEL", envOrDefault("OPENAI_ANALYSIS_MODEL", "gpt-5.4")),
 		OpenAICouncilPrimaryReasoning:  openAICouncilPrimaryReasoning,
+		StrategicCouncilInterval:       strategicCouncilInterval,
+		StrategicPrimaryAxisWeight:     strategicPrimaryAxisWeight,
+		StrategicDisagreementThreshold: strategicDisagreementThreshold,
+		StrategicMoonshotTargetPct:     strategicMoonshotTargetPct,
+		StrategicCoreTargetPct:         strategicCoreTargetPct,
+		StrategicMicroTargetPct:        strategicMicroTargetPct,
+		StrategicMinActiveMoonshots:    strategicMinActiveMoonshots,
 		TasteConvergenceInterval:       tasteConvergenceInterval,
 		TasteBacktestSampleLimit:       tasteBacktestSampleLimit,
 		TasteHighThreshold:             tasteHighThreshold,
@@ -438,6 +510,17 @@ func envOrDefault(key, fallback string) string {
 	}
 
 	return value
+}
+
+func envOrAliasDefault(keys []string, fallback string) string {
+	for _, key := range keys {
+		value := strings.TrimSpace(os.Getenv(key))
+		if value != "" {
+			return value
+		}
+	}
+
+	return fallback
 }
 
 func parseCSV(value string) []string {

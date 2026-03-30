@@ -1,0 +1,169 @@
+package strategic
+
+import (
+	"testing"
+
+	"github.com/Hrishnugg/AutoLab/internal/providers"
+	"github.com/Hrishnugg/AutoLab/internal/research"
+)
+
+func TestWeightedVoteScoreUsesPrimaryAxisWeight(t *testing.T) {
+	vote := memberVote{
+		PrimaryAxis: "strategy",
+		AxisScores: map[string]float64{
+			"novelty":          40,
+			"pragmatism":       50,
+			"bridge_potential": 60,
+			"skepticism":       70,
+			"strategy":         90,
+		},
+	}
+
+	score := weightedVoteScore(vote, 2)
+	if score <= 62 || score >= 68 {
+		t.Fatalf("expected strategy weighting to pull score upward, got %.2f", score)
+	}
+}
+
+func TestSecondRoundTriggersOnVarianceAndActionConflict(t *testing.T) {
+	service := NewService(nil, nil, Config{
+		PrimaryAxisWeight:     2,
+		DisagreementThreshold: 20,
+	})
+	votes := []memberVote{
+		{
+			SeatRole:       "a",
+			PrimaryAxis:    "novelty",
+			Recommendation: "accelerate",
+			AxisScores: map[string]float64{
+				"novelty":          90,
+				"pragmatism":       70,
+				"bridge_potential": 70,
+				"skepticism":       40,
+				"strategy":         75,
+			},
+			ProposedActions: providers.StrategicActions{DispatchPolicy: "eligible"},
+		},
+		{
+			SeatRole:       "b",
+			PrimaryAxis:    "skepticism",
+			Recommendation: "hold",
+			AxisScores: map[string]float64{
+				"novelty":          55,
+				"pragmatism":       68,
+				"bridge_potential": 72,
+				"skepticism":       85,
+				"strategy":         45,
+			},
+			ProposedActions: providers.StrategicActions{DispatchPolicy: "hold"},
+		},
+	}
+
+	reasons, variances := service.secondRoundTriggers(votes)
+	if len(reasons) == 0 {
+		t.Fatal("expected second-round triggers")
+	}
+	if variances["strategy"] < 20 {
+		t.Fatalf("expected high strategy variance, got %.2f", variances["strategy"])
+	}
+}
+
+func TestResolveDecisionSeparatesHumanGateLifecycleActions(t *testing.T) {
+	service := NewService(nil, nil, Config{
+		PrimaryAxisWeight:     2,
+		DisagreementThreshold: 25,
+	})
+	votes := []memberVote{
+		{
+			SeatRole:       "strategist",
+			PrimaryAxis:    "strategy",
+			Recommendation: "pause",
+			Confidence:     82,
+			AxisScores: map[string]float64{
+				"novelty":          72,
+				"pragmatism":       45,
+				"bridge_potential": 60,
+				"skepticism":       88,
+				"strategy":         62,
+			},
+			ProposedActions: providers.StrategicActions{
+				PortfolioTier:          "micro",
+				QueuePriority:          20,
+				DispatchPolicy:         "hold",
+				TargetBudgetCents:      200,
+				MaxParallelExperiments: 1,
+				LifecycleAction:        "pause",
+			},
+		},
+		{
+			SeatRole:       "skeptic",
+			PrimaryAxis:    "skepticism",
+			Recommendation: "hold",
+			Confidence:     79,
+			HardVeto:       true,
+			AxisScores: map[string]float64{
+				"novelty":          60,
+				"pragmatism":       48,
+				"bridge_potential": 58,
+				"skepticism":       92,
+				"strategy":         50,
+			},
+			ProposedActions: providers.StrategicActions{
+				PortfolioTier:          "micro",
+				QueuePriority:          15,
+				DispatchPolicy:         "hold",
+				TargetBudgetCents:      100,
+				MaxParallelExperiments: 1,
+				LifecycleAction:        "pause",
+			},
+		},
+	}
+
+	decision := service.resolveDecision(votes, nil, axisVariances(votes))
+	if !decision.HumanGate {
+		t.Fatal("expected human gate for pause/hard-veto path")
+	}
+	if decision.HumanActions.LifecycleAction != "pause" {
+		t.Fatalf("expected pause human action, got %q", decision.HumanActions.LifecycleAction)
+	}
+	if decision.AutoActions.DispatchPolicy != "hold" {
+		t.Fatalf("expected low-risk hold action to remain auto-applicable, got %q", decision.AutoActions.DispatchPolicy)
+	}
+}
+
+func TestAllocatePortfolioTiersHonorsMoonshotMinimum(t *testing.T) {
+	policy := research.PortfolioPolicy{
+		MoonshotTargetPct:  15,
+		CoreTargetPct:      65,
+		MicroTargetPct:     20,
+		MinActiveMoonshots: 1,
+	}
+	decisions := []threadDecisionRecord{
+		{
+			Candidate: research.StrategicThreadCandidate{ThreadID: "thread-a"},
+			Decision: sessionDecision{AutoActions: providers.StrategicActions{PortfolioTier: "core", QueuePriority: 90}},
+		},
+		{
+			Candidate: research.StrategicThreadCandidate{ThreadID: "thread-b"},
+			Decision: sessionDecision{AutoActions: providers.StrategicActions{PortfolioTier: "core", QueuePriority: 70}},
+		},
+		{
+			Candidate: research.StrategicThreadCandidate{ThreadID: "thread-c"},
+			Decision: sessionDecision{AutoActions: providers.StrategicActions{PortfolioTier: "micro", QueuePriority: 30}},
+		},
+	}
+
+	assigned := allocatePortfolioTiers(policy, decisions)
+	moonshots := 0
+	for _, tier := range assigned {
+		if tier == "moonshot" {
+			moonshots++
+		}
+	}
+	if moonshots < 1 {
+		t.Fatalf("expected at least one moonshot, got %d", moonshots)
+	}
+	if assigned["thread-a"] != "moonshot" {
+		t.Fatalf("expected highest-priority thread to be promoted to moonshot, got %q", assigned["thread-a"])
+	}
+}

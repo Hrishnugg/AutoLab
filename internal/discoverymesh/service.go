@@ -929,6 +929,17 @@ func (s *Service) scheduleRevisitIfNeeded(ctx context.Context, candidate researc
 	if exists {
 		return false, nil
 	}
+	priority := 90
+	if dispatchPolicy, queuePriority, found, err := s.research.ResearchItemThreadAllocationHint(ctx, candidate.ID); err == nil && found {
+		if dispatchPolicy == "hold" {
+			return false, nil
+		}
+		if queuePriority > priority {
+			priority = queuePriority
+		}
+	} else if err != nil {
+		return false, err
+	}
 
 	batch, err := s.research.CreateDiscoveryBatch(ctx, research.CreateDiscoveryBatchParams{
 		TriggerKind: "watch_revisit",
@@ -956,7 +967,7 @@ func (s *Service) scheduleRevisitIfNeeded(ctx context.Context, candidate researc
 	_, err = s.research.CreateDiscoveryTaskWithWorkflow(ctx, research.CreateDiscoveryTaskParams{
 		BatchID:          batch.ID,
 		TaskKind:         "source_scan",
-		Priority:         90,
+		Priority:         priority,
 		Source:           candidate.Source,
 		TopicShard:       topicShard,
 		Query:            firstNonEmpty(merged.DirectionSummary, candidate.Title),

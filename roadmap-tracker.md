@@ -31,6 +31,18 @@ The repository currently has:
 - reviewer pass with proposal reviews, direct resolution, and Council escalation when needed
 - three-provider Council with OpenAI, Anthropic, and Gemini seats
 - Council round-2 deliberation, veto handling, blocked-configuration fail-closed behavior, and `human_gate_required` proposals
+- strategic five-seat Council with:
+  - thread-level and portfolio-level review sessions
+  - Anthropic, Gemini, Kimi, DeepSeek, and OpenAI seats
+  - round-two escalation on veto, variance, or action conflict
+  - human-gated lifecycle actions
+- thread allocation read model with:
+  - `portfolio_tier`
+  - `queue_priority`
+  - `dispatch_policy`
+  - `target_budget_cents`
+  - `max_parallel_experiments`
+- portfolio policy storage and admin-updatable defaults
 - working-memory manifests at:
   - `global`
   - `thread`
@@ -60,13 +72,13 @@ The repository currently has:
 
 - Practical V1 core-loop progress: about `97-98%`
 - Practical V1 productization/hardening progress: about `84-90%`
-- Final-vision progress: about `66-70%`
+- Final-vision progress: about `74-78%`
 
 Interpretation:
 
 - the internal research loop is now real and has been exercised live
 - the main remaining V1 work is product surface and ops hardening
-- the largest remaining final-vision gaps are strategic Council authority, deeper taste maturity, and self-improvement
+- the largest remaining final-vision gaps are deeper Scout autonomy, Architect program ownership, taste maturity, and self-improvement
 
 ## V1 Goal
 
@@ -86,8 +98,9 @@ V1 is complete when the system can run a usable internal research loop:
 
 1. improve run cost accounting, remote artifact sync, and operator controls
 2. deepen Scout further from the bounded mesh into stronger autonomous query planning
-3. wait for the Paper design pass, then implement the internal dashboard for inbox, findings, proposals, experiments, manifests, and LLM traces
-4. harden the taste system further with richer version comparisons and better outcome sourcing
+3. expand Architect into long-lived thread/program ownership
+4. wait for the Paper design pass, then implement the internal dashboard for inbox, findings, proposals, experiments, manifests, allocations, and LLM traces
+5. harden the taste system further with richer version comparisons and better outcome sourcing
 
 ## Remaining Work For V1
 
@@ -106,7 +119,7 @@ V1 is complete when the system can run a usable internal research loop:
 ### Planning
 
 - proposal revision loop
-- council expansion beyond proposal scope into broader resource and prioritization governance
+- richer strategic allocator controls and operator UX
 - richer reviewer/council UX
 - approval queue UI and operator overrides where desired
 - prompt/version management UI for provider-backed planning
@@ -154,10 +167,9 @@ The final system goes beyond V1 into a continuously running autonomous research 
 
 ### Governance
 
-- strategic resource allocator
-- council governance beyond proposal scope
-- richer reviewer/council operator UX and visibility
-- reviewer-to-council escalation is implemented; next is deeper authority and portfolio governance
+- richer strategic allocator policies and dashboard/operator UX
+- stronger long-range planning authority above thread review
+- reviewer-to-council escalation and strategic allocation are implemented; next is deeper authority and portfolio governance UX
 
 ### Research Engine
 
@@ -190,6 +202,9 @@ The fastest path from here is:
 
 1. improve operator controls, cost accounting, and remote artifact handling
 2. deepen Scout autonomy and query planning on top of the new durable mesh
-3. implement the dashboard once the Paper design is ready
-4. deepen taste version comparisons and outcome sourcing
-5. then add safe self-improvement
+3. expand Architect into long-running research program ownership
+4. implement the dashboard once the Paper design is ready
+5. deepen taste version comparisons and outcome sourcing
+6. then add safe self-improvement
+
+For the fuller ranked build sequence from the current repo toward the spec's final vision, see [final-vision-convergence-plan.md](/Users/hrishihari/Projects/AutoLab/final-vision-convergence-plan.md).

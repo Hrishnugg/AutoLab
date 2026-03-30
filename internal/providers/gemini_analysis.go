@@ -230,6 +230,41 @@ func (p *GeminiAnalysisProvider) ComposeManifest(ctx context.Context, req Manife
 	}, nil
 }
 
+func (p *GeminiAnalysisProvider) ReviewStrategicCouncil(ctx context.Context, req StrategicCouncilRequest) (StrategicCouncilResult, error) {
+	var output struct {
+		Recommendation    string             `json:"recommendation"`
+		Confidence        float64            `json:"confidence"`
+		HardVeto          bool               `json:"hard_veto"`
+		Summary           string             `json:"summary"`
+		AxisScores        map[string]float64 `json:"axis_scores"`
+		CrossAxisTensions []string           `json:"cross_axis_tensions"`
+		ProposedActions   StrategicActions   `json:"proposed_actions"`
+		Reasoning         map[string]any     `json:"reasoning"`
+	}
+
+	call, err := p.runStructuredJSON(ctx, geminiAnalysisRequest{
+		Instructions:    strategicCouncilPromptInstructions(),
+		UserText:        buildStrategicCouncilInput(req),
+		Schema:          strategicCouncilStructuredSchema(),
+		MaxOutputTokens: p.policy.MaxOutputTokens,
+	}, &output)
+	if err != nil {
+		return StrategicCouncilResult{}, err
+	}
+
+	return StrategicCouncilResult{
+		Recommendation:    output.Recommendation,
+		Confidence:        output.Confidence,
+		HardVeto:          output.HardVeto,
+		Summary:           output.Summary,
+		AxisScores:        output.AxisScores,
+		CrossAxisTensions: output.CrossAxisTensions,
+		ProposedActions:   normalizeStrategicActions(output.ProposedActions),
+		Reasoning:         output.Reasoning,
+		Call:              call,
+	}, nil
+}
+
 type geminiAnalysisRequest struct {
 	Instructions    string
 	UserText        string

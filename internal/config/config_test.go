@@ -60,3 +60,27 @@ func TestLoadOpenAIRolePolicyRejectsInvalidReasoningEffort(t *testing.T) {
 		t.Fatalf("expected error to reference OPENAI_REVIEWER_REASONING_EFFORT, got %v", err)
 	}
 }
+
+func TestLoadMoonshotAliases(t *testing.T) {
+	t.Setenv("MOONSHOT_API_KEY", "moonshot-key")
+	t.Setenv("MOONSHOT_API_BASE_URL", "https://api.moonshot.ai/v1")
+	t.Setenv("MOONSHOT_STRATEGIC_MODEL", "kimi-k2.5")
+	t.Setenv("KIMI_API_KEY", "")
+	t.Setenv("KIMI_API_BASE_URL", "")
+	t.Setenv("KIMI_STRATEGIC_MODEL", "")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load returned error: %v", err)
+	}
+
+	if cfg.KimiAPIKey != "moonshot-key" {
+		t.Fatalf("expected moonshot alias key, got %q", cfg.KimiAPIKey)
+	}
+	if cfg.KimiAPIBaseURL != "https://api.moonshot.ai/v1" {
+		t.Fatalf("expected moonshot alias base URL, got %q", cfg.KimiAPIBaseURL)
+	}
+	if cfg.KimiStrategicModel != "kimi-k2.5" {
+		t.Fatalf("expected moonshot alias model, got %q", cfg.KimiStrategicModel)
+	}
+}

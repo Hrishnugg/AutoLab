@@ -390,6 +390,85 @@ func (p *MockAnalysisProvider) ComposeManifest(_ context.Context, req ManifestCo
 	}, nil
 }
 
+func (p *MockAnalysisProvider) ReviewStrategicCouncil(_ context.Context, req StrategicCouncilRequest) (StrategicCouncilResult, error) {
+	threadText := normalizedAnalysisText(string(req.ThreadSnapshotJSON), string(req.PortfolioSnapshotJSON), string(req.RecentSignalsJSON), req.WorkingContext)
+	novelty := boundedRound(55+keywordScore(threadText, []string{"novel", "moonshot", "frontier", "breakthrough", "new"}), 95)
+	pragmatism := boundedRound(58+keywordScore(threadText, []string{"reproduce", "baseline", "feasible", "runtime", "budget"}), 95)
+	bridge := boundedRound(54+keywordScore(threadText, []string{"bridge", "transfer", "cross", "multimodal", "tool"}), 95)
+	skepticism := boundedRound(56+keywordScore(threadText, []string{"risk", "failure", "uncertain", "weakness", "cost"}), 95)
+	strategy := boundedRound(60+keywordScore(threadText, []string{"portfolio", "thesis", "roadmap", "strategic", "allocation"}), 96)
+
+	axisScores := map[string]float64{
+		"novelty":          novelty,
+		"pragmatism":       pragmatism,
+		"bridge_potential": bridge,
+		"skepticism":       skepticism,
+		"strategy":         strategy,
+	}
+	confidence := boundedRound(68+keywordScore(threadText, []string{"report", "experiment", "result", "manifest"}), 95)
+	recommendation := "maintain"
+	actions := StrategicActions{
+		PortfolioTier:          "core",
+		QueuePriority:          65,
+		DispatchPolicy:         "eligible",
+		TargetBudgetCents:      1200,
+		MaxParallelExperiments: 1,
+	}
+
+	switch req.PrimaryAxis {
+	case "novelty":
+		if novelty >= 75 && strategy >= 70 {
+			recommendation = "accelerate"
+			actions.PortfolioTier = "moonshot"
+			actions.QueuePriority = 88
+			actions.TargetBudgetCents = 2200
+		}
+	case "skepticism":
+		if skepticism >= 78 {
+			recommendation = "hold"
+			actions.DispatchPolicy = "hold"
+			actions.QueuePriority = 30
+		}
+	default:
+		if strategy >= 78 && pragmatism >= 65 {
+			recommendation = "accelerate"
+			actions.QueuePriority = 82
+			actions.TargetBudgetCents = 1800
+		} else if skepticism >= 76 && pragmatism < 60 {
+			recommendation = "deprioritize"
+			actions.PortfolioTier = "micro"
+			actions.QueuePriority = 35
+			actions.TargetBudgetCents = 500
+		}
+	}
+
+	summary := fmt.Sprintf("%s reviewed %s scope %q and recommends %s with queue priority %d.", req.SeatRole, defaultPromptString(req.ScopeKind, "thread"), req.ScopeRef, recommendation, actions.QueuePriority)
+	return StrategicCouncilResult{
+		Recommendation:    recommendation,
+		Confidence:        confidence,
+		HardVeto:          recommendation == "hold" && req.PrimaryAxis == "skepticism" && skepticism >= 85,
+		Summary:           summary,
+		AxisScores:        axisScores,
+		CrossAxisTensions: []string{"mock strategic reasoning is heuristic only"},
+		ProposedActions:   actions,
+		Reasoning: map[string]any{
+			"summary":           summary,
+			"thesis":            "Heuristic strategic vote based on thread text signals.",
+			"main_tradeoffs":    []string{"novelty vs delivery confidence", "risk vs queue priority"},
+			"action_rationale":  "Mock provider maps higher novelty/strategy to acceleration and higher skepticism to hold/deprioritize.",
+			"blocking_concerns": []string{},
+		},
+		Call: &AnalysisCall{
+			ModelProvider:    p.Name(),
+			ModelName:        "mock-analysis-v1",
+			RequestPayload:   map[string]any{"seat_role": req.SeatRole, "primary_axis": req.PrimaryAxis},
+			ResponsePayload:  map[string]any{"recommendation": recommendation, "queue_priority": actions.QueuePriority},
+			StructuredOutput: map[string]any{"recommendation": recommendation, "axis_scores": axisScores},
+			Status:           "succeeded",
+		},
+	}, nil
+}
+
 func isCouncilDeliberationStage(stage string) bool {
 	stage = strings.ToLower(strings.TrimSpace(stage))
 	return stage == "council" || strings.HasPrefix(stage, "council_round_")
@@ -473,4 +552,14 @@ func boundedRound(value, max float64) float64 {
 
 func round2(value float64) float64 {
 	return math.Round(value*100) / 100
+}
+
+func keywordScore(text string, keywords []string) float64 {
+	score := 0.0
+	for _, keyword := range keywords {
+		if strings.Contains(text, keyword) {
+			score += 6
+		}
+	}
+	return score
 }

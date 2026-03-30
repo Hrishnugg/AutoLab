@@ -234,6 +234,42 @@ func (p *AnthropicAnalysisProvider) ComposeManifest(ctx context.Context, req Man
 	}, nil
 }
 
+func (p *AnthropicAnalysisProvider) ReviewStrategicCouncil(ctx context.Context, req StrategicCouncilRequest) (StrategicCouncilResult, error) {
+	var output struct {
+		Recommendation    string             `json:"recommendation"`
+		Confidence        float64            `json:"confidence"`
+		HardVeto          bool               `json:"hard_veto"`
+		Summary           string             `json:"summary"`
+		AxisScores        map[string]float64 `json:"axis_scores"`
+		CrossAxisTensions []string           `json:"cross_axis_tensions"`
+		ProposedActions   StrategicActions   `json:"proposed_actions"`
+		Reasoning         map[string]any     `json:"reasoning"`
+	}
+
+	call, err := p.runStructuredJSON(ctx, anthropicAnalysisRequest{
+		Instructions:    strategicCouncilPromptInstructions(),
+		UserText:        buildStrategicCouncilInput(req),
+		SchemaName:      "strategic_council_review",
+		Schema:          strategicCouncilStructuredSchema(),
+		MaxOutputTokens: p.policy.MaxOutputTokens,
+	}, &output)
+	if err != nil {
+		return StrategicCouncilResult{}, err
+	}
+
+	return StrategicCouncilResult{
+		Recommendation:    output.Recommendation,
+		Confidence:        output.Confidence,
+		HardVeto:          output.HardVeto,
+		Summary:           output.Summary,
+		AxisScores:        output.AxisScores,
+		CrossAxisTensions: output.CrossAxisTensions,
+		ProposedActions:   normalizeStrategicActions(output.ProposedActions),
+		Reasoning:         output.Reasoning,
+		Call:              call,
+	}, nil
+}
+
 type anthropicAnalysisRequest struct {
 	Instructions    string
 	UserText        string

@@ -32,6 +32,7 @@ The app now supports a built-in background discovery loop. When enabled, it will
 - generate draft Architect proposals for items Scout escalates
 - run Reviewer on new draft proposals
 - escalate disputed proposals into Council when needed
+- run a separate five-seat strategic Council over threads and portfolio allocation
 - dispatch approved proposals into Engineer runs
 - sync active experiment runs back into the database
 - publish reports for completed experiments
@@ -53,6 +54,7 @@ Relevant env vars:
 - `ENGINEER_DISPATCH_LIMIT`
 - `ENGINEER_SYNC_LIMIT`
 - `MEMORY_EMBED_LIMIT`
+- `STRATEGIC_COUNCIL_LIMIT`
 - `DEFAULT_ANALYSIS_PROVIDER`
 - `DEFAULT_COMPUTE_PROVIDER`
 - `OPENAI_API_KEY`
@@ -86,6 +88,24 @@ Relevant env vars:
 - `GEMINI_COUNCIL_MODEL`
 - `GEMINI_COUNCIL_THINKING_LEVEL`
 - `GEMINI_COUNCIL_THINKING_BUDGET`
+- `DEEPSEEK_API_KEY`
+- `DEEPSEEK_API_BASE_URL`
+- `DEEPSEEK_ANALYSIS_TIMEOUT`
+- `DEEPSEEK_STRATEGIC_MODEL`
+- `MOONSHOT_API_KEY` or `KIMI_API_KEY`
+- `MOONSHOT_API_BASE_URL` or `KIMI_API_BASE_URL`
+- `MOONSHOT_STRATEGIC_MODEL` or `KIMI_STRATEGIC_MODEL`
+- `KIMI_API_KEY`
+- `KIMI_API_BASE_URL`
+- `KIMI_ANALYSIS_TIMEOUT`
+- `KIMI_STRATEGIC_MODEL`
+- `STRATEGIC_COUNCIL_INTERVAL`
+- `STRATEGIC_PRIMARY_AXIS_WEIGHT`
+- `STRATEGIC_DISAGREEMENT_THRESHOLD`
+- `STRATEGIC_MOONSHOT_TARGET_PCT`
+- `STRATEGIC_CORE_TARGET_PCT`
+- `STRATEGIC_MICRO_TARGET_PCT`
+- `STRATEGIC_MIN_ACTIVE_MOONSHOTS`
 - `MODAL_TOKEN_ID`
 - `MODAL_TOKEN_SECRET`
 - `MODAL_ENVIRONMENT`
@@ -175,6 +195,11 @@ The local Compose stack includes Adminer for database inspection.
 - `GET /api/v1/proposal-reviews`
 - `GET /api/v1/council/escalations`
 - `GET /api/v1/council/votes`
+- `GET /api/v1/strategic-council/sessions`
+- `GET /api/v1/strategic-council/sessions/{id}`
+- `GET /api/v1/strategic-council/votes`
+- `GET /api/v1/allocations/threads`
+- `GET /api/v1/allocations/policy`
 - `GET /api/v1/taste/backtests`
 - `GET /api/v1/taste/backtests/{id}`
 - `GET /api/v1/taste/metrics`
@@ -198,6 +223,9 @@ The local Compose stack includes Adminer for database inspection.
 - `POST /api/v1/admin/review/run`
 - `POST /api/v1/admin/council/run`
 - `POST /api/v1/admin/council/escalations/{id}/resolve`
+- `POST /api/v1/admin/strategic-council/run`
+- `POST /api/v1/admin/strategic-council/sessions/{id}/resolve`
+- `POST /api/v1/admin/allocations/policy`
 - `POST /api/v1/admin/engineer/dispatch`
 - `POST /api/v1/admin/engineer/sync`
 - `POST /api/v1/admin/chronicler/run`

@@ -1817,8 +1817,25 @@ func (s *Store) ListEngineerDispatchCandidates(ctx context.Context, limit int) (
 			p.risk_assessment,
 			COALESCE(p.approved_by, '') AS approved_by
 		FROM proposals p
+		JOIN research_threads t ON t.id = p.thread_id
+		LEFT JOIN thread_allocations ta ON ta.thread_id = p.thread_id
+		LEFT JOIN LATERAL (
+			SELECT COUNT(*) AS active_runs
+			FROM experiments e
+			LEFT JOIN LATERAL (
+				SELECT status
+				FROM experiment_runs er
+				WHERE er.experiment_id = e.id
+				ORDER BY er.created_at DESC, er.updated_at DESC
+				LIMIT 1
+			) latest_run ON TRUE
+			WHERE e.thread_id = p.thread_id
+			  AND COALESCE(latest_run.status, e.status) IN ('queued', 'starting', 'running')
+		) active ON TRUE
 		WHERE p.status IN ('approved', 'scheduled')
-		ORDER BY p.updated_at DESC
+		  AND COALESCE(ta.dispatch_policy, 'eligible') = 'eligible'
+		  AND COALESCE(active.active_runs, 0) < COALESCE(ta.max_parallel_experiments, 1)
+		ORDER BY COALESCE(ta.queue_priority, t.priority) DESC, p.updated_at DESC
 		LIMIT $1
 	`, limit)
 	if err != nil {

@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"sort"
@@ -243,6 +245,43 @@ func (p *OpenAIAnalysisProvider) ComposeManifest(ctx context.Context, req Manife
 	}, nil
 }
 
+func (p *OpenAIAnalysisProvider) ReviewStrategicCouncil(ctx context.Context, req StrategicCouncilRequest) (StrategicCouncilResult, error) {
+	var output struct {
+		Recommendation    string             `json:"recommendation"`
+		Confidence        float64            `json:"confidence"`
+		HardVeto          bool               `json:"hard_veto"`
+		Summary           string             `json:"summary"`
+		AxisScores        map[string]float64 `json:"axis_scores"`
+		CrossAxisTensions []string           `json:"cross_axis_tensions"`
+		ProposedActions   StrategicActions   `json:"proposed_actions"`
+		Reasoning         map[string]any     `json:"reasoning"`
+	}
+
+	call, err := p.runStructuredJSON(ctx, openAIAnalysisRequest{
+		Instructions:    strategicCouncilPromptInstructions(),
+		UserText:        buildStrategicCouncilInput(req),
+		SchemaName:      "strategic_council_review",
+		Schema:          strategicCouncilStructuredSchema(),
+		ReasoningEffort: p.policy.ReviewerReasoningEffort,
+		MaxOutputTokens: p.policy.ReviewerMaxOutputTokens,
+	}, &output)
+	if err != nil {
+		return StrategicCouncilResult{}, err
+	}
+
+	return StrategicCouncilResult{
+		Recommendation:    output.Recommendation,
+		Confidence:        output.Confidence,
+		HardVeto:          output.HardVeto,
+		Summary:           output.Summary,
+		AxisScores:        output.AxisScores,
+		CrossAxisTensions: output.CrossAxisTensions,
+		ProposedActions:   normalizeStrategicActions(output.ProposedActions),
+		Reasoning:         output.Reasoning,
+		Call:              call,
+	}, nil
+}
+
 type openAIAnalysisRequest struct {
 	Instructions    string
 	UserText        string
@@ -324,6 +363,9 @@ func (p *OpenAIAnalysisProvider) runStructuredJSONAttempt(ctx context.Context, r
 	started := time.Now()
 	resp, err := p.httpClient.Do(httpReq)
 	if err != nil {
+		if allowRetry && isRetryableOpenAITransportError(err) {
+			return p.runStructuredJSONAttempt(ctx, req, output, false)
+		}
 		return nil, fmt.Errorf("openai request failed: %w", err)
 	}
 	defer resp.Body.Close()
@@ -537,6 +579,15 @@ func extractResponseOutputText(payload map[string]any) (string, error) {
 	return "", fmt.Errorf("openai response missing output text")
 }
 
+func isRetryableOpenAITransportError(err error) bool {
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	text := strings.ToLower(err.Error())
+	return strings.Contains(text, "tls handshake timeout") || strings.Contains(text, "connection reset by peer")
+}
+
 func cloneMap(input map[string]any) map[string]any {
 	data, err := json.Marshal(input)
 	if err != nil {
@@ -563,6 +614,10 @@ func reviewerPromptInstructions() string {
 
 func manifestPromptInstructions() string {
 	return "You are the working-memory synthesis layer for an autonomous AI/ML research lab. You will receive deterministic lab state for one scope. Preserve authoritative facts, statuses, identifiers, and timestamps, but synthesize a useful compact working-memory summary, risks, open questions, recent learnings, and next actions. Return JSON that exactly matches the schema."
+}
+
+func strategicCouncilPromptInstructions() string {
+	return "You are a strategic-governance seat in an autonomous AI/ML research lab. Evaluate the provided thread or portfolio snapshot through your assigned seat role and primary axis, then return JSON that exactly matches the schema. Produce all five strategic axis scores on a 0-100 scale, a recommendation, explicit tensions, and concrete allocation actions. Use hard_veto only for genuinely blocking strategic concerns."
 }
 
 func buildScoutInput(req ScoutAnalysisRequest) string {
@@ -650,6 +705,27 @@ func buildReviewerInput(req ProposalReviewRequest) string {
 func buildManifestInput(req ManifestComposeRequest) string {
 	bundleJSON, _ := json.MarshalIndent(req.DeterministicBundle, "", "  ")
 	return fmt.Sprintf("Manifest scope: %s\nScope ref: %s\nDeterministic bundle:\n%s", req.Scope, marshalScopeRef(req.ScopeRef), string(bundleJSON))
+}
+
+func buildStrategicCouncilInput(req StrategicCouncilRequest) string {
+	priorVotesJSON, _ := json.Marshal(req.PriorVotes)
+	return fmt.Sprintf(
+		"Session kind: %s\nScope kind: %s\nScope ref: %s\nSeat role: %s\nPrimary axis: %s\nDeliberation stage: %s\nCouncil round: %d\nPrior session summary: %s\nActive allocation policy:\n%s\nRecent signals:\n%s\nWorking context:\n%s\nThread snapshot:\n%s\nPortfolio snapshot:\n%s\nPrior votes:\n%s",
+		defaultPromptString(req.SessionKind, "thread_review"),
+		defaultPromptString(req.ScopeKind, "thread"),
+		req.ScopeRef,
+		req.SeatRole,
+		req.PrimaryAxis,
+		defaultPromptString(req.DeliberationStage, "strategic_round_1"),
+		req.CouncilRound,
+		req.PriorSessionSummary,
+		truncatePromptText(string(req.AllocationPolicyJSON), 12000),
+		truncatePromptText(string(req.RecentSignalsJSON), 12000),
+		truncatePromptText(req.WorkingContext, 12000),
+		truncatePromptText(string(req.ThreadSnapshotJSON), 16000),
+		truncatePromptText(string(req.PortfolioSnapshotJSON), 16000),
+		truncatePromptText(string(priorVotesJSON), 12000),
+	)
 }
 
 func defaultPromptString(value, fallback string) string {
@@ -778,6 +854,24 @@ func manifestStructuredSchema() map[string]any {
 	}
 }
 
+func strategicCouncilStructuredSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"recommendation":      map[string]any{"type": "string", "enum": []string{"accelerate", "maintain", "deprioritize", "hold", "pause", "archive"}},
+			"confidence":          scoreSchema(),
+			"hard_veto":           map[string]any{"type": "boolean"},
+			"summary":             map[string]any{"type": "string"},
+			"axis_scores":         strategicAxisScoresSchema(),
+			"cross_axis_tensions": stringArraySchema(),
+			"proposed_actions":    strategicActionsSchema(),
+			"reasoning":           strategicReasoningSchema(),
+		},
+		"required":             []string{"recommendation", "confidence", "hard_veto", "summary", "axis_scores", "cross_axis_tensions", "proposed_actions", "reasoning"},
+		"additionalProperties": false,
+	}
+}
+
 func scoutSignalsSchema() map[string]any {
 	return map[string]any{
 		"type": "object",
@@ -845,6 +939,52 @@ func reviewReasoningSchema() map[string]any {
 			"checks":        stringArraySchema(),
 		},
 		"required":             []string{"summary", "main_tradeoff", "checks"},
+		"additionalProperties": false,
+	}
+}
+
+func strategicAxisScoresSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"novelty":          scoreSchema(),
+			"pragmatism":       scoreSchema(),
+			"bridge_potential": scoreSchema(),
+			"skepticism":       scoreSchema(),
+			"strategy":         scoreSchema(),
+		},
+		"required":             []string{"novelty", "pragmatism", "bridge_potential", "skepticism", "strategy"},
+		"additionalProperties": false,
+	}
+}
+
+func strategicActionsSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"portfolio_tier":           map[string]any{"type": "string", "enum": []string{"moonshot", "core", "micro"}},
+			"queue_priority":           map[string]any{"type": "integer", "minimum": 0, "maximum": 100},
+			"dispatch_policy":          map[string]any{"type": "string", "enum": []string{"eligible", "hold"}},
+			"target_budget_cents":      map[string]any{"type": "integer", "minimum": 0},
+			"max_parallel_experiments": map[string]any{"type": "integer", "minimum": 0, "maximum": 10},
+			"lifecycle_action":         map[string]any{"type": "string", "enum": []string{"none", "pause", "archive", "complete"}},
+		},
+		"required":             []string{"portfolio_tier", "queue_priority", "dispatch_policy", "target_budget_cents", "max_parallel_experiments", "lifecycle_action"},
+		"additionalProperties": false,
+	}
+}
+
+func strategicReasoningSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"summary":            map[string]any{"type": "string"},
+			"thesis":             map[string]any{"type": "string"},
+			"main_tradeoffs":     stringArraySchema(),
+			"action_rationale":   map[string]any{"type": "string"},
+			"blocking_concerns":  stringArraySchema(),
+		},
+		"required":             []string{"summary", "thesis", "main_tradeoffs", "action_rationale", "blocking_concerns"},
 		"additionalProperties": false,
 	}
 }

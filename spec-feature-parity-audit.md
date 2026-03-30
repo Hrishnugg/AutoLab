@@ -2,6 +2,7 @@
 
 Date: 2026-03-29
 Source of truth: `automated-research-lab-spec.md`
+Additional vision references: `roadmap-tracker.md`, `scout-mesh-vision.md`
 Audit target: current implementation on `main`
 
 ## Status Legend
@@ -25,6 +26,7 @@ What is already strong:
 - durable workflow-backed async planning jobs
 - reviewer resolution plus a real Council workflow with persisted escalation and votes
 - proposal-scoped Council depth with round-two deliberation, veto handling, three-provider composition, blocked-configuration fail-closed behavior, and human-gate handoffs
+- strategic five-seat Council with thread-level and portfolio-level sessions, allocation actions, and human-gated lifecycle controls
 - active multi-source discovery sync for OpenAlex, GitHub, and Hugging Face, with web-search scaffolding
 - a durable Scout discovery mesh with batches, tasks, raw scout evidence, one-hop corroboration/hydration, and delayed revisit scans
 - a live GPT-5.4 plus Modal smoke path that completed end to end
@@ -33,15 +35,62 @@ What is already strong:
 
 What is still materially below spec:
 
-- no full strategic Council layer yet
-- no thread-level or portfolio-level Council authority yet
 - taste function now has first-pass calibration depth, but it is still not the mature system in the spec
 - discovery now has a real bounded Scout mesh, but it is not yet the fuller autonomous scout swarm described in the spec
 - working memory manifests now exist, but they are still early and not yet deeply consumed by every agent role
 - self-improvement loop is not implemented
 - user-facing platform is still API-first with Adminer, not an internal dashboard product
 
-Current rollout position: `Phase 1 complete` with substantial `Phase 2` capability depth in place. The codebase now has a real, live-validated internal research loop with a bounded Scout discovery mesh, a materially deeper proposal-level Council path, scoped working-memory manifests, and paper-first taste-calibration workflows, but it is still behind on the strategic features that define the spec's identity: strategic Council authority, mature taste optimization, and self-improvement.
+Current rollout position: `Phase 1 complete` with substantial `Phase 2` capability depth in place. The codebase now has a real, live-validated internal research loop with a bounded Scout discovery mesh, a materially deeper proposal-level Council path, a new strategic Council allocator layer, scoped working-memory manifests, and paper-first taste-calibration workflows, but it is still behind on the later spec-defining features: deeper Planner/Architect autonomy, mature taste optimization, and self-improvement.
+
+## Final-Vision Snapshot
+
+Estimated current progress against the full final vision: about `74-78%`.
+
+This estimate is intentionally lower than the practical V1 completion estimate. The system is close to a strong internal v1 loop, but the final vision in the spec is much more ambitious than "working end to end."
+
+| Final-Vision Pillar | Status | What Exists Today | Biggest Remaining Delta |
+|---|---|---|---|
+| Discovery Network | Partial | Multi-source ingestion, canonicalization, a bounded Scout discovery mesh, raw `scout_evidence`, and merged candidate outputs. | No planner-generated agendas, no broader corroboration beyond the current bounded mesh, no first-class discovery-board publishing from Scout, and no live Semantic Scholar / Papers with Code / social-source coverage. |
+| Governance | Partial | Proposal-level Reviewer plus three-provider Council, and a separate five-seat strategic Council with thread/portfolio review, allocation controls, and human-gated lifecycle actions. | Still no richer operator UX around governance, no broader strategic dashboard, and no deeper authority above the current thread/portfolio allocator. |
+| Planning / Research Programs | Partial | Architect proposals, thread creation/reuse, and structured experiment plans. | No long-lived Architect ownership of research programs, no proposal revision loop, no explicit ablation/portfolio planner. |
+| Execution Engine | Partial | Local + Modal execution, run-spec validation, workspace materialization, artifacts, retries, and sync. | No broader provider set, limited cost governance, limited operator controls, and no stronger code-authoring / experiment-iteration loop inside Engineer. |
+| Memory / Knowledge | Partial | Deep memory, manifest-first working memory, event-driven refresh, and report generation. | Manifests are not yet deeply consumed by every role, and Chronicler does not yet produce richer thread summaries or periodic digests. |
+| Taste / Evaluation | Partial | Versioned scoring config, backtests, convergence detection, and internal-consistency metrics. | No richer version-comparison tooling, broader outcome sourcing, portfolio-aware taste, or operator-facing calibration controls. |
+| Platform / Operations | Partial | Internal APIs, Adminer, workflow-backed jobs, and some run/council observability. | No internal dashboard, limited failure taxonomy, limited operator control plane, and no richer audit/ops UX. |
+| Self-Improvement | Not Implemented | Prompt/run version primitives exist. | No proposal flow, benchmark suite, staging, rollout gates, rollback loop, or human-checkpointed self-improvement system. |
+
+## Highest-Value Final-Vision Gaps
+
+These are the most important remaining deltas between the current codebase and the final vision:
+
+1. Planner and Architect autonomy above the new strategic allocator.
+   Strategic governance now exists, but the spec still expects a stronger long-lived planning layer above per-proposal execution, with iterative research-program ownership and more autonomous direction-setting.
+
+2. Scout autonomy beyond the bounded discovery mesh.
+   The mesh is a strong architectural step, but it is still a bounded one-hop system. The final vision expects broader source coverage, richer corroboration, direction watch behavior, and eventually planner-generated discovery agendas.
+
+3. Long-lived research-program ownership.
+   Architect can seed threads and proposals, but the final vision expects longer-lived research programs with iterative planning, revisions, and ablation management rather than mostly proposal-by-proposal planning.
+
+4. Taste maturity beyond first-pass calibration.
+   Backtests, convergence, and internal consistency exist, but there is no stronger version-comparison tooling, portfolio-aware taste, richer derivative/outcome sourcing, or operator controls.
+
+5. Platform and self-improvement remain the largest product-level omissions.
+   There is still no internal dashboard, no council/taste/operator UX, and no bounded self-improvement workflow with benchmarks, staging, rollout, and rollback.
+
+## Highest-Value Remaining Gaps
+
+1. Strategic governance is still missing.
+   The spec's Council is a root planner plus resource allocator. The current implementation has a materially deeper proposal-level Council, but not thread- or portfolio-level authority, no allocator, and no strategic planning loop above Architect.
+2. Scout is now a real bounded mesh, but not yet a fully autonomous discovery swarm.
+   Durable tasks, raw evidence, corroboration, hydration, and revisit scans exist, but there is still no richer query planner, no broader corroboration for repos/models, and no strong Scout publishing into the discovery board.
+3. Architect is still closer to proposal drafting than true thread ownership.
+   It creates proposals and threads, but does not yet own long-lived research programs, richer subplans, or revision loops.
+4. The taste system is now measurable, but not yet strategically mature.
+   Backtests, convergence, and internal consistency exist, but there is no stronger version-comparison tooling, portfolio-aware taste, richer derivative/outcome sourcing, or operator controls.
+5. Platform and self-improvement remain the largest product-level omissions.
+   There is still no internal dashboard, no council/taste/operator UX, and no bounded self-improvement workflow with benchmarks, staging, rollout, and rollback.
 
 ## Section-by-Section Parity
 
@@ -52,7 +101,7 @@ Current rollout position: `Phase 1 complete` with substantial `Phase 2` capabili
 | 2.2 Agent Roles | Partial | Scout, Architect, Reviewer, Council, Engineer, and Chronicler all exist as concrete services, and Scout now has a durable task/evidence mesh underneath the merged read model. | Each role is still simplified relative to the spec, especially Scout and Architect. |
 | 2.3 Coordination Architecture | Partial | There is a real workflow pipeline, append-only discovery stream, durable persisted job execution, and now a Scout-specific task graph. | No root Council planner, no richer escalation routing, no full dead-letter/error-taxonomy framework. |
 | 2.4 Dual Memory System | Partial | Deep memory exists via chunking, embeddings, retrieval, and manifest-first working memory at global/thread/proposal scope. | Manifest consumption is still early, and working memory is not yet deeply adaptive or agent-specific across the full lab. |
-| 3. Council | Partial | There is now a separate Council workflow with persisted escalations, round-specific council votes, three-provider seat composition, and human-gate handling. | No strategic budget allocator, no thread or portfolio authority, no root-planner role. |
+| 3. Council | Partial | There is now a proposal Council plus a separate strategic Council workflow with persisted sessions/votes, five provider-backed seats, allocation actions, and human-gated lifecycle controls. | No richer strategic governance UX, no broader strategic dashboard, and no deeper autonomous planning authority layered above the current allocator. |
 | 4. Taste Function | Partial | `taste_scores`, versioning, scoring config, historical backtests, convergence detection, and internal-consistency evaluation now exist. | No richer version-comparison tooling, portfolio allocation, or user-configurable taste priors yet. |
 | 5. Infrastructure Layer | Partial | Compute abstraction, local execution, Modal integration, artifacts, and reproducibility primitives exist, and the main execution path is live-validated. | Data-source breadth, production experiment tracking depth, and cost governance are still below spec. |
 | 6. Self-Improvement Loop | Not Implemented | Some versioning primitives exist for prompts and run specs. | No self-improvement proposals, staging, rollout, rollback, or monitoring loop. |
@@ -75,7 +124,7 @@ Aligned:
 
 Missing:
 
-- The system is not yet autonomously setting strategic direction.
+- The system is now setting bounded strategic direction, but not yet with the fuller long-range autonomy in the spec.
 - The lab does not yet recursively improve itself in a governed way.
 - The most important differentiator in the spec, governance plus taste maturity, is still mostly aspirational.
 
@@ -102,7 +151,7 @@ Implemented:
 Missing:
 
 - No Council-rooted planning layer
-- No strategic portfolio approval path above proposal-level decisions
+- Strategic portfolio approval now exists in bounded form, but not yet with a richer operator-facing control plane
 - No long-lived strategic portfolio management
 
 #### 2.2 Agent Roles
@@ -123,6 +172,8 @@ Scout:
 - Missing:
   - fuller query-planning autonomy across sources
   - broader corroboration for repos/models and deeper direction watch behavior
+  - lab/researcher/social early-signal monitoring
+  - broader source coverage closer to the spec, such as Semantic Scholar / Papers with Code style sources
   - source-driven discovery board posting as a first-class behavior
 
 Architect:
@@ -244,7 +295,8 @@ What exists today:
 
 What is missing relative to the spec:
 
-- no thread-level or portfolio-level strategic direction setting
+- no five-seat heterogeneous council of the kind described in the spec; the shipped implementation intentionally uses a tighter three-seat panel
+- thread-level and portfolio-level strategic direction now exist, but deeper planner-driven direction setting is still missing
 - no dedicated resource allocator beyond proposal-scope governance
 - no richer council UX or strategic audit views
 
@@ -260,18 +312,21 @@ Implemented:
 - first-pass research-item scoring
 - provider-backed taste signal generation
 - score persistence and retrieval into downstream proposal context
+- historical backtesting over OpenAlex snapshots
+- convergence detection over recent high-scored directions
+- internal-consistency scoring from proposal/experiment/report outcomes
+- metric snapshot persistence for calibration outputs
 
 Missing:
 
 - proposal-level or thread-level taste evaluation as a first-class system
-- calibration jobs
-- predictive backtesting
-- convergence detection
-- internal consistency monitoring
+- richer version-comparison tooling across taste versions
+- stronger external outcome sourcing and derivative linking across papers/repos/models
 - configurable researcher priors
 - portfolio-aware taste allocation
+- stronger operator controls and inspection UX for taste tuning
 
-Current reality: the repo has an initial scoring substrate, not the full taste function described in the spec.
+Current reality: the repo now has a real paper-first taste-evaluation substrate, but it is still well short of the mature taste engine described in the spec.
 
 ### 5. Infrastructure Layer
 
@@ -362,6 +417,7 @@ Missing:
 - experiment monitor
 - council-deliberation transparency UI
 - taste configuration UI
+- richer operator visibility over discovery batches, discovery tasks, and scout evidence
 - explicit interaction modes such as advisory, hybrid, or council override
 
 ### 8. Phased Rollout Assessment
