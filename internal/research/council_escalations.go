@@ -217,7 +217,7 @@ func (s *Store) ResolveCouncilEscalationByHuman(ctx context.Context, params Reso
 		default:
 			if _, err := tx.Exec(ctx, `
 				UPDATE proposals
-				SET status = 'under_review',
+				SET status = 'revision_requested',
 					updated_at = NOW()
 				WHERE id = $1::uuid
 			`, proposalID); err != nil {

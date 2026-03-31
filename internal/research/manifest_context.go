@@ -33,13 +33,13 @@ type ManifestBuildLimits struct {
 }
 
 type ManifestDeterministicBundle struct {
-	Scope          string                 `json:"scope"`
-	ScopeRef       map[string]string      `json:"scope_ref"`
-	LinkedEntities map[string]any         `json:"linked_entities"`
-	StatusSnapshot map[string]any         `json:"status_snapshot"`
-	SourceRefs     []ManifestSourceRef    `json:"source_refs"`
+	Scope          string                  `json:"scope"`
+	ScopeRef       map[string]string       `json:"scope_ref"`
+	LinkedEntities map[string]any          `json:"linked_entities"`
+	StatusSnapshot map[string]any          `json:"status_snapshot"`
+	SourceRefs     []ManifestSourceRef     `json:"source_refs"`
 	RetrievalSeeds []ManifestRetrievalSeed `json:"retrieval_seeds"`
-	Records        map[string]any         `json:"records"`
+	Records        map[string]any          `json:"records"`
 }
 
 type ProposalManifestCore struct {
@@ -74,29 +74,29 @@ type ManifestThreadCore struct {
 }
 
 type ManifestResearchItemCore struct {
-	ID               string          `json:"id"`
-	Kind             string          `json:"kind"`
-	Source           string          `json:"source"`
-	Title            string          `json:"title"`
-	Summary          string          `json:"summary"`
-	CanonicalURL     string          `json:"canonical_url"`
-	Status           string          `json:"status"`
-	Domain           string          `json:"domain"`
-	PublishedAt      *time.Time      `json:"published_at,omitempty"`
-	TagsJSON         json.RawMessage `json:"tags"`
-	MetadataJSON     json.RawMessage `json:"metadata"`
-	HasPDFArtifact   bool            `json:"has_pdf_artifact"`
-	HasFullText      bool            `json:"has_full_text"`
-	FullTextSnippet  string          `json:"full_text_snippet"`
+	ID              string          `json:"id"`
+	Kind            string          `json:"kind"`
+	Source          string          `json:"source"`
+	Title           string          `json:"title"`
+	Summary         string          `json:"summary"`
+	CanonicalURL    string          `json:"canonical_url"`
+	Status          string          `json:"status"`
+	Domain          string          `json:"domain"`
+	PublishedAt     *time.Time      `json:"published_at,omitempty"`
+	TagsJSON        json.RawMessage `json:"tags"`
+	MetadataJSON    json.RawMessage `json:"metadata"`
+	HasPDFArtifact  bool            `json:"has_pdf_artifact"`
+	HasFullText     bool            `json:"has_full_text"`
+	FullTextSnippet string          `json:"full_text_snippet"`
 }
 
 type ManifestProposalListItem struct {
-	ID                string     `json:"id"`
-	Title             string     `json:"title"`
-	Status            string     `json:"status"`
-	CurrentManifestID *string    `json:"current_manifest_id,omitempty"`
-	UpdatedAt         time.Time  `json:"updated_at"`
-	ApprovedBy        *string    `json:"approved_by,omitempty"`
+	ID                string    `json:"id"`
+	Title             string    `json:"title"`
+	Status            string    `json:"status"`
+	CurrentManifestID *string   `json:"current_manifest_id,omitempty"`
+	UpdatedAt         time.Time `json:"updated_at"`
+	ApprovedBy        *string   `json:"approved_by,omitempty"`
 }
 
 type ManifestTasteScore struct {
@@ -107,7 +107,7 @@ type ManifestTasteScore struct {
 }
 
 type ManifestExperimentSummary struct {
-	Experiment Experiment          `json:"experiment"`
+	Experiment Experiment            `json:"experiment"`
 	Runs       []ExperimentRunDetail `json:"runs"`
 }
 
@@ -260,20 +260,20 @@ func (s *Store) BuildGlobalManifestBundle(ctx context.Context, limits ManifestBu
 	}
 
 	linked := map[string]any{
-		"active_thread_ids":  collectThreadIDs(threads),
-		"recent_report_ids":  collectReportIDs(reports),
+		"active_thread_ids":    collectThreadIDs(threads),
+		"recent_report_ids":    collectReportIDs(reports),
 		"recent_discovery_ids": collectDiscoveryIDs(discoveries),
 	}
 
 	status := map[string]any{
-		"active_thread_count":  len(threads),
-		"recent_report_count":  len(reports),
+		"active_thread_count":    len(threads),
+		"recent_report_count":    len(reports),
 		"recent_discovery_count": len(discoveries),
 	}
 
 	records := map[string]any{
-		"active_threads": threads,
-		"recent_reports": reports,
+		"active_threads":     threads,
+		"recent_reports":     reports,
 		"recent_discoveries": discoveries,
 	}
 
@@ -313,6 +313,29 @@ func (s *Store) BuildThreadManifestBundle(ctx context.Context, threadID string, 
 	if err != nil {
 		return ManifestDeterministicBundle{}, err
 	}
+	activeProgram, hasActiveProgram, err := s.GetActiveThreadProgramState(ctx, threadID)
+	if err != nil {
+		return ManifestDeterministicBundle{}, err
+	}
+
+	readyBacklogCount := 0
+	blockedBacklogCount := 0
+	activeRevisionRequestCount := 0
+	for _, proposal := range proposals {
+		if proposal.Status == "revision_requested" {
+			activeRevisionRequestCount++
+		}
+	}
+	if hasActiveProgram {
+		for _, item := range activeProgram.Items {
+			switch item.Status {
+			case "ready":
+				readyBacklogCount++
+			case "blocked":
+				blockedBacklogCount++
+			}
+		}
+	}
 
 	sourceRefs := []ManifestSourceRef{{Kind: "thread", ID: thread.ID, Title: thread.Title, Status: thread.Status}}
 	retrievalSeeds := []ManifestRetrievalSeed{{Kind: "thread", ID: thread.ID, Query: thread.Title}}
@@ -335,20 +358,31 @@ func (s *Store) BuildThreadManifestBundle(ctx context.Context, threadID string, 
 		sourceRefs = append(sourceRefs, ManifestSourceRef{Kind: "experiment", ID: experiment.Experiment.ID, Title: experiment.Experiment.Name, Status: experiment.Experiment.Status})
 		retrievalSeeds = append(retrievalSeeds, ManifestRetrievalSeed{Kind: "experiment", ID: experiment.Experiment.ID, Query: experiment.Experiment.Name})
 	}
+	if hasActiveProgram {
+		sourceRefs = append(sourceRefs, ManifestSourceRef{Kind: "thread_program_plan", ID: activeProgram.Plan.ID, Title: activeProgram.Plan.Summary, Status: activeProgram.Plan.Status})
+		for _, item := range activeProgram.Items {
+			sourceRefs = append(sourceRefs, ManifestSourceRef{Kind: "thread_backlog_item", ID: item.ID, Title: item.Title, Status: item.Status})
+		}
+	}
 
 	linked := map[string]any{
-		"thread_id":                  thread.ID,
-		"proposal_ids":               collectProposalIDs(proposals),
-		"latest_report_id":           latestReportID(reports),
-		"latest_experiment_id":       latestExperimentID(experiment),
+		"thread_id":                    thread.ID,
+		"proposal_ids":                 collectProposalIDs(proposals),
+		"latest_report_id":             latestReportID(reports),
+		"latest_experiment_id":         latestExperimentID(experiment),
 		"latest_council_escalation_id": latestEscalationID(escalations),
+		"active_program_plan_id":       activeProgramPlanID(hasActiveProgram, activeProgram),
 	}
 	status := map[string]any{
-		"thread_status":           thread.Status,
-		"proposal_count":          len(proposals),
-		"report_count":            len(reports),
-		"discovery_entry_count":   len(discoveries),
-		"active_escalation_count": len(escalations),
+		"thread_status":                 thread.Status,
+		"proposal_count":                len(proposals),
+		"report_count":                  len(reports),
+		"discovery_entry_count":         len(discoveries),
+		"active_escalation_count":       len(escalations),
+		"has_active_program":            hasActiveProgram,
+		"ready_backlog_count":           readyBacklogCount,
+		"blocked_backlog_count":         blockedBacklogCount,
+		"active_revision_request_count": activeRevisionRequestCount,
 	}
 	records := map[string]any{
 		"thread":              thread,
@@ -357,6 +391,7 @@ func (s *Store) BuildThreadManifestBundle(ctx context.Context, threadID string, 
 		"recent_discoveries":  discoveries,
 		"latest_experiment":   experiment,
 		"council_escalations": escalations,
+		"active_program":      activeProgramOrNil(hasActiveProgram, activeProgram),
 	}
 
 	return ManifestDeterministicBundle{
@@ -452,37 +487,37 @@ func (s *Store) BuildProposalManifestBundle(ctx context.Context, proposalID stri
 	}
 
 	linked := map[string]any{
-		"proposal_id":                 proposal.ID,
-		"thread_id":                   thread.ID,
-		"source_research_item_id":     derefString(sourceItemID(sourceItem)),
-		"latest_report_id":            latestReportID(reports),
-		"latest_experiment_id":        latestExperimentID(experiment),
-		"latest_experiment_run_id":    latestExperimentRunID(experiment),
+		"proposal_id":                  proposal.ID,
+		"thread_id":                    thread.ID,
+		"source_research_item_id":      derefString(sourceItemID(sourceItem)),
+		"latest_report_id":             latestReportID(reports),
+		"latest_experiment_id":         latestExperimentID(experiment),
+		"latest_experiment_run_id":     latestExperimentRunID(experiment),
 		"latest_council_escalation_id": latestEscalationID(escalations),
 	}
 	status := map[string]any{
-		"proposal_status":         proposal.Status,
-		"thread_status":           thread.Status,
-		"source_item_status":      sourceItemStatus(sourceItem),
-		"review_count":            len(reviews),
-		"council_vote_count":      len(votes),
-		"report_count":            len(reports),
-		"discovery_entry_count":   len(discoveries),
-		"has_pdf_artifact":        sourceItemHasPDF(sourceItem),
-		"has_full_text":           sourceItemHasFullText(sourceItem),
+		"proposal_status":       proposal.Status,
+		"thread_status":         thread.Status,
+		"source_item_status":    sourceItemStatus(sourceItem),
+		"review_count":          len(reviews),
+		"council_vote_count":    len(votes),
+		"report_count":          len(reports),
+		"discovery_entry_count": len(discoveries),
+		"has_pdf_artifact":      sourceItemHasPDF(sourceItem),
+		"has_full_text":         sourceItemHasFullText(sourceItem),
 	}
 	records := map[string]any{
-		"proposal":            proposal,
-		"thread":              thread,
+		"proposal":             proposal,
+		"thread":               thread,
 		"source_research_item": sourceItem,
-		"scout_findings":      findings,
-		"taste_score":         taste,
-		"proposal_reviews":    reviews,
-		"council_escalations": escalations,
-		"council_votes":       votes,
-		"latest_experiment":   experiment,
-		"recent_reports":      reports,
-		"recent_discoveries":  discoveries,
+		"scout_findings":       findings,
+		"taste_score":          taste,
+		"proposal_reviews":     reviews,
+		"council_escalations":  escalations,
+		"council_votes":        votes,
+		"latest_experiment":    experiment,
+		"recent_reports":       reports,
+		"recent_discoveries":   discoveries,
 	}
 
 	return ManifestDeterministicBundle{
@@ -530,7 +565,7 @@ func (s *Store) ListManifestTargetsForResearchItem(ctx context.Context, research
 		SELECT id::text
 		FROM proposals
 		WHERE source_research_item_id = $1::uuid
-		  AND status IN ('draft', 'under_review', 'council_required', 'human_gate_required', 'approved', 'scheduled')
+		  AND status IN ('draft', 'under_review', 'revision_requested', 'council_required', 'human_gate_required', 'approved', 'scheduled')
 	`, researchItemID)
 	if err != nil {
 		return ManifestTargets{}, fmt.Errorf("list proposal manifest targets: %w", err)
@@ -804,6 +839,7 @@ func (s *Store) listReportsByClause(ctx context.Context, clause, id string, limi
 			CASE WHEN experiment_id IS NULL THEN NULL ELSE experiment_id::text END,
 			title,
 			summary,
+			recommended_next_steps,
 			status,
 			storage_uri,
 			created_at,
@@ -820,7 +856,7 @@ func (s *Store) listReportsByClause(ctx context.Context, clause, id string, limi
 	out := make([]Report, 0)
 	for rows.Next() {
 		var report Report
-		if err := rows.Scan(&report.ID, &report.ThreadID, &report.ProposalID, &report.ExperimentID, &report.Title, &report.Summary, &report.Status, &report.StorageURI, &report.CreatedAt, &report.UpdatedAt); err != nil {
+		if err := rows.Scan(&report.ID, &report.ThreadID, &report.ProposalID, &report.ExperimentID, &report.Title, &report.Summary, &report.RecommendedNextStepsJSON, &report.Status, &report.StorageURI, &report.CreatedAt, &report.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("scan report by clause: %w", err)
 		}
 		out = append(out, report)
@@ -1077,6 +1113,20 @@ func latestExperimentRunID(experiment *ManifestExperimentSummary) string {
 		return ""
 	}
 	return experiment.Runs[0].ID
+}
+
+func activeProgramPlanID(ok bool, state ThreadProgramState) string {
+	if !ok {
+		return ""
+	}
+	return state.Plan.ID
+}
+
+func activeProgramOrNil(ok bool, state ThreadProgramState) any {
+	if !ok {
+		return nil
+	}
+	return state
 }
 
 func sourceItemID(item *ManifestResearchItemCore) *string {

@@ -75,14 +75,23 @@ func NewService(logger *slog.Logger, researchStore *research.Store, defaultKind 
 }
 
 func (s *Service) SyncDefaults(ctx context.Context) ([]SyncResult, error) {
+	if s == nil {
+		return nil, fmt.Errorf("discovery source service not configured")
+	}
 	return s.syncByMode(ctx, "api")
 }
 
 func (s *Service) SyncWebDefaults(ctx context.Context) ([]SyncResult, error) {
+	if s == nil {
+		return nil, fmt.Errorf("discovery source service not configured")
+	}
 	return s.syncByMode(ctx, "interactive_web")
 }
 
 func (s *Service) SyncSource(ctx context.Context, sourceName string, request DiscoverRequest) (SyncResult, error) {
+	if s == nil {
+		return SyncResult{}, fmt.Errorf("discovery source service not configured")
+	}
 	if s.researchStore == nil {
 		return SyncResult{}, fmt.Errorf("discovery source service not configured")
 	}
@@ -115,11 +124,17 @@ func (s *Service) SyncSource(ctx context.Context, sourceName string, request Dis
 }
 
 func (s *Service) PlanTasks(sourceName string, request DiscoverRequest) ([]DiscoveryTask, error) {
+	if s == nil {
+		return nil, fmt.Errorf("discovery source service not configured")
+	}
 	tasks, _, err := s.planTasks(sourceName, request)
 	return tasks, err
 }
 
 func (s *Service) PlanDefaultTasks(runMode string, overrides DiscoverRequest) ([]DiscoveryTask, error) {
+	if s == nil {
+		return nil, fmt.Errorf("discovery source service not configured")
+	}
 	runMode = normalizedRunMode(runMode)
 	sourceNames := make([]string, 0, len(s.defaultRequests))
 	for sourceName, request := range s.defaultRequests {
@@ -217,6 +232,9 @@ func (s *Service) AllowsSource(sourceName string, topicShard string) bool {
 }
 
 func (s *Service) planTasks(sourceName string, request DiscoverRequest) ([]DiscoveryTask, Source, error) {
+	if s == nil {
+		return nil, nil, fmt.Errorf("discovery source service not configured")
+	}
 	sourceName = strings.TrimSpace(sourceName)
 	source, ok := s.sources[sourceName]
 	if !ok {
@@ -235,6 +253,9 @@ func (s *Service) planTasks(sourceName string, request DiscoverRequest) ([]Disco
 }
 
 func (s *Service) syncByMode(ctx context.Context, runMode string) ([]SyncResult, error) {
+	if s == nil {
+		return nil, fmt.Errorf("discovery source service not configured")
+	}
 	if s.researchStore == nil {
 		return nil, fmt.Errorf("discovery source service not configured")
 	}
@@ -296,6 +317,9 @@ func (s *Service) syncByMode(ctx context.Context, runMode string) ([]SyncResult,
 }
 
 func (s *Service) syncTask(ctx context.Context, source Source, task DiscoveryTask) (SyncResult, error) {
+	if s == nil {
+		return SyncResult{}, fmt.Errorf("discovery source service not configured")
+	}
 	if task.Since == nil && normalizedRunMode(task.RunMode) == "api" {
 		defaultSince := time.Now().Add(-14 * 24 * time.Hour).UTC()
 		task.Since = &defaultSince

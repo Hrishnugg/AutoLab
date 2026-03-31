@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Hrishnugg/AutoLab/internal/architect"
@@ -387,6 +388,78 @@ func (h *Handler) ListThreads(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *Handler) GetThreadDetail(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "thread detail")
+		return
+	}
+
+	threadID := chi.URLParam(r, "id")
+	if strings.TrimSpace(threadID) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_thread_id"})
+		return
+	}
+
+	detail, err := h.research.GetThreadDetail(r.Context(), threadID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "thread_not_found"})
+			return
+		}
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"thread": detail})
+}
+
+func (h *Handler) ListThreadPrograms(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "thread programs")
+		return
+	}
+
+	threadID := chi.URLParam(r, "id")
+	if strings.TrimSpace(threadID) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_thread_id"})
+		return
+	}
+
+	items, err := h.research.ListThreadProgramPlans(r.Context(), threadID, parseLimit(r))
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (h *Handler) ListThreadBacklog(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "thread backlog")
+		return
+	}
+
+	threadID := chi.URLParam(r, "id")
+	if strings.TrimSpace(threadID) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_thread_id"})
+		return
+	}
+
+	items, err := h.research.ListThreadBacklogItems(r.Context(), research.ListThreadBacklogItemsParams{
+		ThreadID: threadID,
+		Status:   strings.TrimSpace(r.URL.Query().Get("status")),
+		Kind:     strings.TrimSpace(r.URL.Query().Get("kind")),
+		Limit:    parseLimit(r),
+	})
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
 func (h *Handler) ListProposals(w http.ResponseWriter, r *http.Request) {
 	if !h.requireDB(w) {
 		return
@@ -460,6 +533,31 @@ func (h *Handler) ListProposals(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items": items,
 	})
+}
+
+func (h *Handler) GetProposalDetail(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "proposal detail")
+		return
+	}
+
+	proposalID := chi.URLParam(r, "id")
+	if strings.TrimSpace(proposalID) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_proposal_id"})
+		return
+	}
+
+	detail, err := h.research.GetProposalDetail(r.Context(), proposalID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "proposal_not_found"})
+			return
+		}
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"proposal": detail})
 }
 
 func (h *Handler) ListReports(w http.ResponseWriter, r *http.Request) {
@@ -1637,6 +1735,43 @@ func (h *Handler) RunArchitect(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, result)
 }
 
+func (h *Handler) RunArchitectThreadPlan(w http.ResponseWriter, r *http.Request) {
+	if h.architect == nil {
+		notImplemented(w, "architect thread plan")
+		return
+	}
+
+	request, async, ok := decodeArchitectThreadPlanRunRequest(w, r)
+	if !ok {
+		return
+	}
+
+	if async && h.jobs != nil {
+		job, err := h.jobs.SubmitPersisted(r.Context(), "architect_thread_plan", request)
+		if err != nil {
+			if errors.Is(err, jobs.ErrPersistentStoreNotConfigured) {
+				job := h.jobs.Submit("architect_thread_plan", func(ctx context.Context) (any, error) {
+					return h.architect.Run(ctx, request)
+				})
+				writeJSON(w, http.StatusAccepted, map[string]any{"job": job})
+				return
+			}
+			h.serverError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"job": job})
+		return
+	}
+
+	result, err := h.architect.Run(r.Context(), request)
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, result)
+}
+
 func (h *Handler) RunReview(w http.ResponseWriter, r *http.Request) {
 	if h.reviewer == nil {
 		notImplemented(w, "review")
@@ -2127,6 +2262,13 @@ func (h *Handler) ResolveCouncilEscalation(w http.ResponseWriter, r *http.Reques
 			h.serverError(w, err)
 			return
 		}
+		if decision == "revise" {
+			scheduler := architect.NewPersistedScheduler(h.research)
+			if err := scheduler.ScheduleThreadPlan(r.Context(), threadID, "human_override"); err != nil {
+				h.serverError(w, err)
+				return
+			}
+		}
 	}
 
 	writeJSON(w, http.StatusAccepted, map[string]any{
@@ -2241,7 +2383,7 @@ func proposalStatusForCouncilDecision(decision string) string {
 	case "reject":
 		return "rejected"
 	default:
-		return "under_review"
+		return "revision_requested"
 	}
 }
 
@@ -2362,6 +2504,31 @@ func decodeArchitectRunRequest(w http.ResponseWriter, r *http.Request) (architec
 	}
 
 	return architect.RunRequest{Limit: request.Limit}, async, true
+}
+
+func decodeArchitectThreadPlanRunRequest(w http.ResponseWriter, r *http.Request) (architect.RunRequest, bool, bool) {
+	var request struct {
+		Limit       int    `json:"limit"`
+		ThreadID    string `json:"thread_id"`
+		TriggerKind string `json:"trigger_kind"`
+		Async       *bool  `json:"async"`
+	}
+
+	if !decodeJSONBody(w, r, &request) {
+		return architect.RunRequest{}, false, false
+	}
+
+	async := false
+	if request.Async != nil {
+		async = *request.Async
+	}
+
+	return architect.RunRequest{
+		Limit:       request.Limit,
+		Mode:        architect.RunModeThreadPlan,
+		ThreadID:    strings.TrimSpace(request.ThreadID),
+		TriggerKind: strings.TrimSpace(request.TriggerKind),
+	}, async, true
 }
 
 func decodeReviewRunRequest(w http.ResponseWriter, r *http.Request) (reviewer.RunRequest, bool, bool) {

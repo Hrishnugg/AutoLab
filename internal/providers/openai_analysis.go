@@ -212,6 +212,32 @@ func (p *OpenAIAnalysisProvider) DraftProposal(ctx context.Context, req Proposal
 	}, nil
 }
 
+func (p *OpenAIAnalysisProvider) PlanThreadProgram(ctx context.Context, req ThreadProgramRequest) (ThreadProgramPlan, error) {
+	var output threadProgramPlannerOutput
+
+	plannerRequest := openAIAnalysisRequest{
+		Instructions:    threadProgramPlannerInstructions(),
+		UserText:        buildThreadProgramInput(req),
+		SchemaName:      "thread_program_plan",
+		Schema:          threadProgramStructuredSchema(),
+		ReasoningEffort: p.policy.PlannerReasoningEffort,
+		MaxOutputTokens: p.policy.PlannerMaxOutputTokens,
+	}
+
+	call, err := p.runStructuredJSON(ctx, plannerRequest, &output)
+	if err != nil && isOpenAIPlannerTimeoutError(err) {
+		if fallbackModel := plannerFallbackOpenAIModel(p.model); fallbackModel != "" {
+			plannerRequest.Model = fallbackModel
+			call, err = p.runStructuredJSON(ctx, plannerRequest, &output)
+		}
+	}
+	if err != nil {
+		return ThreadProgramPlan{}, err
+	}
+
+	return planFromPlannerOutput(output, call), nil
+}
+
 func (p *OpenAIAnalysisProvider) ReviewProposal(ctx context.Context, req ProposalReviewRequest) (ProposalReviewResult, error) {
 	var output struct {
 		Recommendation    string         `json:"recommendation"`

@@ -516,6 +516,10 @@ func (s stubAgendaPlanner) DraftProposal(context.Context, providers.ProposalDraf
 	return providers.ProposalDraft{}, nil
 }
 
+func (s stubAgendaPlanner) PlanThreadProgram(context.Context, providers.ThreadProgramRequest) (providers.ThreadProgramPlan, error) {
+	return providers.ThreadProgramPlan{}, nil
+}
+
 func (s stubAgendaPlanner) ReviewProposal(context.Context, providers.ProposalReviewRequest) (providers.ProposalReviewResult, error) {
 	return providers.ProposalReviewResult{}, nil
 }

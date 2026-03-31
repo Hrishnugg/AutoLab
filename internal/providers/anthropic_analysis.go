@@ -192,6 +192,23 @@ func (p *AnthropicAnalysisProvider) DraftProposal(ctx context.Context, req Propo
 	}, nil
 }
 
+func (p *AnthropicAnalysisProvider) PlanThreadProgram(ctx context.Context, req ThreadProgramRequest) (ThreadProgramPlan, error) {
+	var output threadProgramPlannerOutput
+
+	call, err := p.runStructuredJSON(ctx, anthropicAnalysisRequest{
+		Instructions:    threadProgramPlannerInstructions(),
+		UserText:        buildThreadProgramInput(req),
+		SchemaName:      "thread_program_plan",
+		Schema:          threadProgramStructuredSchema(),
+		MaxOutputTokens: p.policy.MaxOutputTokens,
+	}, &output)
+	if err != nil {
+		return ThreadProgramPlan{}, err
+	}
+
+	return planFromPlannerOutput(output, call), nil
+}
+
 func (p *AnthropicAnalysisProvider) ReviewProposal(ctx context.Context, req ProposalReviewRequest) (ProposalReviewResult, error) {
 	var output struct {
 		Recommendation    string         `json:"recommendation"`

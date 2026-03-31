@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Hrishnugg/AutoLab/internal/architect"
 	"github.com/Hrishnugg/AutoLab/internal/discoverymesh"
 	"github.com/Hrishnugg/AutoLab/internal/jobs"
 	"github.com/Hrishnugg/AutoLab/internal/providers"
@@ -83,6 +84,17 @@ func (s stubEngineerController) Cancel(context.Context, string) error {
 
 func (s stubEngineerController) Pause(context.Context, string) error {
 	return s.pauseErr
+}
+
+type stubArchitectRunner struct {
+	result      architect.RunResult
+	err         error
+	lastRequest architect.RunRequest
+}
+
+func (s *stubArchitectRunner) Run(_ context.Context, req architect.RunRequest) (architect.RunResult, error) {
+	s.lastRequest = req
+	return s.result, s.err
 }
 
 func TestGetExperimentReturnsDetail(t *testing.T) {
@@ -411,6 +423,40 @@ func TestRunScoutDefaultsToSynchronousExecution(t *testing.T) {
 	}
 	if processed, ok := response["processed"].(float64); !ok || processed != 1 {
 		t.Fatalf("expected processed=1, got %v", response["processed"])
+	}
+}
+
+func TestRunArchitectThreadPlanDefaultsToThreadPlanMode(t *testing.T) {
+	architectRunner := &stubArchitectRunner{
+		result: architect.RunResult{Processed: 1, PlannedThreads: 1},
+	}
+	handler := NewHandler(
+		testLogger(),
+		nil,
+		nil, nil, nil, nil, nil, nil,
+		nil,
+		architectRunner,
+		nil, nil,
+		nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil,
+		jobs.NewManager(testLogger()),
+	)
+
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/admin/architect/threads/run", strings.NewReader(`{"thread_id":"thread-1","trigger_kind":"report_published"}`))
+	recorder := httptest.NewRecorder()
+
+	handler.RunArchitectThreadPlan(recorder, request)
+	if recorder.Code != http.StatusAccepted {
+		t.Fatalf("expected status 202, got %d", recorder.Code)
+	}
+	if architectRunner.lastRequest.Mode != architect.RunModeThreadPlan {
+		t.Fatalf("expected thread plan mode, got %#v", architectRunner.lastRequest)
+	}
+	if architectRunner.lastRequest.ThreadID != "thread-1" {
+		t.Fatalf("expected thread_id to be forwarded, got %#v", architectRunner.lastRequest)
+	}
+	if architectRunner.lastRequest.TriggerKind != "report_published" {
+		t.Fatalf("expected trigger_kind to be forwarded, got %#v", architectRunner.lastRequest)
 	}
 }
 

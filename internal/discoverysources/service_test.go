@@ -38,3 +38,15 @@ func TestAggregateSyncResults(t *testing.T) {
 		t.Fatalf("expected three research item ids, got %#v", result.ResearchItemIDs)
 	}
 }
+
+func TestNilServiceSyncDefaultsReturnsError(t *testing.T) {
+	var service *Service
+
+	results, err := service.SyncDefaults(nil)
+	if err == nil {
+		t.Fatalf("expected error from nil service")
+	}
+	if len(results) != 0 {
+		t.Fatalf("expected no results from nil service, got %#v", results)
+	}
+}

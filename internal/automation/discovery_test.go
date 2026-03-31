@@ -9,6 +9,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/architect"
 	"github.com/Hrishnugg/AutoLab/internal/chronicler"
 	"github.com/Hrishnugg/AutoLab/internal/council"
+	"github.com/Hrishnugg/AutoLab/internal/discoverysources"
 	"github.com/Hrishnugg/AutoLab/internal/engineer"
 	"github.com/Hrishnugg/AutoLab/internal/ingest"
 	"github.com/Hrishnugg/AutoLab/internal/manifests"
@@ -88,6 +89,57 @@ func TestDiscoveryLoopRunCycle(t *testing.T) {
 	}
 	if memoryEmbedder.calls != 1 {
 		t.Fatalf("expected memory embedder to be called once, got %d", memoryEmbedder.calls)
+	}
+}
+
+func TestDiscoveryLoopRunCycleIgnoresTypedNilSourceSyncer(t *testing.T) {
+	arxiv := &fakeArxivSyncer{}
+	var sourceSyncer discoverysources.DefaultSyncer = (*discoverysources.Service)(nil)
+	scoutRunner := &fakeScoutRunner{}
+	architectRunner := &fakeArchitectRunner{}
+	reviewerRunner := &fakeReviewerRunner{}
+	councilRunner := &fakeCouncilRunner{}
+	engineerDispatcher := &fakeEngineerDispatcher{}
+	engineerSyncer := &fakeEngineerSyncer{}
+	chroniclerRunner := &fakeChroniclerRunner{}
+	manifestRebuilder := &fakeManifestRebuilder{}
+	memoryEmbedder := &fakeMemoryEmbedder{}
+
+	loop := NewDiscoveryLoop(
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		arxiv,
+		sourceSyncer,
+		nil,
+		scoutRunner,
+		architectRunner,
+		reviewerRunner,
+		councilRunner,
+		engineerDispatcher,
+		engineerSyncer,
+		chroniclerRunner,
+		manifestRebuilder,
+		memoryEmbedder,
+		0,
+		0,
+		false,
+		10,
+		5,
+		4,
+		3,
+		3,
+		7,
+		11,
+	)
+
+	if err := loop.RunCycle(context.Background()); err != nil {
+		t.Fatalf("RunCycle returned error: %v", err)
+	}
+
+	if arxiv.calls != 1 {
+		t.Fatalf("expected arxiv sync to be called once, got %d", arxiv.calls)
+	}
+	if scoutRunner.calls != 1 {
+		t.Fatalf("expected scout runner to be called once, got %d", scoutRunner.calls)
 	}
 }
 

@@ -279,6 +279,7 @@ type AnalysisProvider interface {
 	AnalyzeResearchItem(context.Context, ScoutAnalysisRequest) (ScoutAssessment, error)
 	PlanDiscoveryAgenda(context.Context, DiscoveryAgendaRequest) (DiscoveryAgendaResult, error)
 	DraftProposal(context.Context, ProposalDraftRequest) (ProposalDraft, error)
+	PlanThreadProgram(context.Context, ThreadProgramRequest) (ThreadProgramPlan, error)
 	ReviewProposal(context.Context, ProposalReviewRequest) (ProposalReviewResult, error)
 	ComposeManifest(context.Context, ManifestComposeRequest) (ManifestComposition, error)
 	ReviewStrategicCouncil(context.Context, StrategicCouncilRequest) (StrategicCouncilResult, error)

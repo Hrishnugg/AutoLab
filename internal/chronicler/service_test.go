@@ -15,7 +15,7 @@ func TestBuildReportArtifacts(t *testing.T) {
 		"validation_loss": 0.44,
 	})
 
-	reportJSON, markdown, summary, conclusions, openQuestions, err := service.buildReportArtifacts(research.ChroniclerCandidate{
+	reportJSON, markdown, summary, conclusions, openQuestions, recommendedNextSteps, err := service.buildReportArtifacts(research.ChroniclerCandidate{
 		ExperimentID:    "experiment-1",
 		ProposalID:      "proposal-1",
 		ThreadID:        "thread-1",
@@ -32,7 +32,7 @@ func TestBuildReportArtifacts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildReportArtifacts returned error: %v", err)
 	}
-	if len(reportJSON) == 0 || len(conclusions) == 0 || len(openQuestions) == 0 {
+	if len(reportJSON) == 0 || len(conclusions) == 0 || len(openQuestions) == 0 || len(recommendedNextSteps) == 0 {
 		t.Fatal("expected serialized report outputs")
 	}
 	if !strings.Contains(markdown, "primary_metric") {
