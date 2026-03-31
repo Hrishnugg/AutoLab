@@ -59,7 +59,7 @@ func (r *PersistedRefresher) Schedule(ctx context.Context, req RebuildRequest) e
 		targetKind = "manifest"
 	}
 
-	_, err = r.research.CreateWorkflowRun(ctx, research.CreateWorkflowRunParams{
+	_, _, err = r.research.CreateUniqueWorkflowRun(ctx, research.CreateUniqueWorkflowRunParams{
 		WorkflowKind:     "manifest_refresh",
 		TargetKind:       targetKind,
 		TargetID:         targetID,

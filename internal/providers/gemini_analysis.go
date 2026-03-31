@@ -189,6 +189,22 @@ func (p *GeminiAnalysisProvider) DraftProposal(ctx context.Context, req Proposal
 	}, nil
 }
 
+func (p *GeminiAnalysisProvider) PlanThreadProgram(ctx context.Context, req ThreadProgramRequest) (ThreadProgramPlan, error) {
+	var output threadProgramPlannerOutput
+
+	call, err := p.runStructuredJSON(ctx, geminiAnalysisRequest{
+		Instructions:    threadProgramPlannerInstructions(),
+		UserText:        buildThreadProgramInput(req),
+		Schema:          threadProgramStructuredSchema(),
+		MaxOutputTokens: p.policy.MaxOutputTokens,
+	}, &output)
+	if err != nil {
+		return ThreadProgramPlan{}, err
+	}
+
+	return planFromPlannerOutput(output, call), nil
+}
+
 func (p *GeminiAnalysisProvider) ReviewProposal(ctx context.Context, req ProposalReviewRequest) (ProposalReviewResult, error) {
 	var output struct {
 		Recommendation    string         `json:"recommendation"`

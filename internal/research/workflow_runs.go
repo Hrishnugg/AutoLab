@@ -33,6 +33,14 @@ type CreateWorkflowRunParams struct {
 	InputPayloadJSON json.RawMessage
 }
 
+type CreateUniqueWorkflowRunParams struct {
+	WorkflowKind     string
+	TargetKind       string
+	TargetID         *string
+	ScheduledFor     *time.Time
+	InputPayloadJSON json.RawMessage
+}
+
 type CompleteWorkflowRunParams struct {
 	ID                string
 	Status            string
@@ -148,6 +156,121 @@ func (s *Store) GetWorkflowRun(ctx context.Context, id string) (WorkflowRun, boo
 	}
 
 	return run, true, nil
+}
+
+func (s *Store) CreateUniqueWorkflowRun(ctx context.Context, params CreateUniqueWorkflowRunParams) (WorkflowRun, bool, error) {
+	if s.db == nil {
+		return WorkflowRun{}, false, fmt.Errorf("database not configured")
+	}
+
+	if params.TargetKind == "" {
+		params.TargetKind = "system"
+	}
+
+	var run WorkflowRun
+	created := false
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `
+			SELECT
+				id::text,
+				workflow_kind,
+				target_kind,
+				CASE WHEN target_id IS NULL THEN NULL ELSE target_id::text END,
+				status,
+				attempt,
+				scheduled_for,
+				input_payload,
+				output_payload,
+				COALESCE(error, ''),
+				started_at,
+				finished_at,
+				created_at
+			FROM workflow_runs
+			WHERE workflow_kind = $1
+			  AND target_kind = $2
+			  AND target_id IS NOT DISTINCT FROM $3::uuid
+			  AND status IN ('queued', 'running')
+			ORDER BY created_at DESC
+			LIMIT 1
+			FOR UPDATE
+		`, params.WorkflowKind, params.TargetKind, nullableStringPtr(params.TargetID)).Scan(
+			&run.ID,
+			&run.WorkflowKind,
+			&run.TargetKind,
+			&run.TargetID,
+			&run.Status,
+			&run.Attempt,
+			&run.ScheduledFor,
+			&run.InputPayloadJSON,
+			&run.OutputPayloadJSON,
+			&run.Error,
+			&run.StartedAt,
+			&run.FinishedAt,
+			&run.CreatedAt,
+		)
+		switch {
+		case err == nil:
+			return nil
+		case err != pgx.ErrNoRows:
+			return fmt.Errorf("lookup unique workflow run: %w", err)
+		}
+
+		err = tx.QueryRow(ctx, `
+			INSERT INTO workflow_runs (
+				workflow_kind,
+				target_kind,
+				target_id,
+				scheduled_for,
+				input_payload
+			) VALUES (
+				$1, $2, $3::uuid, COALESCE($4, NOW()), $5
+			)
+			RETURNING
+				id::text,
+				workflow_kind,
+				target_kind,
+				CASE WHEN target_id IS NULL THEN NULL ELSE target_id::text END,
+				status,
+				attempt,
+				scheduled_for,
+				input_payload,
+				output_payload,
+				COALESCE(error, ''),
+				started_at,
+				finished_at,
+				created_at
+		`,
+			params.WorkflowKind,
+			params.TargetKind,
+			nullableStringPtr(params.TargetID),
+			params.ScheduledFor,
+			coalesceJSON(params.InputPayloadJSON, json.RawMessage(`{}`)),
+		).Scan(
+			&run.ID,
+			&run.WorkflowKind,
+			&run.TargetKind,
+			&run.TargetID,
+			&run.Status,
+			&run.Attempt,
+			&run.ScheduledFor,
+			&run.InputPayloadJSON,
+			&run.OutputPayloadJSON,
+			&run.Error,
+			&run.StartedAt,
+			&run.FinishedAt,
+			&run.CreatedAt,
+		)
+		if err != nil {
+			return fmt.Errorf("insert unique workflow run: %w", err)
+		}
+		created = true
+		return nil
+	})
+	if err != nil {
+		return WorkflowRun{}, false, err
+	}
+
+	return run, created, nil
 }
 
 func (s *Store) ListWorkflowRuns(ctx context.Context, limit int) ([]WorkflowRun, error) {

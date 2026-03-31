@@ -2,9 +2,12 @@ package providers
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
+
+	"github.com/Hrishnugg/AutoLab/internal/research"
 )
 
 type MockAnalysisProvider struct {
@@ -279,6 +282,220 @@ func (p *MockAnalysisProvider) DraftProposal(_ context.Context, req ProposalDraf
 			Status:           "succeeded",
 		},
 	}, nil
+}
+
+func (p *MockAnalysisProvider) PlanThreadProgram(_ context.Context, req ThreadProgramRequest) (ThreadProgramPlan, error) {
+	if shouldPreserveCurrentThreadProgram(req) {
+		if current, ok := currentThreadProgramPlan(req); ok {
+			current.Call = &AnalysisCall{
+				ModelProvider: p.Name(),
+				ModelName:     "mock-analysis-v1",
+				RequestPayload: map[string]any{
+					"thread_id":    req.Thread.Thread.ID,
+					"trigger_kind": req.TriggerKind,
+					"mode":         "preserve_current_program",
+				},
+				ResponsePayload: map[string]any{
+					"summary":            current.Summary,
+					"backlog_item_count": len(current.BacklogItems),
+				},
+				StructuredOutput: map[string]any{
+					"summary":            current.Summary,
+					"objectives":         current.Objectives,
+					"milestones":         current.Milestones,
+					"continue_criteria":  current.ContinueCriteria,
+					"stop_criteria":      current.StopCriteria,
+					"backlog_items":      current.BacklogItems,
+					"proposal_revisions": current.ProposalRevisions,
+				},
+				Status: "succeeded",
+			}
+			return current, nil
+		}
+	}
+
+	objectives := []ThreadProgramObjective{
+		{
+			Title:     "Stabilize the thread around one governing proposal",
+			Rationale: "Keep proposal-level approval as the control point while allowing experiments and revisions to accumulate under one durable thread plan.",
+		},
+	}
+	if req.Thread.LatestReport != nil {
+		objectives = append(objectives, ThreadProgramObjective{
+			Title:     "Convert the latest report into concrete next experiments",
+			Rationale: "Use the freshest experimental evidence to decide whether the thread should branch into ablations, follow-ups, or stop conditions.",
+		})
+	} else {
+		objectives = append(objectives, ThreadProgramObjective{
+			Title:     "Reach a first publishable experimental result",
+			Rationale: "The thread still needs a completed experiment/report cycle before deeper branching is justified.",
+		})
+	}
+
+	milestones := []ThreadProgramMilestone{
+		{
+			Title:         "Proposal governance stays current",
+			Status:        "active",
+			SuccessSignal: "Every active revision request is converted into a successor draft or explicitly rejected.",
+		},
+		{
+			Title:         "Primary experiment loop is executed",
+			Status:        milestoneStatusForThread(req.Thread),
+			SuccessSignal: "At least one approved proposal in the thread reaches a published report with actionable next steps.",
+		},
+	}
+
+	backlog := make([]ThreadProgramBacklogDraft, 0)
+	revisions := make([]ThreadProgramProposalRevision, 0)
+	approvedCount := 0
+	for _, proposal := range req.Proposals {
+		switch proposal.Status {
+		case "approved", "scheduled":
+			approvedCount++
+		case "revision_requested":
+			backlog = append(backlog, ThreadProgramBacklogDraft{
+				Kind:             "proposal",
+				Title:            fmt.Sprintf("Revise proposal: %s", proposal.Title),
+				Objective:        "Produce a successor proposal draft that responds directly to the recorded revision request.",
+				Rationale:        defaultPromptString(proposal.RevisionReason, "Reviewer or council requested a targeted revision before more execution work proceeds."),
+				Priority:         90,
+				Status:           "ready",
+				DependsOn:        []string{},
+				SourceProposalID: proposal.ID,
+			})
+			revisions = append(revisions, ThreadProgramProposalRevision{
+				SourceProposalID: proposal.ID,
+				RevisionReason:   defaultPromptString(proposal.RevisionReason, "Address governance-requested revisions."),
+				ProposalTitle:    truncateWithEllipsis(proposal.Title+" (Revision "+fmt.Sprintf("%d", proposal.RevisionNumber+1)+")", 96),
+				ProposalSummary:  reviseProposalSummary(proposal),
+				Hypothesis:       reviseHypothesis(proposal.Hypothesis),
+				ExecutionPhases: []ProposalPhase{
+					{Name: "gap_analysis", Goal: "Audit the failed or incomplete parts of the previous proposal and restate the minimum viable revision.", Needs: []string{"prior_reviews", "proposal_manifest"}},
+					{Name: "targeted_revision", Goal: "Update the proposal so governance concerns are explicitly resolved.", Needs: []string{"new_execution_plan", "updated_success_criteria"}},
+					{Name: "reapproval", Goal: "Return the revision to reviewer/council with a narrower, more defensible plan.", Needs: []string{"revision_summary", "risk_updates"}},
+				},
+				Inputs:          []string{"prior_proposal", "review_feedback", "thread_manifest"},
+				Baselines:       []BaselineRef{{Name: "superseded_proposal", Source: "thread_history"}},
+				EvaluationAxes:  []string{"feasibility", "faithfulness", "governance_readiness"},
+				Deliverables:    []string{"revised_proposal", "delta_summary"},
+				SuccessCriteria: []string{"explicitly addresses revision request", "retains a tractable first experiment", "clarifies evaluation and stopping conditions"},
+				ComputeTier:     "small",
+				ExpectedRuntime: "1-3h",
+				GPUClass:        "cpu_or_equivalent",
+				Risks: []string{
+					"revision may still leave execution details underspecified",
+					"scope may remain too broad without tighter milestones",
+				},
+			})
+		}
+	}
+
+	if approvedCount > 0 {
+		if req.Thread.LatestReport != nil {
+			reportID := req.Thread.LatestReport.ID
+			backlog = append(backlog, ThreadProgramBacklogDraft{
+				Kind:           "follow_up",
+				Title:          "Design the next experiment from the latest report",
+				Objective:      "Turn the most recent report into one follow-up experiment with a clear outcome target.",
+				Rationale:      "Published reports should produce a concrete next step so the thread does not stall after one experiment cycle.",
+				Priority:       70,
+				Status:         "ready",
+				DependsOn:      []string{},
+				SourceReportID: reportID,
+			})
+		} else if req.Thread.LatestExperiment != nil {
+			sourceExperimentID := req.Thread.LatestExperiment.Experiment.ID
+			kind := "ablation"
+			status := "ready"
+			rationale := "Approved work exists, so the next unit should deepen the current result rather than create a new top-level proposal."
+			if strings.EqualFold(req.Thread.LatestExperiment.Experiment.Status, "failed") || strings.EqualFold(req.Thread.LatestExperiment.Experiment.Status, "timed_out") || strings.EqualFold(req.Thread.LatestExperiment.Experiment.Status, "cancelled") {
+				kind = "rerun"
+				rationale = "The most recent experiment terminated without a publishable result and should be rerun or narrowed before expanding scope."
+			}
+			backlog = append(backlog, ThreadProgramBacklogDraft{
+				Kind:               kind,
+				Title:              "Advance the current experiment line",
+				Objective:          "Schedule one bounded next experiment that either validates sensitivity or repairs the previous run failure.",
+				Rationale:          rationale,
+				Priority:           68,
+				Status:             status,
+				DependsOn:          []string{},
+				SourceExperimentID: sourceExperimentID,
+			})
+		}
+	}
+
+	if len(backlog) == 0 {
+		title := req.Thread.Thread.Title
+		if req.Thread.LatestProposal != nil && strings.TrimSpace(req.Thread.LatestProposal.Title) != "" {
+			title = req.Thread.LatestProposal.Title
+		}
+		backlog = append(backlog, ThreadProgramBacklogDraft{
+			Kind:      "proposal",
+			Title:     fmt.Sprintf("Advance thread: %s", strings.TrimSpace(title)),
+			Objective: "Create or refine the next proposal-sized unit of work for this thread.",
+			Rationale: "The thread needs a ready work unit before execution can continue.",
+			Priority:  60,
+			Status:    "ready",
+			DependsOn: []string{},
+		})
+	}
+
+	summary := fmt.Sprintf(
+		"Thread %q is being managed as a durable research program with %d tracked proposals, %d ready backlog items, and trigger %q.",
+		req.Thread.Thread.Title,
+		len(req.Proposals),
+		len(backlog),
+		defaultPromptString(req.TriggerKind, "manual"),
+	)
+
+	plan := normalizeThreadProgramPlan(ThreadProgramPlan{
+		Summary:    summary,
+		Objectives: objectives,
+		Milestones: milestones,
+		ContinueCriteria: []string{
+			"keep the thread active while proposal governance is unblocked and each completed experiment/report cycle produces a concrete next step",
+			"continue when the backlog still contains at least one ready or blocked item tied to a meaningful learning objective",
+		},
+		StopCriteria: []string{
+			"stop when revision loops no longer produce a governable proposal",
+			"stop when repeated experiment/report cycles fail to generate a differentiated next step",
+		},
+		BacklogItems:      backlog,
+		ProposalRevisions: revisions,
+		Call: &AnalysisCall{
+			ModelProvider: p.Name(),
+			ModelName:     "mock-analysis-v1",
+			RequestPayload: map[string]any{
+				"thread_id":      req.Thread.Thread.ID,
+				"trigger_kind":   req.TriggerKind,
+				"proposal_count": len(req.Proposals),
+			},
+			ResponsePayload: map[string]any{
+				"summary":            summary,
+				"backlog_item_count": len(backlog),
+				"proposal_revisions": len(revisions),
+				"milestone_count":    len(milestones),
+			},
+			StructuredOutput: map[string]any{
+				"summary":    summary,
+				"objectives": objectives,
+				"milestones": milestones,
+				"continue_criteria": []string{
+					"keep the thread active while proposal governance is unblocked and each completed experiment/report cycle produces a concrete next step",
+					"continue when the backlog still contains at least one ready or blocked item tied to a meaningful learning objective",
+				},
+				"stop_criteria": []string{
+					"stop when revision loops no longer produce a governable proposal",
+					"stop when repeated experiment/report cycles fail to generate a differentiated next step",
+				},
+				"backlog_items":      backlog,
+				"proposal_revisions": revisions,
+			},
+			Status: "succeeded",
+		},
+	})
+	return plan, nil
 }
 
 func (p *MockAnalysisProvider) ReviewProposal(_ context.Context, req ProposalReviewRequest) (ProposalReviewResult, error) {
@@ -766,6 +983,128 @@ func mockDiscoveryAgendaTopic(req DiscoveryAgendaRequest) string {
 
 func discoveryAgendaQueryKey(source, query string) string {
 	return strings.ToLower(strings.TrimSpace(source)) + "|" + strings.Join(strings.Fields(strings.ToLower(query)), " ")
+}
+
+func milestoneStatusForThread(thread research.ThreadDetail) string {
+	if thread.LatestReport != nil {
+		return "complete"
+	}
+	if thread.LatestExperiment != nil {
+		switch thread.LatestExperiment.Experiment.Status {
+		case "failed", "timed_out", "cancelled":
+			return "at_risk"
+		case "queued", "starting", "running":
+			return "active"
+		}
+	}
+	if thread.LatestProposal != nil {
+		switch thread.LatestProposal.Status {
+		case "approved", "scheduled":
+			return "active"
+		case "revision_requested":
+			return "blocked"
+		}
+	}
+	return "planned"
+}
+
+func reviseProposalSummary(proposal research.ThreadPlanningProposal) string {
+	base := strings.TrimSpace(proposal.Summary)
+	if base == "" {
+		base = fmt.Sprintf("Revise proposal %q with narrower scope and clearer execution details.", proposal.Title)
+	}
+	return truncateWithEllipsis(base+" This revision explicitly addresses the prior governance feedback and tightens the next experiment boundary.", 600)
+}
+
+func reviseHypothesis(hypothesis string) string {
+	hypothesis = strings.TrimSpace(hypothesis)
+	if hypothesis == "" {
+		return "A narrower revised proposal should preserve the core claim while improving tractability and review readiness."
+	}
+	return truncateWithEllipsis(hypothesis+" The revision should make the first experimental step easier to govern and execute.", 400)
+}
+
+func shouldPreserveCurrentThreadProgram(req ThreadProgramRequest) bool {
+	if req.Thread.ActiveProgram == nil || req.Thread.ActiveRevisionRequestCount > 0 {
+		return false
+	}
+	switch strings.TrimSpace(req.TriggerKind) {
+	case "", "manual", "background", "human_override":
+		return true
+	default:
+		return false
+	}
+}
+
+func currentThreadProgramPlan(req ThreadProgramRequest) (ThreadProgramPlan, bool) {
+	if req.Thread.ActiveProgram == nil {
+		return ThreadProgramPlan{}, false
+	}
+	current := req.Thread.ActiveProgram
+
+	var objectives []ThreadProgramObjective
+	if len(current.Plan.ObjectivesJSON) > 0 {
+		if err := json.Unmarshal(current.Plan.ObjectivesJSON, &objectives); err != nil {
+			return ThreadProgramPlan{}, false
+		}
+	}
+	var milestones []ThreadProgramMilestone
+	if len(current.Plan.MilestonesJSON) > 0 {
+		if err := json.Unmarshal(current.Plan.MilestonesJSON, &milestones); err != nil {
+			return ThreadProgramPlan{}, false
+		}
+	}
+	var continueCriteria []string
+	if len(current.Plan.ContinueCriteriaJSON) > 0 {
+		if err := json.Unmarshal(current.Plan.ContinueCriteriaJSON, &continueCriteria); err != nil {
+			return ThreadProgramPlan{}, false
+		}
+	}
+	var stopCriteria []string
+	if len(current.Plan.StopCriteriaJSON) > 0 {
+		if err := json.Unmarshal(current.Plan.StopCriteriaJSON, &stopCriteria); err != nil {
+			return ThreadProgramPlan{}, false
+		}
+	}
+
+	backlog := make([]ThreadProgramBacklogDraft, 0, len(current.Items))
+	for _, item := range current.Items {
+		var dependsOn []string
+		if len(item.DependsOnJSON) > 0 {
+			if err := json.Unmarshal(item.DependsOnJSON, &dependsOn); err != nil {
+				return ThreadProgramPlan{}, false
+			}
+		}
+		backlog = append(backlog, ThreadProgramBacklogDraft{
+			Kind:               item.Kind,
+			Title:              item.Title,
+			Objective:          item.Objective,
+			Rationale:          item.Rationale,
+			Priority:           item.Priority,
+			Status:             item.Status,
+			DependsOn:          dependsOn,
+			SourceProposalID:   stringPointerValue(item.SourceProposalID),
+			SourceExperimentID: stringPointerValue(item.SourceExperimentID),
+			SourceReportID:     stringPointerValue(item.SourceReportID),
+		})
+	}
+
+	return normalizeThreadProgramPlan(ThreadProgramPlan{
+		Summary:           current.Plan.Summary,
+		Objectives:        objectives,
+		Milestones:        milestones,
+		ContinueCriteria:  continueCriteria,
+		StopCriteria:      stopCriteria,
+		BacklogItems:      backlog,
+		ProposalRevisions: []ThreadProgramProposalRevision{},
+	}), true
+}
+
+func stringPointerValue(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return strings.TrimSpace(*value)
 }
 
 func intPointer(value int) *int {

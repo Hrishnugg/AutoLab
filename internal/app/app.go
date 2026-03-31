@@ -215,13 +215,14 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		manifestService := manifests.NewService(logger, researchStore, artifactStore, analysisProvider, memorySearcher)
 		manifestRebuilder = manifestService
 		manifestRefresher := manifests.NewPersistedRefresher(researchStore)
+		architectScheduler := architect.NewPersistedScheduler(researchStore)
 		strategicScheduler = strategic.NewPersistedScheduler(researchStore)
 		fullTextHydrator = fullTextService.WithManifestRefresher(manifestRefresher)
 		scoutService := scout.NewService(logger, researchStore, analysisProvider).WithManifestRefresher(manifestRefresher)
 		scoutRunner = scoutService
-		architectRunner = architect.NewService(logger, researchStore, analysisProvider).WithManifestRefresher(manifestRefresher).WithStrategicScheduler(strategicScheduler)
-		reviewerRunner = reviewer.NewService(logger, researchStore, analysisProvider).WithManifestRefresher(manifestRefresher).WithContextBuilder(manifestService)
-		councilRunner = newCouncilService(logger, researchStore, cfg).WithManifestRefresher(manifestRefresher).WithContextBuilder(manifestService)
+		architectRunner = architect.NewService(logger, researchStore, analysisProvider).WithManifestRefresher(manifestRefresher).WithStrategicScheduler(strategicScheduler).WithScheduler(architectScheduler).WithContextBuilder(manifestService)
+		reviewerRunner = reviewer.NewService(logger, researchStore, analysisProvider).WithManifestRefresher(manifestRefresher).WithContextBuilder(manifestService).WithArchitectScheduler(architectScheduler)
+		councilRunner = newCouncilService(logger, researchStore, cfg).WithManifestRefresher(manifestRefresher).WithContextBuilder(manifestService).WithArchitectScheduler(architectScheduler)
 		strategicRunner = newStrategicService(logger, researchStore, cfg).WithManifestRefresher(manifestRefresher).WithContextBuilder(manifestService)
 		engineerService := engineer.NewService(logger, researchStore, providerRegistry, artifactStore, engineer.ServiceConfig{
 			WorkspacesDir:                cfg.WorkspacesDir,
@@ -232,15 +233,15 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 			LocalPromotionMaxRuntime:     cfg.LocalPromotionMaxRuntime,
 			LocalPromotionMaxBudgetCents: cfg.LocalPromotionMaxBudgetCents,
 		})
-		engineerService = engineerService.WithManifestRefresher(manifestRefresher).WithStrategicScheduler(strategicScheduler)
+		engineerService = engineerService.WithManifestRefresher(manifestRefresher).WithStrategicScheduler(strategicScheduler).WithArchitectScheduler(architectScheduler)
 		engineerDispatcher = engineerService
 		engineerSyncer = engineerService
 		engineerReader = engineerService
 		engineerController = engineerService
-		chroniclerRunner = chronicler.NewService(logger, researchStore, artifactStore).WithManifestRefresher(manifestRefresher).WithTasteScheduler(tasteScheduler).WithStrategicScheduler(strategicScheduler)
+		chroniclerRunner = chronicler.NewService(logger, researchStore, artifactStore).WithManifestRefresher(manifestRefresher).WithTasteScheduler(tasteScheduler).WithStrategicScheduler(strategicScheduler).WithArchitectScheduler(architectScheduler)
 		discoverySourceService := buildDiscoverySourceSyncer(logger, researchStore, cfg)
-		discoverySourceSyncer = discoverySourceService
 		if discoverySourceService != nil {
+			discoverySourceSyncer = discoverySourceService
 			meshService := discoverymesh.NewService(logger, researchStore, discoverySourceService, scoutService, analysisProvider, fullTextHydrator, discoverymesh.Config{}).WithManifestRefresher(manifestRefresher)
 			discoveryMesh = meshService
 			if err := meshService.RequeueRunningTasks(ctx); err != nil && logger != nil {
@@ -321,6 +322,16 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 						return nil, err
 					}
 				}
+				return architectRunner.Run(ctx, request)
+			})
+			jobManager.Register("architect_thread_plan", func(ctx context.Context, payload json.RawMessage) (any, error) {
+				var request architect.RunRequest
+				if len(payload) > 0 {
+					if err := json.Unmarshal(payload, &request); err != nil {
+						return nil, err
+					}
+				}
+				request.Mode = architect.RunModeThreadPlan
 				return architectRunner.Run(ctx, request)
 			})
 		}

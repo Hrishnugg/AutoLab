@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Hrishnugg/AutoLab/internal/architect"
 	"github.com/Hrishnugg/AutoLab/internal/manifests"
 	"github.com/Hrishnugg/AutoLab/internal/research"
 	"github.com/Hrishnugg/AutoLab/internal/storage"
@@ -34,12 +35,13 @@ type RunResult struct {
 }
 
 type Service struct {
-	logger   *slog.Logger
-	research *research.Store
-	storage  *storage.LocalStore
-	refresher manifests.RefreshScheduler
+	logger         *slog.Logger
+	research       *research.Store
+	storage        *storage.LocalStore
+	refresher      manifests.RefreshScheduler
 	tasteScheduler taste.Scheduler
-	strategic     strategic.Scheduler
+	strategic      strategic.Scheduler
+	scheduler      architect.Scheduler
 }
 
 func NewService(logger *slog.Logger, researchStore *research.Store, artifactStore *storage.LocalStore) *Service {
@@ -65,6 +67,11 @@ func (s *Service) WithStrategicScheduler(scheduler strategic.Scheduler) *Service
 	return s
 }
 
+func (s *Service) WithArchitectScheduler(scheduler architect.Scheduler) *Service {
+	s.scheduler = scheduler
+	return s
+}
+
 func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	if s.research == nil {
 		return RunResult{}, fmt.Errorf("chronicler service not configured")
@@ -86,7 +93,7 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	}
 
 	for _, candidate := range candidates {
-		reportJSON, markdown, summary, conclusionsJSON, openQuestionsJSON, err := s.buildReportArtifacts(candidate)
+		reportJSON, markdown, summary, conclusionsJSON, openQuestionsJSON, recommendedNextStepsJSON, err := s.buildReportArtifacts(candidate)
 		if err != nil {
 			return RunResult{}, err
 		}
@@ -103,15 +110,16 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		proposalID := candidate.ProposalID
 		experimentID := candidate.ExperimentID
 		report, created, err := s.research.CreateReport(ctx, research.CreateReportParams{
-			ThreadID:          candidate.ThreadID,
-			ProposalID:        &proposalID,
-			ExperimentID:      &experimentID,
-			Title:             reportTitle(candidate),
-			Summary:           summary,
-			ConclusionsJSON:   conclusionsJSON,
-			OpenQuestionsJSON: openQuestionsJSON,
-			StorageURI:        markdownURI,
-			Status:            "published",
+			ThreadID:                 candidate.ThreadID,
+			ProposalID:               &proposalID,
+			ExperimentID:             &experimentID,
+			Title:                    reportTitle(candidate),
+			Summary:                  summary,
+			ConclusionsJSON:          conclusionsJSON,
+			OpenQuestionsJSON:        openQuestionsJSON,
+			RecommendedNextStepsJSON: recommendedNextStepsJSON,
+			StorageURI:               markdownURI,
+			Status:                   "published",
 		})
 		if err != nil {
 			return RunResult{}, err
@@ -150,12 +158,17 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 				return RunResult{}, fmt.Errorf("schedule strategic thread review from chronicler: %w", err)
 			}
 		}
+		if s.scheduler != nil {
+			if err := s.scheduler.ScheduleThreadPlan(ctx, candidate.ThreadID, "report_published"); err != nil {
+				return RunResult{}, fmt.Errorf("schedule architect thread plan from chronicler: %w", err)
+			}
+		}
 	}
 
 	return result, nil
 }
 
-func (s *Service) buildReportArtifacts(candidate research.ChroniclerCandidate) ([]byte, string, string, json.RawMessage, json.RawMessage, error) {
+func (s *Service) buildReportArtifacts(candidate research.ChroniclerCandidate) ([]byte, string, string, json.RawMessage, json.RawMessage, json.RawMessage, error) {
 	metrics := parseObject(candidate.MetricsJSON)
 	metricKeys := make([]string, 0, len(metrics))
 	for key := range metrics {
@@ -189,7 +202,7 @@ func (s *Service) buildReportArtifacts(candidate research.ChroniclerCandidate) (
 		"status":          "succeeded",
 	})
 	if err != nil {
-		return nil, "", "", nil, nil, fmt.Errorf("marshal report conclusions: %w", err)
+		return nil, "", "", nil, nil, nil, fmt.Errorf("marshal report conclusions: %w", err)
 	}
 
 	openQuestions := []string{
@@ -198,7 +211,15 @@ func (s *Service) buildReportArtifacts(candidate research.ChroniclerCandidate) (
 	}
 	openQuestionsJSON, err := json.Marshal(openQuestions)
 	if err != nil {
-		return nil, "", "", nil, nil, fmt.Errorf("marshal report open questions: %w", err)
+		return nil, "", "", nil, nil, nil, fmt.Errorf("marshal report open questions: %w", err)
+	}
+
+	recommendedNextStepsJSON, err := json.Marshal([]string{
+		"Plan one follow-up experiment that isolates the strongest metric movement from this run.",
+		"Review whether the current proposal should branch into an ablation, rerun, or higher-confidence extension.",
+	})
+	if err != nil {
+		return nil, "", "", nil, nil, nil, fmt.Errorf("marshal report recommended next steps: %w", err)
 	}
 
 	reportPayload, err := json.MarshalIndent(map[string]any{
@@ -217,7 +238,7 @@ func (s *Service) buildReportArtifacts(candidate research.ChroniclerCandidate) (
 		"generated_at":     time.Now().UTC().Format(time.RFC3339),
 	}, "", "  ")
 	if err != nil {
-		return nil, "", "", nil, nil, fmt.Errorf("marshal report payload: %w", err)
+		return nil, "", "", nil, nil, nil, fmt.Errorf("marshal report payload: %w", err)
 	}
 
 	markdown := fmt.Sprintf(`# %s
@@ -262,7 +283,7 @@ func (s *Service) buildReportArtifacts(candidate research.ChroniclerCandidate) (
 		openQuestions[1],
 	)
 
-	return reportPayload, markdown, summary, conclusionsJSON, openQuestionsJSON, nil
+	return reportPayload, markdown, summary, conclusionsJSON, openQuestionsJSON, recommendedNextStepsJSON, nil
 }
 
 func (s *Service) saveArtifact(ctx context.Context, relativePath string, data []byte) (string, string, int64, error) {

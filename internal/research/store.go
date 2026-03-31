@@ -252,6 +252,11 @@ type Proposal struct {
 	Title                string
 	Status               string
 	CurrentManifestID    *string
+	ParentProposalID     *string
+	SupersedesProposalID *string
+	BacklogItemID        *string
+	RevisionNumber       int
+	RevisionReason       string
 }
 
 type ProposalReviewCandidate struct {
@@ -298,17 +303,25 @@ type EngineerDispatchCandidate struct {
 	ComputeEstimateJSON json.RawMessage
 	RiskAssessmentJSON  json.RawMessage
 	ApprovedBy          string
+	BacklogItemID       *string
+	BacklogTitle        string
+	BacklogObjective    string
+	BacklogKind         string
+	SourceExperimentID  *string
 }
 
 type Experiment struct {
-	ID           string
-	ProposalID   string
-	ThreadID     string
-	Name         string
-	Objective    string
-	TemplateName string
-	Status       string
-	BudgetCents  int64
+	ID                 string
+	ProposalID         string
+	ThreadID           string
+	BacklogItemID      *string
+	ParentExperimentID *string
+	ExperimentKind     string
+	Name               string
+	Objective          string
+	TemplateName       string
+	Status             string
+	BudgetCents        int64
 }
 
 type ExperimentRun struct {
@@ -323,14 +336,17 @@ type ExperimentRun struct {
 }
 
 type EnsureExperimentParams struct {
-	ProposalID   string
-	ThreadID     string
-	Name         string
-	Objective    string
-	TemplateName string
-	SpecJSON     json.RawMessage
-	Status       string
-	BudgetCents  int64
+	ProposalID         string
+	ThreadID           string
+	BacklogItemID      *string
+	ParentExperimentID *string
+	ExperimentKind     string
+	Name               string
+	Objective          string
+	TemplateName       string
+	SpecJSON           json.RawMessage
+	Status             string
+	BudgetCents        int64
 }
 
 type CreateExperimentRunParams struct {
@@ -440,16 +456,17 @@ type ChroniclerCandidate struct {
 }
 
 type Report struct {
-	ID           string    `json:"id"`
-	ThreadID     string    `json:"thread_id"`
-	ProposalID   *string   `json:"proposal_id"`
-	ExperimentID *string   `json:"experiment_id"`
-	Title        string    `json:"title"`
-	Summary      string    `json:"summary"`
-	Status       string    `json:"status"`
-	StorageURI   string    `json:"storage_uri"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	ID                       string          `json:"id"`
+	ThreadID                 string          `json:"thread_id"`
+	ProposalID               *string         `json:"proposal_id"`
+	ExperimentID             *string         `json:"experiment_id"`
+	Title                    string          `json:"title"`
+	Summary                  string          `json:"summary"`
+	RecommendedNextStepsJSON json.RawMessage `json:"recommended_next_steps,omitempty"`
+	Status                   string          `json:"status"`
+	StorageURI               string          `json:"storage_uri"`
+	CreatedAt                time.Time       `json:"created_at"`
+	UpdatedAt                time.Time       `json:"updated_at"`
 }
 
 type MemoryEmbedCandidate struct {
@@ -487,15 +504,16 @@ type ReportSearchHit struct {
 }
 
 type CreateReportParams struct {
-	ThreadID          string
-	ProposalID        *string
-	ExperimentID      *string
-	Title             string
-	Summary           string
-	ConclusionsJSON   json.RawMessage
-	OpenQuestionsJSON json.RawMessage
-	StorageURI        string
-	Status            string
+	ThreadID                 string
+	ProposalID               *string
+	ExperimentID             *string
+	Title                    string
+	Summary                  string
+	ConclusionsJSON          json.RawMessage
+	OpenQuestionsJSON        json.RawMessage
+	RecommendedNextStepsJSON json.RawMessage
+	StorageURI               string
+	Status                   string
 }
 
 type Manifest struct {
@@ -544,6 +562,12 @@ type InsertDiscoveryEntryParams struct {
 type CreateProposalParams struct {
 	ThreadID             string
 	SourceResearchItemID string
+	ParentProposalID     *string
+	SupersedesProposalID *string
+	BacklogItemID        *string
+	RevisionNumber       int
+	RevisionReason       string
+	SkipActiveLookup     bool
 	Title                string
 	Summary              string
 	Hypothesis           string
@@ -1119,7 +1143,7 @@ func (s *Store) ListArchitectCandidates(ctx context.Context, limit int) ([]Archi
 			SELECT 1
 			FROM proposals p
 			WHERE p.source_research_item_id = ri.id
-			  AND p.status IN ('draft', 'under_review', 'council_required', 'human_gate_required', 'approved', 'scheduled')
+			  AND p.status IN ('draft', 'under_review', 'revision_requested', 'council_required', 'human_gate_required', 'approved', 'scheduled')
 		  )
 		ORDER BY
 			COALESCE(ts.final_score, 0) DESC,
@@ -1495,36 +1519,60 @@ func (s *Store) CreateProposal(ctx context.Context, params CreateProposalParams)
 	created := false
 
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `
-			SELECT
-				id::text,
-				thread_id::text,
-				COALESCE(source_research_item_id::text, ''),
-				title,
-				status
-			FROM proposals
-			WHERE source_research_item_id = $1::uuid
-			  AND status IN ('draft', 'under_review', 'council_required', 'human_gate_required', 'approved', 'scheduled')
-			ORDER BY updated_at DESC
-			LIMIT 1
-		`, params.SourceResearchItemID).Scan(
-			&proposal.ID,
-			&proposal.ThreadID,
-			&proposal.SourceResearchItemID,
-			&proposal.Title,
-			&proposal.Status,
-		)
-		switch {
-		case err == nil:
-			return nil
-		case !errors.Is(err, pgx.ErrNoRows):
-			return fmt.Errorf("lookup existing proposal: %w", err)
+		var err error
+		if !params.SkipActiveLookup {
+			err := tx.QueryRow(ctx, `
+				SELECT
+					id::text,
+					thread_id::text,
+					COALESCE(source_research_item_id::text, ''),
+					title,
+					status,
+					CASE WHEN current_manifest_id IS NULL THEN NULL ELSE current_manifest_id::text END,
+					CASE WHEN parent_proposal_id IS NULL THEN NULL ELSE parent_proposal_id::text END,
+					CASE WHEN supersedes_proposal_id IS NULL THEN NULL ELSE supersedes_proposal_id::text END,
+					CASE WHEN backlog_item_id IS NULL THEN NULL ELSE backlog_item_id::text END,
+					revision_number,
+					revision_reason
+				FROM proposals
+				WHERE source_research_item_id = $1::uuid
+				  AND status IN ('draft', 'under_review', 'revision_requested', 'council_required', 'human_gate_required', 'approved', 'scheduled')
+				ORDER BY updated_at DESC
+				LIMIT 1
+			`, params.SourceResearchItemID).Scan(
+				&proposal.ID,
+				&proposal.ThreadID,
+				&proposal.SourceResearchItemID,
+				&proposal.Title,
+				&proposal.Status,
+				&proposal.CurrentManifestID,
+				&proposal.ParentProposalID,
+				&proposal.SupersedesProposalID,
+				&proposal.BacklogItemID,
+				&proposal.RevisionNumber,
+				&proposal.RevisionReason,
+			)
+			switch {
+			case err == nil:
+				return nil
+			case !errors.Is(err, pgx.ErrNoRows):
+				return fmt.Errorf("lookup existing proposal: %w", err)
+			}
 		}
 
+		revisionNumber := params.RevisionNumber
+		if revisionNumber <= 0 {
+			revisionNumber = 1
+		}
 		err = tx.QueryRow(ctx, `
 			INSERT INTO proposals (
 				thread_id,
 				source_research_item_id,
+				parent_proposal_id,
+				supersedes_proposal_id,
+				backlog_item_id,
+				revision_number,
+				revision_reason,
 				title,
 				summary,
 				hypothesis,
@@ -1536,12 +1584,28 @@ func (s *Store) CreateProposal(ctx context.Context, params CreateProposalParams)
 				status,
 				created_by
 			) VALUES (
-				$1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
+				$1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17
 			)
-			RETURNING id::text, thread_id::text, source_research_item_id::text, title, status
+			RETURNING
+				id::text,
+				thread_id::text,
+				source_research_item_id::text,
+				title,
+				status,
+				CASE WHEN current_manifest_id IS NULL THEN NULL ELSE current_manifest_id::text END,
+				CASE WHEN parent_proposal_id IS NULL THEN NULL ELSE parent_proposal_id::text END,
+				CASE WHEN supersedes_proposal_id IS NULL THEN NULL ELSE supersedes_proposal_id::text END,
+				CASE WHEN backlog_item_id IS NULL THEN NULL ELSE backlog_item_id::text END,
+				revision_number,
+				revision_reason
 		`,
 			params.ThreadID,
 			params.SourceResearchItemID,
+			nullableStringPtr(params.ParentProposalID),
+			nullableStringPtr(params.SupersedesProposalID),
+			nullableStringPtr(params.BacklogItemID),
+			revisionNumber,
+			params.RevisionReason,
 			params.Title,
 			params.Summary,
 			params.Hypothesis,
@@ -1558,6 +1622,12 @@ func (s *Store) CreateProposal(ctx context.Context, params CreateProposalParams)
 			&proposal.SourceResearchItemID,
 			&proposal.Title,
 			&proposal.Status,
+			&proposal.CurrentManifestID,
+			&proposal.ParentProposalID,
+			&proposal.SupersedesProposalID,
+			&proposal.BacklogItemID,
+			&proposal.RevisionNumber,
+			&proposal.RevisionReason,
 		)
 		if err != nil {
 			return fmt.Errorf("insert proposal: %w", err)
@@ -1816,10 +1886,16 @@ func (s *Store) ListEngineerDispatchCandidates(ctx context.Context, limit int) (
 			p.evaluation_plan,
 			p.compute_estimate,
 			p.risk_assessment,
-			COALESCE(p.approved_by, '') AS approved_by
+			COALESCE(p.approved_by, '') AS approved_by,
+			CASE WHEN p.backlog_item_id IS NULL THEN NULL ELSE p.backlog_item_id::text END,
+			COALESCE(tbi.title, ''),
+			COALESCE(tbi.objective, ''),
+			COALESCE(tbi.kind, 'primary'),
+			CASE WHEN tbi.source_experiment_id IS NULL THEN NULL ELSE tbi.source_experiment_id::text END
 		FROM proposals p
 		JOIN research_threads t ON t.id = p.thread_id
 		LEFT JOIN thread_allocations ta ON ta.thread_id = p.thread_id
+		LEFT JOIN thread_backlog_items tbi ON tbi.id = p.backlog_item_id
 		LEFT JOIN LATERAL (
 			SELECT COUNT(*) AS active_runs
 			FROM experiments e
@@ -1858,6 +1934,11 @@ func (s *Store) ListEngineerDispatchCandidates(ctx context.Context, limit int) (
 			&candidate.ComputeEstimateJSON,
 			&candidate.RiskAssessmentJSON,
 			&candidate.ApprovedBy,
+			&candidate.BacklogItemID,
+			&candidate.BacklogTitle,
+			&candidate.BacklogObjective,
+			&candidate.BacklogKind,
+			&candidate.SourceExperimentID,
 		); err != nil {
 			return nil, fmt.Errorf("scan engineer dispatch candidate: %w", err)
 		}
@@ -1880,11 +1961,15 @@ func (s *Store) EnsureExperiment(ctx context.Context, params EnsureExperimentPar
 	created := false
 
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `
+		queryArgs := []any{params.ProposalID}
+		query := `
 			SELECT
 				id::text,
 				proposal_id::text,
 				thread_id::text,
+				CASE WHEN backlog_item_id IS NULL THEN NULL ELSE backlog_item_id::text END,
+				CASE WHEN parent_experiment_id IS NULL THEN NULL ELSE parent_experiment_id::text END,
+				experiment_kind,
 				name,
 				objective,
 				template_name,
@@ -1892,12 +1977,24 @@ func (s *Store) EnsureExperiment(ctx context.Context, params EnsureExperimentPar
 				budget_cents
 			FROM experiments
 			WHERE proposal_id = $1::uuid
+		`
+		if params.BacklogItemID != nil && *params.BacklogItemID != "" {
+			query += `
+			  AND backlog_item_id IS NOT DISTINCT FROM $2::uuid
+			`
+			queryArgs = append(queryArgs, *params.BacklogItemID)
+		}
+		query += `
 			ORDER BY updated_at DESC
 			LIMIT 1
-		`, params.ProposalID).Scan(
+		`
+		err := tx.QueryRow(ctx, query, queryArgs...).Scan(
 			&experiment.ID,
 			&experiment.ProposalID,
 			&experiment.ThreadID,
+			&experiment.BacklogItemID,
+			&experiment.ParentExperimentID,
+			&experiment.ExperimentKind,
 			&experiment.Name,
 			&experiment.Objective,
 			&experiment.TemplateName,
@@ -1915,6 +2012,9 @@ func (s *Store) EnsureExperiment(ctx context.Context, params EnsureExperimentPar
 			INSERT INTO experiments (
 				proposal_id,
 				thread_id,
+				backlog_item_id,
+				parent_experiment_id,
+				experiment_kind,
 				name,
 				objective,
 				template_name,
@@ -1922,12 +2022,15 @@ func (s *Store) EnsureExperiment(ctx context.Context, params EnsureExperimentPar
 				status,
 				budget_cents
 			) VALUES (
-				$1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8
+				$1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7, $8, $9, $10, $11
 			)
 			RETURNING
 				id::text,
 				proposal_id::text,
 				thread_id::text,
+				CASE WHEN backlog_item_id IS NULL THEN NULL ELSE backlog_item_id::text END,
+				CASE WHEN parent_experiment_id IS NULL THEN NULL ELSE parent_experiment_id::text END,
+				experiment_kind,
 				name,
 				objective,
 				template_name,
@@ -1936,6 +2039,9 @@ func (s *Store) EnsureExperiment(ctx context.Context, params EnsureExperimentPar
 		`,
 			params.ProposalID,
 			params.ThreadID,
+			nullableStringPtr(params.BacklogItemID),
+			nullableStringPtr(params.ParentExperimentID),
+			defaultExperimentKind(params.ExperimentKind),
 			params.Name,
 			params.Objective,
 			params.TemplateName,
@@ -1946,6 +2052,9 @@ func (s *Store) EnsureExperiment(ctx context.Context, params EnsureExperimentPar
 			&experiment.ID,
 			&experiment.ProposalID,
 			&experiment.ThreadID,
+			&experiment.BacklogItemID,
+			&experiment.ParentExperimentID,
+			&experiment.ExperimentKind,
 			&experiment.Name,
 			&experiment.Objective,
 			&experiment.TemplateName,
@@ -2199,6 +2308,9 @@ func (s *Store) GetExperimentDetail(ctx context.Context, experimentID string) (E
 			e.id::text,
 			e.proposal_id::text,
 			e.thread_id::text,
+			CASE WHEN e.backlog_item_id IS NULL THEN NULL ELSE e.backlog_item_id::text END,
+			CASE WHEN e.parent_experiment_id IS NULL THEN NULL ELSE e.parent_experiment_id::text END,
+			e.experiment_kind,
 			e.name,
 			e.objective,
 			e.template_name,
@@ -2218,6 +2330,9 @@ func (s *Store) GetExperimentDetail(ctx context.Context, experimentID string) (E
 		&detail.Experiment.ID,
 		&detail.Experiment.ProposalID,
 		&detail.Experiment.ThreadID,
+		&detail.Experiment.BacklogItemID,
+		&detail.Experiment.ParentExperimentID,
+		&detail.Experiment.ExperimentKind,
 		&detail.Experiment.Name,
 		&detail.Experiment.Objective,
 		&detail.Experiment.TemplateName,
@@ -2472,6 +2587,7 @@ func (s *Store) CreateReport(ctx context.Context, params CreateReportParams) (Re
 					CASE WHEN experiment_id IS NULL THEN NULL ELSE experiment_id::text END,
 					title,
 					summary,
+					recommended_next_steps,
 					status,
 					storage_uri,
 					created_at,
@@ -2488,6 +2604,7 @@ func (s *Store) CreateReport(ctx context.Context, params CreateReportParams) (Re
 				&report.ExperimentID,
 				&report.Title,
 				&report.Summary,
+				&report.RecommendedNextStepsJSON,
 				&report.Status,
 				&report.StorageURI,
 				&report.CreatedAt,
@@ -2510,10 +2627,11 @@ func (s *Store) CreateReport(ctx context.Context, params CreateReportParams) (Re
 				summary,
 				conclusions,
 				open_questions,
+				recommended_next_steps,
 				storage_uri,
 				status
 			) VALUES (
-				$1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9
+				$1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10
 			)
 			RETURNING
 				id::text,
@@ -2522,6 +2640,7 @@ func (s *Store) CreateReport(ctx context.Context, params CreateReportParams) (Re
 				CASE WHEN experiment_id IS NULL THEN NULL ELSE experiment_id::text END,
 				title,
 				summary,
+				recommended_next_steps,
 				status,
 				storage_uri,
 				created_at,
@@ -2534,6 +2653,7 @@ func (s *Store) CreateReport(ctx context.Context, params CreateReportParams) (Re
 			params.Summary,
 			params.ConclusionsJSON,
 			params.OpenQuestionsJSON,
+			coalesceJSON(params.RecommendedNextStepsJSON, json.RawMessage(`[]`)),
 			params.StorageURI,
 			params.Status,
 		).Scan(
@@ -2543,6 +2663,7 @@ func (s *Store) CreateReport(ctx context.Context, params CreateReportParams) (Re
 			&report.ExperimentID,
 			&report.Title,
 			&report.Summary,
+			&report.RecommendedNextStepsJSON,
 			&report.Status,
 			&report.StorageURI,
 			&report.CreatedAt,
@@ -2575,6 +2696,7 @@ func (s *Store) ListReports(ctx context.Context, limit int) ([]Report, error) {
 			CASE WHEN experiment_id IS NULL THEN NULL ELSE experiment_id::text END,
 			title,
 			summary,
+			recommended_next_steps,
 			status,
 			storage_uri,
 			created_at,
@@ -2598,6 +2720,7 @@ func (s *Store) ListReports(ctx context.Context, limit int) ([]Report, error) {
 			&report.ExperimentID,
 			&report.Title,
 			&report.Summary,
+			&report.RecommendedNextStepsJSON,
 			&report.Status,
 			&report.StorageURI,
 			&report.CreatedAt,
@@ -2628,6 +2751,7 @@ func (s *Store) ListPublishedReports(ctx context.Context, limit int) ([]Report, 
 			CASE WHEN experiment_id IS NULL THEN NULL ELSE experiment_id::text END,
 			title,
 			summary,
+			recommended_next_steps,
 			status,
 			storage_uri,
 			created_at,
@@ -2652,6 +2776,7 @@ func (s *Store) ListPublishedReports(ctx context.Context, limit int) ([]Report, 
 			&report.ExperimentID,
 			&report.Title,
 			&report.Summary,
+			&report.RecommendedNextStepsJSON,
 			&report.Status,
 			&report.StorageURI,
 			&report.CreatedAt,
@@ -3067,6 +3192,15 @@ func effectiveExperimentStatus(fallback string, latestRunStatus *string) string 
 		return fallback
 	}
 	return translateExperimentStatus(*latestRunStatus)
+}
+
+func defaultExperimentKind(value string) string {
+	switch strings.TrimSpace(value) {
+	case "ablation", "follow_up", "rerun":
+		return strings.TrimSpace(value)
+	default:
+		return "primary"
+	}
 }
 
 func coalesceJSON(value json.RawMessage, fallback json.RawMessage) json.RawMessage {

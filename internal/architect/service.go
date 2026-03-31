@@ -19,8 +19,18 @@ type Runner interface {
 	Run(context.Context, RunRequest) (RunResult, error)
 }
 
+const (
+	RunModeSeed       = "seed"
+	RunModeThreadPlan = "thread_plan"
+
+	workflowKindThreadPlan = "architect_thread_plan"
+)
+
 type RunRequest struct {
-	Limit int `json:"limit"`
+	Limit       int    `json:"limit"`
+	Mode        string `json:"mode,omitempty"`
+	ThreadID    string `json:"thread_id,omitempty"`
+	TriggerKind string `json:"trigger_kind,omitempty"`
 }
 
 type RunResult struct {
@@ -29,6 +39,10 @@ type RunResult struct {
 	CreatedThreads    int      `json:"created_threads"`
 	ReusedThreads     int      `json:"reused_threads"`
 	ExistingProposals int      `json:"existing_proposals"`
+	PlannedThreads    int      `json:"planned_threads"`
+	ProgramPlanIDs    []string `json:"program_plan_ids"`
+	BacklogItemIDs    []string `json:"backlog_item_ids"`
+	SkippedUnchanged  int      `json:"skipped_unchanged"`
 	ThreadIDs         []string `json:"thread_ids"`
 	ProposalIDs       []string `json:"proposal_ids"`
 }
@@ -43,6 +57,8 @@ type Service struct {
 	maxTitleLength int
 	refresher      manifests.RefreshScheduler
 	strategic      strategic.Scheduler
+	scheduler      Scheduler
+	contexts       manifests.ContextBuilder
 }
 
 func NewService(logger *slog.Logger, researchStore *research.Store, analyzers ...providers.AnalysisProvider) *Service {
@@ -67,8 +83,18 @@ func (s *Service) WithManifestRefresher(refresher manifests.RefreshScheduler) *S
 	return s
 }
 
+func (s *Service) WithScheduler(scheduler Scheduler) *Service {
+	s.scheduler = scheduler
+	return s
+}
+
 func (s *Service) WithStrategicScheduler(scheduler strategic.Scheduler) *Service {
 	s.strategic = scheduler
+	return s
+}
+
+func (s *Service) WithContextBuilder(builder manifests.ContextBuilder) *Service {
+	s.contexts = builder
 	return s
 }
 
@@ -77,6 +103,15 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		return RunResult{}, fmt.Errorf("architect service not configured")
 	}
 
+	switch normalizeRunMode(req.Mode) {
+	case RunModeThreadPlan:
+		return s.runThreadPlanMode(ctx, req)
+	default:
+		return s.runSeedMode(ctx, req)
+	}
+}
+
+func (s *Service) runSeedMode(ctx context.Context, req RunRequest) (RunResult, error) {
 	limit := req.Limit
 	if limit <= 0 {
 		limit = 10
@@ -88,9 +123,11 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	}
 
 	result := RunResult{
-		Processed:   len(candidates),
-		ThreadIDs:   make([]string, 0, len(candidates)),
-		ProposalIDs: make([]string, 0, len(candidates)),
+		Processed:      len(candidates),
+		ProgramPlanIDs: make([]string, 0),
+		BacklogItemIDs: make([]string, 0),
+		ThreadIDs:      make([]string, 0, len(candidates)),
+		ProposalIDs:    make([]string, 0, len(candidates)),
 	}
 
 	for _, candidate := range candidates {
@@ -155,6 +192,11 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		if createdThread && s.strategic != nil {
 			if err := s.strategic.ScheduleThreadReview(ctx, thread.ID, "thread_created"); err != nil {
 				return RunResult{}, fmt.Errorf("schedule strategic thread review from architect: %w", err)
+			}
+		}
+		if createdThread && s.scheduler != nil {
+			if err := s.scheduler.ScheduleThreadPlan(ctx, thread.ID, "thread_created"); err != nil {
+				return RunResult{}, fmt.Errorf("schedule thread plan from architect seed path: %w", err)
 			}
 		}
 	}

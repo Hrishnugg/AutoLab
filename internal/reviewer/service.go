@@ -8,6 +8,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/Hrishnugg/AutoLab/internal/architect"
 	"github.com/Hrishnugg/AutoLab/internal/council"
 	"github.com/Hrishnugg/AutoLab/internal/llmtrace"
 	"github.com/Hrishnugg/AutoLab/internal/manifests"
@@ -45,6 +46,7 @@ type Service struct {
 	modelName string
 	refresher manifests.RefreshScheduler
 	contexts  manifests.ContextBuilder
+	scheduler architect.Scheduler
 }
 
 type profile struct {
@@ -59,6 +61,11 @@ func (s *Service) WithManifestRefresher(refresher manifests.RefreshScheduler) *S
 
 func (s *Service) WithContextBuilder(builder manifests.ContextBuilder) *Service {
 	s.contexts = builder
+	return s
+}
+
+func (s *Service) WithArchitectScheduler(scheduler architect.Scheduler) *Service {
+	s.scheduler = scheduler
 	return s
 }
 
@@ -178,6 +185,11 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 			if s.refresher != nil {
 				if err := s.refresher.ScheduleProposalAndThread(ctx, candidate.ProposalID, candidate.ThreadID, "reviewer_updated_proposal"); err != nil {
 					return RunResult{}, fmt.Errorf("schedule manifest refresh from reviewer resolution: %w", err)
+				}
+			}
+			if status == "revision_requested" && s.scheduler != nil {
+				if err := s.scheduler.ScheduleThreadPlan(ctx, candidate.ThreadID, "revision_requested"); err != nil {
+					return RunResult{}, fmt.Errorf("schedule architect thread plan from reviewer revise decision: %w", err)
 				}
 			}
 		}
@@ -474,7 +486,7 @@ func reviewerResolutionStatus(reviews []research.UpsertProposalReviewParams) (st
 	case "reject":
 		return "rejected", nil
 	default:
-		return "draft", nil
+		return "revision_requested", nil
 	}
 }
 

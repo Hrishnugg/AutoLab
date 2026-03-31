@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Hrishnugg/AutoLab/internal/architect"
 	"github.com/Hrishnugg/AutoLab/internal/llmtrace"
 	"github.com/Hrishnugg/AutoLab/internal/manifests"
 	"github.com/Hrishnugg/AutoLab/internal/providers"
@@ -50,6 +51,7 @@ type Service struct {
 	configurationError               string
 	refresher                        manifests.RefreshScheduler
 	contexts                         manifests.ContextBuilder
+	scheduler                        architect.Scheduler
 }
 
 type candidateOutcome struct {
@@ -99,6 +101,11 @@ func (s *Service) WithManifestRefresher(refresher manifests.RefreshScheduler) *S
 
 func (s *Service) WithContextBuilder(builder manifests.ContextBuilder) *Service {
 	s.contexts = builder
+	return s
+}
+
+func (s *Service) WithArchitectScheduler(scheduler architect.Scheduler) *Service {
+	s.scheduler = scheduler
 	return s
 }
 
@@ -314,8 +321,8 @@ func (s *Service) applyDeliberation(ctx context.Context, candidate research.Coun
 			return fmt.Errorf("update proposal rejected: %w", err)
 		}
 	default:
-		if err := s.research.UpdateProposalStatus(ctx, candidate.ProposalID, "under_review", nil); err != nil {
-			return fmt.Errorf("update proposal under_review: %w", err)
+		if err := s.research.UpdateProposalStatus(ctx, candidate.ProposalID, "revision_requested", nil); err != nil {
+			return fmt.Errorf("update proposal revision_requested: %w", err)
 		}
 	}
 
@@ -325,6 +332,11 @@ func (s *Service) applyDeliberation(ctx context.Context, candidate research.Coun
 	if s.refresher != nil {
 		if err := s.refresher.ScheduleProposalAndThread(ctx, candidate.ProposalID, candidate.ThreadID, "council_updated_proposal_state"); err != nil {
 			return fmt.Errorf("schedule manifest refresh from council: %w", err)
+		}
+	}
+	if deliberation.Recommendation == "revise" && s.scheduler != nil {
+		if err := s.scheduler.ScheduleThreadPlan(ctx, candidate.ThreadID, "revision_requested"); err != nil {
+			return fmt.Errorf("schedule architect thread plan from council revise decision: %w", err)
 		}
 	}
 	return nil

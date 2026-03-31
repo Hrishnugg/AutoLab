@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Hrishnugg/AutoLab/internal/architect"
 	"github.com/Hrishnugg/AutoLab/internal/manifests"
 	"github.com/Hrishnugg/AutoLab/internal/providers"
 	"github.com/Hrishnugg/AutoLab/internal/research"
@@ -71,6 +72,7 @@ type Service struct {
 	config    ServiceConfig
 	refresher manifests.RefreshScheduler
 	strategic strategic.Scheduler
+	scheduler architect.Scheduler
 }
 
 func NewService(
@@ -112,6 +114,11 @@ func (s *Service) WithManifestRefresher(refresher manifests.RefreshScheduler) *S
 
 func (s *Service) WithStrategicScheduler(scheduler strategic.Scheduler) *Service {
 	s.strategic = scheduler
+	return s
+}
+
+func (s *Service) WithArchitectScheduler(scheduler architect.Scheduler) *Service {
+	s.scheduler = scheduler
 	return s
 }
 
@@ -244,6 +251,11 @@ func (s *Service) Sync(ctx context.Context, req SyncRequest) (SyncResult, error)
 				return SyncResult{}, fmt.Errorf("schedule strategic thread review from engineer sync: %w", err)
 			}
 		}
+		if s.scheduler != nil && isTerminalRunStatus(status.Status) {
+			if err := s.scheduler.ScheduleThreadPlan(ctx, candidate.ThreadID, "experiment_transition"); err != nil {
+				return SyncResult{}, fmt.Errorf("schedule architect thread plan from engineer sync: %w", err)
+			}
+		}
 	}
 
 	return result, nil
@@ -329,14 +341,17 @@ func (s *Service) dispatchCandidate(ctx context.Context, candidate research.Engi
 	}
 
 	experiment, created, err := s.research.EnsureExperiment(ctx, research.EnsureExperimentParams{
-		ProposalID:   candidate.ProposalID,
-		ThreadID:     candidate.ThreadID,
-		Name:         experimentName(candidate.ProposalTitle),
-		Objective:    candidate.Hypothesis,
-		TemplateName: templateName,
-		SpecJSON:     experimentSpecJSON,
-		Status:       "queued",
-		BudgetCents:  validation.Resolved.BudgetCents,
+		ProposalID:         candidate.ProposalID,
+		ThreadID:           candidate.ThreadID,
+		BacklogItemID:      candidate.BacklogItemID,
+		ParentExperimentID: candidate.SourceExperimentID,
+		ExperimentKind:     experimentKindForBacklog(candidate.BacklogKind),
+		Name:               experimentName(experimentTitle(candidate)),
+		Objective:          experimentObjective(candidate),
+		TemplateName:       templateName,
+		SpecJSON:           experimentSpecJSON,
+		Status:             "queued",
+		BudgetCents:        validation.Resolved.BudgetCents,
 	})
 	if err != nil {
 		return "", nil, false, err
@@ -628,17 +643,21 @@ func (s *Service) buildExperimentSpec(candidate research.EngineerDispatchCandida
 	}
 
 	specMap := map[string]any{
-		"proposal_id":      candidate.ProposalID,
-		"thread_id":        candidate.ThreadID,
-		"title":            candidate.ProposalTitle,
-		"summary":          candidate.ProposalSummary,
-		"hypothesis":       candidate.Hypothesis,
-		"execution_plan":   rawJSONToAny(candidate.ExecutionPlanJSON),
-		"evaluation_plan":  rawJSONToAny(candidate.EvaluationPlanJSON),
-		"compute_estimate": rawJSONToAny(candidate.ComputeEstimateJSON),
-		"risk_assessment":  rawJSONToAny(candidate.RiskAssessmentJSON),
-		"approved_by":      candidate.ApprovedBy,
-		"budget_cents":     validation.Resolved.BudgetCents,
+		"proposal_id":       candidate.ProposalID,
+		"thread_id":         candidate.ThreadID,
+		"backlog_item_id":   derefString(candidate.BacklogItemID),
+		"backlog_kind":      candidate.BacklogKind,
+		"backlog_title":     candidate.BacklogTitle,
+		"backlog_objective": candidate.BacklogObjective,
+		"title":             experimentTitle(candidate),
+		"summary":           candidate.ProposalSummary,
+		"hypothesis":        experimentObjective(candidate),
+		"execution_plan":    rawJSONToAny(candidate.ExecutionPlanJSON),
+		"evaluation_plan":   rawJSONToAny(candidate.EvaluationPlanJSON),
+		"compute_estimate":  rawJSONToAny(candidate.ComputeEstimateJSON),
+		"risk_assessment":   rawJSONToAny(candidate.RiskAssessmentJSON),
+		"approved_by":       candidate.ApprovedBy,
+		"budget_cents":      validation.Resolved.BudgetCents,
 		"run_spec": map[string]any{
 			"original": validation.Original,
 			"resolved": validation.Resolved,
@@ -849,6 +868,36 @@ func runProviderMetadataJSON(validation RunSpecValidationResult, providerMetadat
 
 func experimentName(proposalTitle string) string {
 	return fmt.Sprintf("Experiment: %s", strings.TrimSpace(proposalTitle))
+}
+
+func experimentTitle(candidate research.EngineerDispatchCandidate) string {
+	if strings.TrimSpace(candidate.BacklogTitle) != "" {
+		return candidate.BacklogTitle
+	}
+	return candidate.ProposalTitle
+}
+
+func experimentObjective(candidate research.EngineerDispatchCandidate) string {
+	if strings.TrimSpace(candidate.BacklogObjective) != "" {
+		return candidate.BacklogObjective
+	}
+	return candidate.Hypothesis
+}
+
+func experimentKindForBacklog(kind string) string {
+	switch strings.TrimSpace(kind) {
+	case "ablation", "follow_up", "rerun":
+		return strings.TrimSpace(kind)
+	default:
+		return "primary"
+	}
+}
+
+func derefString(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return strings.TrimSpace(*value)
 }
 
 func estimateBudgetCents(computeEstimateJSON json.RawMessage) int64 {
