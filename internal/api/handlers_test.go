@@ -632,10 +632,74 @@ func TestListJobsReturnsServerErrorWhenPersistentStoreFails(t *testing.T) {
 }
 
 func TestListExperimentsQueryUsesLatestRunCreationOrdering(t *testing.T) {
-	if !strings.Contains(listExperimentsQuery, "ORDER BY er.created_at DESC, er.updated_at DESC") {
-		t.Fatalf("expected list experiments query to order latest run by created_at, query=%s", listExperimentsQuery)
+	if !strings.Contains(listExperimentsBaseQuery, "ORDER BY er.created_at DESC, er.updated_at DESC") {
+		t.Fatalf("expected list experiments query to order latest run by created_at, query=%s", listExperimentsBaseQuery)
 	}
-	if !strings.Contains(listExperimentsQuery, "COALESCE(\n\t\t\tCASE latest_run.status") {
-		t.Fatalf("expected list experiments query to derive experiment status from latest run, query=%s", listExperimentsQuery)
+	if !strings.Contains(listExperimentsBaseQuery, "COALESCE(") || !strings.Contains(listExperimentsBaseQuery, "CASE latest_run.status") {
+		t.Fatalf("expected list experiments query to derive experiment status from latest run, query=%s", listExperimentsBaseQuery)
+	}
+}
+
+func TestBuildListResearchItemsQueryIncludesRequestedFilters(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/research-items?status=threaded&kind=paper&domain=ml&source=semantic_scholar&limit=10", nil)
+
+	query, args := buildListResearchItemsQuery(request)
+	for _, want := range []string{
+		"research_items.status = $1",
+		"research_items.kind = $2",
+		"research_items.domain = $3",
+		"research_items.source = $4",
+		"LIMIT $5",
+	} {
+		if !strings.Contains(query, want) {
+			t.Fatalf("expected query to contain %q, query=%s", want, query)
+		}
+	}
+
+	if len(args) != 5 {
+		t.Fatalf("expected 5 args, got %d", len(args))
+	}
+}
+
+func TestBuildListThreadsQueryIncludesRequestedFilters(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/threads?status=active&dispatch_policy=hold&portfolio_tier=moonshot&limit=15", nil)
+
+	query, args := buildListThreadsQuery(request)
+	for _, want := range []string{
+		"t.status = $1",
+		"COALESCE(ta.dispatch_policy, 'eligible') = $2",
+		"COALESCE(ta.portfolio_tier, 'core') = $3",
+		"LIMIT $4",
+	} {
+		if !strings.Contains(query, want) {
+			t.Fatalf("expected query to contain %q, query=%s", want, query)
+		}
+	}
+
+	if len(args) != 4 {
+		t.Fatalf("expected 4 args, got %d", len(args))
+	}
+}
+
+func TestBuildListExperimentsQueryIncludesRequestedFilters(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/experiments?status=succeeded&provider_name=mock&proposal_id=proposal-1&thread_id=thread-1&latest_run_status=succeeded&failure_class=timeout&limit=12", nil)
+
+	query, args := buildListExperimentsQuery(request)
+	for _, want := range []string{
+		"experiment_list.status = $1",
+		"experiment_list.provider_name = $2",
+		"experiment_list.proposal_id = $3",
+		"experiment_list.thread_id = $4",
+		"experiment_list.latest_run_status = $5",
+		"experiment_list.latest_run_failure_class = $6",
+		"LIMIT $7",
+	} {
+		if !strings.Contains(query, want) {
+			t.Fatalf("expected query to contain %q, query=%s", want, query)
+		}
+	}
+
+	if len(args) != 7 {
+		t.Fatalf("expected 7 args, got %d", len(args))
 	}
 }

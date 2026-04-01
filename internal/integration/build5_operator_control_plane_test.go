@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -23,6 +24,35 @@ import (
 	"github.com/google/uuid"
 )
 
+type namedComputeProvider struct {
+	name     string
+	provider providers.ComputeProvider
+}
+
+func (p namedComputeProvider) Name() string {
+	return p.name
+}
+
+func (p namedComputeProvider) Capabilities() providers.ProviderCapabilities {
+	return p.provider.Capabilities()
+}
+
+func (p namedComputeProvider) LaunchRun(ctx context.Context, spec providers.MaterializedRunSpec) (providers.ProviderRun, error) {
+	return p.provider.LaunchRun(ctx, spec)
+}
+
+func (p namedComputeProvider) GetRun(ctx context.Context, providerRunID string) (providers.ProviderRunStatus, error) {
+	return p.provider.GetRun(ctx, providerRunID)
+}
+
+func (p namedComputeProvider) CancelRun(ctx context.Context, providerRunID string) error {
+	return p.provider.CancelRun(ctx, providerRunID)
+}
+
+func (p namedComputeProvider) PauseRun(ctx context.Context, providerRunID string) error {
+	return p.provider.PauseRun(ctx, providerRunID)
+}
+
 func TestBuild5OperatorControlPlane(t *testing.T) {
 	if os.Getenv("AUTOLAB_RUN_DB_INTEGRATION") == "" {
 		t.Skip("set AUTOLAB_RUN_DB_INTEGRATION=1 to run the database-backed Build 5 integration harness")
@@ -38,20 +68,27 @@ func TestBuild5OperatorControlPlane(t *testing.T) {
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	artifactStore := storage.NewLocalStore(env.artifactsDir)
+	mockProvider := providers.NewMockProvider()
 	engineerService := engineer.NewService(
 		logger,
 		env.store,
-		providers.NewRegistry(providers.NewMockProvider()),
+		providers.NewRegistry(
+			mockProvider,
+			namedComputeProvider{name: "local_python", provider: mockProvider},
+		),
 		artifactStore,
 		engineer.ServiceConfig{
 			WorkspacesDir:   env.workspacesDir,
-			DefaultProvider: "mock",
+			DefaultProvider: "local_python",
 		},
 	)
 
 	jobManager := jobs.NewManager(logger, env.store)
 	jobManager.Register("architect_thread_plan", func(context.Context, json.RawMessage) (any, error) {
 		return map[string]any{"planned_threads": 1}, nil
+	})
+	jobManager.Register("manifest_refresh", func(context.Context, json.RawMessage) (any, error) {
+		return nil, errors.New("manifest rebuild timed out")
 	})
 
 	jobCtx, jobCancel := context.WithCancel(ctx)
@@ -117,7 +154,7 @@ func TestBuild5OperatorControlPlane(t *testing.T) {
 		ExecutionPlanJSON:    json.RawMessage(`{"phases":[{"name":"setup","goal":"create durable experiment state"}]}`),
 		BaselinesJSON:        json.RawMessage(`[]`),
 		EvaluationPlanJSON:   json.RawMessage(`{"success_criteria":["operator endpoints respond","audit events persist"]}`),
-		ComputeEstimateJSON:  json.RawMessage(`{"tier":"small","expected_runtime":"5m","provider_hint":"mock","execution_mode":"mock"}`),
+		ComputeEstimateJSON:  json.RawMessage(`{"tier":"small","expected_runtime":"5m","gpu_class":"cpu","provider_hint":"local_python","execution_mode":"local_python"}`),
 		RiskAssessmentJSON:   json.RawMessage(`{"risks":["broken operator wiring"]}`),
 		Status:               "approved",
 		CreatedBy:            "integration-build5",
@@ -162,6 +199,35 @@ func TestBuild5OperatorControlPlane(t *testing.T) {
 		t.Fatal("expected at least one experiment run")
 	}
 	initialRunID := experimentDetail.Runs[0].ID
+
+	report, _, err := env.store.CreateReport(ctx, research.CreateReportParams{
+		ThreadID:                 thread.ID,
+		ProposalID:               &proposal.ID,
+		ExperimentID:             &experimentID,
+		Title:                    "Build 5 Operator Report",
+		Summary:                  "Published report for operator filtering coverage.",
+		ConclusionsJSON:          json.RawMessage(`{"result":"stable"}`),
+		OpenQuestionsJSON:        json.RawMessage(`["should operator feeds add more aggregation?"]`),
+		RecommendedNextStepsJSON: json.RawMessage(`["inspect operator surfaces"]`),
+		StorageURI:               "file:///tmp/build5-operator-report.md",
+		Status:                   "published",
+	})
+	if err != nil {
+		t.Fatalf("create report: %v", err)
+	}
+
+	if err := env.store.InsertDiscoveryEntry(ctx, research.InsertDiscoveryEntryParams{
+		ThreadID:        &thread.ID,
+		ProposalID:      &proposal.ID,
+		ExperimentRunID: &initialRunID,
+		SourceWorkflow:  "human",
+		EntryType:       "insight",
+		Title:           "Operator integration discovery note",
+		Body:            "Seeded discovery entry to validate dashboard filter coverage.",
+		PayloadJSON:     json.RawMessage(`{"source":"integration"}`),
+	}); err != nil {
+		t.Fatalf("insert discovery entry: %v", err)
+	}
 
 	promptVersion, err := env.store.EnsurePromptVersion(ctx, research.EnsurePromptVersionParams{
 		Name:             "integration-build5-reviewer",
@@ -211,6 +277,16 @@ func TestBuild5OperatorControlPlane(t *testing.T) {
 		t.Fatalf("complete workflow run: %v", err)
 	}
 
+	failedManifestJob, err := env.store.CreateWorkflowRun(ctx, research.CreateWorkflowRunParams{
+		WorkflowKind:     "manifest_refresh",
+		TargetKind:       "thread",
+		TargetID:         &thread.ID,
+		InputPayloadJSON: json.RawMessage(`{"scope":"thread"}`),
+	})
+	if err != nil {
+		t.Fatalf("create manifest refresh job: %v", err)
+	}
+
 	var escapeArtifactID string
 	if err := env.pool.QueryRow(ctx, `
 		INSERT INTO artifacts (
@@ -244,6 +320,67 @@ func TestBuild5OperatorControlPlane(t *testing.T) {
 	overview := payload["overview"].(map[string]any)
 	if overview["generated_at"] == nil {
 		t.Fatalf("expected generated_at in overview, got %v", overview)
+	}
+
+	waitForHTTPJobStatus(t, server, failedManifestJob.ID, jobs.StatusFailed)
+
+	statusCode, payload = apiJSON(t, server, http.MethodGet, "/api/v1/jobs/"+failedManifestJob.ID, nil)
+	if statusCode != http.StatusOK {
+		t.Fatalf("failed manifest job detail status=%d payload=%v", statusCode, payload)
+	}
+	failedJob := payload["job"].(map[string]any)
+	if failedJob["failure_class"] != "timeout" {
+		t.Fatalf("expected timeout failure class, got %v", failedJob["failure_class"])
+	}
+	if failedJob["failure_stage"] != "manifest" {
+		t.Fatalf("expected manifest failure stage, got %v", failedJob["failure_stage"])
+	}
+	if failedJob["retryable"] != true {
+		t.Fatalf("expected retryable failed job, got %v", failedJob["retryable"])
+	}
+
+	statusCode, payload = apiJSON(t, server, http.MethodGet, "/api/v1/research-items?status=threaded&kind=paper&domain=ml&source=semantic_scholar", nil)
+	if statusCode != http.StatusOK {
+		t.Fatalf("research items status=%d payload=%v", statusCode, payload)
+	}
+	if len(payload["items"].([]any)) == 0 {
+		t.Fatalf("expected filtered research items, got %v", payload)
+	}
+
+	statusCode, payload = apiJSON(t, server, http.MethodGet, "/api/v1/threads?status=active&dispatch_policy=eligible&portfolio_tier=core", nil)
+	if statusCode != http.StatusOK {
+		t.Fatalf("threads status=%d payload=%v", statusCode, payload)
+	}
+	if len(payload["items"].([]any)) == 0 {
+		t.Fatalf("expected filtered threads, got %v", payload)
+	}
+
+	statusCode, payload = apiJSON(t, server, http.MethodGet, "/api/v1/experiments?thread_id="+thread.ID, nil)
+	if statusCode != http.StatusOK {
+		t.Fatalf("filtered experiments status=%d payload=%v", statusCode, payload)
+	}
+	if len(payload["items"].([]any)) == 0 {
+		t.Fatalf("expected filtered experiments, got %v", payload)
+	}
+
+	statusCode, payload = apiJSON(t, server, http.MethodGet, "/api/v1/discovery?source_workflow=human&thread_id="+thread.ID+"&proposal_id="+proposal.ID+"&experiment_run_id="+initialRunID, nil)
+	if statusCode != http.StatusOK {
+		t.Fatalf("filtered discovery entries status=%d payload=%v", statusCode, payload)
+	}
+	if len(payload["items"].([]any)) == 0 {
+		t.Fatalf("expected filtered discovery entries, got %v", payload)
+	}
+
+	statusCode, payload = apiJSON(t, server, http.MethodGet, "/api/v1/reports?status=published&thread_id="+thread.ID+"&proposal_id="+proposal.ID+"&experiment_id="+experimentID, nil)
+	if statusCode != http.StatusOK {
+		t.Fatalf("filtered reports status=%d payload=%v", statusCode, payload)
+	}
+	reportItems := payload["items"].([]any)
+	if len(reportItems) == 0 {
+		t.Fatalf("expected filtered reports, got %v", payload)
+	}
+	if reportItems[0].(map[string]any)["id"] != report.ID {
+		t.Fatalf("expected report %s, got %v", report.ID, reportItems[0])
 	}
 
 	statusCode, payload = apiJSON(t, server, http.MethodGet, "/api/v1/prompt-versions?role=reviewer", nil)
@@ -477,6 +614,11 @@ func apiBytes(t *testing.T, server *httptest.Server, method, path string, payloa
 
 func waitForHTTPJob(t *testing.T, server *httptest.Server, jobID string) {
 	t.Helper()
+	waitForHTTPJobStatus(t, server, jobID, jobs.StatusSucceeded)
+}
+
+func waitForHTTPJobStatus(t *testing.T, server *httptest.Server, jobID, wantStatus string) {
+	t.Helper()
 
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
@@ -486,13 +628,16 @@ func waitForHTTPJob(t *testing.T, server *httptest.Server, jobID string) {
 		}
 		job := payload["job"].(map[string]any)
 		status := strings.TrimSpace(job["status"].(string))
-		if status == jobs.StatusSucceeded {
+		if status == wantStatus {
 			return
 		}
-		if status == jobs.StatusFailed {
+		if wantStatus != jobs.StatusFailed && status == jobs.StatusFailed {
 			t.Fatalf("job %s failed: %v", jobID, payload)
+		}
+		if wantStatus != jobs.StatusCancelled && status == jobs.StatusCancelled {
+			t.Fatalf("job %s cancelled unexpectedly: %v", jobID, payload)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	t.Fatalf("timed out waiting for job %s", jobID)
+	t.Fatalf("timed out waiting for job %s to reach %s", jobID, wantStatus)
 }

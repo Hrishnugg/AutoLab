@@ -10,23 +10,23 @@ import (
 )
 
 type WorkflowRun struct {
-	ID                        string
-	WorkflowKind              string
-	TargetKind                string
-	TargetID                  *string
-	Status                    string
-	Attempt                   int
-	ScheduledFor              time.Time
-	InputPayloadJSON          json.RawMessage
-	OutputPayloadJSON         json.RawMessage
-	Error                     string
-	FailureClass              string
-	FailureStage              string
-	Retryable                 bool
-	RecommendedOperatorAction string
-	StartedAt                 *time.Time
-	FinishedAt                *time.Time
-	CreatedAt                 time.Time
+	ID                        string          `json:"id"`
+	WorkflowKind              string          `json:"workflow_kind"`
+	TargetKind                string          `json:"target_kind"`
+	TargetID                  *string         `json:"target_id,omitempty"`
+	Status                    string          `json:"status"`
+	Attempt                   int             `json:"attempt"`
+	ScheduledFor              time.Time       `json:"scheduled_for"`
+	InputPayloadJSON          json.RawMessage `json:"input_payload,omitempty"`
+	OutputPayloadJSON         json.RawMessage `json:"output_payload,omitempty"`
+	Error                     string          `json:"error,omitempty"`
+	FailureClass              string          `json:"failure_class,omitempty"`
+	FailureStage              string          `json:"failure_stage,omitempty"`
+	Retryable                 bool            `json:"retryable"`
+	RecommendedOperatorAction string          `json:"recommended_operator_action,omitempty"`
+	StartedAt                 *time.Time      `json:"started_at,omitempty"`
+	FinishedAt                *time.Time      `json:"finished_at,omitempty"`
+	CreatedAt                 time.Time       `json:"created_at"`
 }
 
 type CreateWorkflowRunParams struct {

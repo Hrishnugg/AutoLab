@@ -235,7 +235,7 @@ func (s *Store) BuildGlobalManifestBundle(ctx context.Context, limits ManifestBu
 	if err != nil {
 		return ManifestDeterministicBundle{}, err
 	}
-	discoveries, err := s.ListDiscoveryEntries(ctx, boundedLimit(limits.Discoveries, 20))
+	discoveries, err := s.ListDiscoveryEntries(ctx, ListDiscoveryEntriesParams{Limit: boundedLimit(limits.Discoveries, 20)})
 	if err != nil {
 		return ManifestDeterministicBundle{}, err
 	}

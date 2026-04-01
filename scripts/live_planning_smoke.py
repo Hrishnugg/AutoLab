@@ -426,8 +426,8 @@ def main() -> int:
                     f"id={current_manifest.get('id', '?')} version={current_manifest.get('version', '?')}",
                 )
             )
-    else:
-        steps.append(Step("manifest.current", "SKIP", "no published manifest yet"))
+        else:
+            steps.append(Step("manifest.current", "SKIP", "no published manifest yet"))
 
     overview_status, overview_payload = client.call("GET", "/api/v1/control-plane/overview")
     if overview_status == 501:

@@ -358,41 +358,41 @@ type EnsureExperimentParams struct {
 }
 
 type CreateExperimentRunParams struct {
-	ExperimentID         string
-	ParentRunID          *string
-	ProviderName         string
-	ProviderRunID        string
-	RunStatus            string
-	CodeRef              string
-	DatasetRefsJSON      json.RawMessage
-	EnvironmentRef       string
-	Seed                 int
-	RunConfigJSON        json.RawMessage
-	WorkspaceURI         string
-	FailureSummary       string
-	FailureClass         string
-	FailureStage         string
-	Retryable            bool
+	ExperimentID              string
+	ParentRunID               *string
+	ProviderName              string
+	ProviderRunID             string
+	RunStatus                 string
+	CodeRef                   string
+	DatasetRefsJSON           json.RawMessage
+	EnvironmentRef            string
+	Seed                      int
+	RunConfigJSON             json.RawMessage
+	WorkspaceURI              string
+	FailureSummary            string
+	FailureClass              string
+	FailureStage              string
+	Retryable                 bool
 	RecommendedOperatorAction string
-	ProviderMetadataJSON json.RawMessage
+	ProviderMetadataJSON      json.RawMessage
 }
 
 type UpdateExperimentRunLaunchParams struct {
-	ExperimentID         string
-	RunID                string
-	ProviderRunID        string
-	Status               string
-	CodeRef              string
-	DatasetRefsJSON      json.RawMessage
-	EnvironmentRef       string
-	Seed                 int
-	RunConfigJSON        json.RawMessage
-	WorkspaceURI         string
-	FailureClass         string
-	FailureStage         string
-	Retryable            bool
+	ExperimentID              string
+	RunID                     string
+	ProviderRunID             string
+	Status                    string
+	CodeRef                   string
+	DatasetRefsJSON           json.RawMessage
+	EnvironmentRef            string
+	Seed                      int
+	RunConfigJSON             json.RawMessage
+	WorkspaceURI              string
+	FailureClass              string
+	FailureStage              string
+	Retryable                 bool
 	RecommendedOperatorAction string
-	ProviderMetadataJSON json.RawMessage
+	ProviderMetadataJSON      json.RawMessage
 }
 
 type EngineerSyncCandidate struct {
@@ -408,43 +408,43 @@ type EngineerSyncCandidate struct {
 }
 
 type ApplyExperimentRunSyncParams struct {
-	ExperimentID         string
-	RunID                string
-	Status               string
-	MetricsJSON          json.RawMessage
-	CostCents            int64
-	StartedAt            *time.Time
-	FinishedAt           *time.Time
-	FailureSummary       string
-	FailureClass         string
-	FailureStage         string
-	Retryable            bool
-	RecommendedOperatorAction string
-	ProviderMetadataJSON json.RawMessage
-}
-
-type ExperimentRunDetail struct {
-	ID                        string
-	ParentRunID               *string
-	ProviderName              string
-	ProviderRunID             string
+	ExperimentID              string
+	RunID                     string
 	Status                    string
-	CodeRef                   string
-	EnvironmentRef            string
-	WorkspaceURI              string
+	MetricsJSON               json.RawMessage
+	CostCents                 int64
+	StartedAt                 *time.Time
+	FinishedAt                *time.Time
 	FailureSummary            string
 	FailureClass              string
 	FailureStage              string
 	Retryable                 bool
 	RecommendedOperatorAction string
-	CostCents                 int64
-	Seed                      int
-	MetricsJSON               json.RawMessage
-	ProviderMetadata          json.RawMessage
-	StartedAt                 *time.Time
-	FinishedAt                *time.Time
-	CreatedAt                 time.Time
-	UpdatedAt                 time.Time
+	ProviderMetadataJSON      json.RawMessage
+}
+
+type ExperimentRunDetail struct {
+	ID                        string          `json:"id"`
+	ParentRunID               *string         `json:"parent_run_id,omitempty"`
+	ProviderName              string          `json:"provider_name"`
+	ProviderRunID             string          `json:"provider_run_id"`
+	Status                    string          `json:"status"`
+	CodeRef                   string          `json:"code_ref"`
+	EnvironmentRef            string          `json:"environment_ref"`
+	WorkspaceURI              string          `json:"workspace_uri"`
+	FailureSummary            string          `json:"failure_summary,omitempty"`
+	FailureClass              string          `json:"failure_class,omitempty"`
+	FailureStage              string          `json:"failure_stage,omitempty"`
+	Retryable                 bool            `json:"retryable"`
+	RecommendedOperatorAction string          `json:"recommended_operator_action,omitempty"`
+	CostCents                 int64           `json:"cost_cents"`
+	Seed                      int             `json:"seed"`
+	MetricsJSON               json.RawMessage `json:"metrics,omitempty"`
+	ProviderMetadata          json.RawMessage `json:"provider_metadata,omitempty"`
+	StartedAt                 *time.Time      `json:"started_at,omitempty"`
+	FinishedAt                *time.Time      `json:"finished_at,omitempty"`
+	CreatedAt                 time.Time       `json:"created_at"`
+	UpdatedAt                 time.Time       `json:"updated_at"`
 }
 
 type ExperimentDetail struct {
@@ -462,6 +462,15 @@ type DiscoveryEntry struct {
 	Title           string    `json:"title"`
 	Body            string    `json:"body"`
 	CreatedAt       time.Time `json:"created_at"`
+}
+
+type ListDiscoveryEntriesParams struct {
+	Limit           int
+	SourceWorkflow  string
+	EntryType       string
+	ThreadID        string
+	ProposalID      string
+	ExperimentRunID string
 }
 
 type ChroniclerCandidate struct {
@@ -491,6 +500,14 @@ type Report struct {
 	StorageURI               string          `json:"storage_uri"`
 	CreatedAt                time.Time       `json:"created_at"`
 	UpdatedAt                time.Time       `json:"updated_at"`
+}
+
+type ListReportsParams struct {
+	Limit        int
+	Status       string
+	ThreadID     string
+	ProposalID   string
+	ExperimentID string
 }
 
 type MemoryEmbedCandidate struct {
@@ -2541,12 +2558,44 @@ func (s *Store) InsertDiscoveryEntry(ctx context.Context, params InsertDiscovery
 	return nil
 }
 
-func (s *Store) ListDiscoveryEntries(ctx context.Context, limit int) ([]DiscoveryEntry, error) {
+func (s *Store) ListDiscoveryEntries(ctx context.Context, params ListDiscoveryEntriesParams) ([]DiscoveryEntry, error) {
 	if s.db == nil {
 		return nil, fmt.Errorf("database not configured")
 	}
 
-	rows, err := s.db.Query(ctx, `
+	limit := params.Limit
+	if limit <= 0 {
+		limit = 25
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	clauses := []string{"1=1"}
+	args := make([]any, 0, 6)
+	if value := strings.TrimSpace(params.SourceWorkflow); value != "" {
+		args = append(args, value)
+		clauses = append(clauses, fmt.Sprintf("source_workflow = $%d", len(args)))
+	}
+	if value := strings.TrimSpace(params.EntryType); value != "" {
+		args = append(args, value)
+		clauses = append(clauses, fmt.Sprintf("entry_type = $%d", len(args)))
+	}
+	if value := strings.TrimSpace(params.ThreadID); value != "" {
+		args = append(args, value)
+		clauses = append(clauses, fmt.Sprintf("thread_id = $%d::uuid", len(args)))
+	}
+	if value := strings.TrimSpace(params.ProposalID); value != "" {
+		args = append(args, value)
+		clauses = append(clauses, fmt.Sprintf("proposal_id = $%d::uuid", len(args)))
+	}
+	if value := strings.TrimSpace(params.ExperimentRunID); value != "" {
+		args = append(args, value)
+		clauses = append(clauses, fmt.Sprintf("experiment_run_id = $%d::uuid", len(args)))
+	}
+
+	args = append(args, limit)
+	rows, err := s.db.Query(ctx, fmt.Sprintf(`
 		SELECT
 			id::text,
 			CASE WHEN thread_id IS NULL THEN NULL ELSE thread_id::text END,
@@ -2558,9 +2607,10 @@ func (s *Store) ListDiscoveryEntries(ctx context.Context, limit int) ([]Discover
 			body,
 			created_at
 		FROM discovery_entries
+		WHERE %s
 		ORDER BY created_at DESC
-		LIMIT $1
-	`, limit)
+		LIMIT $%d
+	`, strings.Join(clauses, " AND "), len(args)), args...)
 	if err != nil {
 		return nil, fmt.Errorf("list discovery entries: %w", err)
 	}
@@ -2779,12 +2829,40 @@ func (s *Store) CreateReport(ctx context.Context, params CreateReportParams) (Re
 	return report, created, nil
 }
 
-func (s *Store) ListReports(ctx context.Context, limit int) ([]Report, error) {
+func (s *Store) ListReports(ctx context.Context, params ListReportsParams) ([]Report, error) {
 	if s.db == nil {
 		return nil, fmt.Errorf("database not configured")
 	}
 
-	rows, err := s.db.Query(ctx, `
+	limit := params.Limit
+	if limit <= 0 {
+		limit = 25
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	clauses := []string{"1=1"}
+	args := make([]any, 0, 5)
+	if value := strings.TrimSpace(params.Status); value != "" {
+		args = append(args, value)
+		clauses = append(clauses, fmt.Sprintf("status = $%d", len(args)))
+	}
+	if value := strings.TrimSpace(params.ThreadID); value != "" {
+		args = append(args, value)
+		clauses = append(clauses, fmt.Sprintf("thread_id = $%d::uuid", len(args)))
+	}
+	if value := strings.TrimSpace(params.ProposalID); value != "" {
+		args = append(args, value)
+		clauses = append(clauses, fmt.Sprintf("proposal_id = $%d::uuid", len(args)))
+	}
+	if value := strings.TrimSpace(params.ExperimentID); value != "" {
+		args = append(args, value)
+		clauses = append(clauses, fmt.Sprintf("experiment_id = $%d::uuid", len(args)))
+	}
+
+	args = append(args, limit)
+	rows, err := s.db.Query(ctx, fmt.Sprintf(`
 		SELECT
 			id::text,
 			thread_id::text,
@@ -2798,9 +2876,10 @@ func (s *Store) ListReports(ctx context.Context, limit int) ([]Report, error) {
 			created_at,
 			updated_at
 		FROM reports
+		WHERE %s
 		ORDER BY updated_at DESC
-		LIMIT $1
-	`, limit)
+		LIMIT $%d
+	`, strings.Join(clauses, " AND "), len(args)), args...)
 	if err != nil {
 		return nil, fmt.Errorf("list reports: %w", err)
 	}

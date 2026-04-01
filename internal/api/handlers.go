@@ -38,37 +38,39 @@ import (
 
 type ReadyChecker func(context.Context) error
 
-const listExperimentsQuery = `
-	SELECT
-		experiments.id::text,
-		experiments.proposal_id::text,
-		experiments.name,
-		COALESCE(
-			CASE latest_run.status
-				WHEN 'starting' THEN 'running'
-				WHEN 'running' THEN 'running'
-				WHEN 'queued' THEN 'queued'
-				WHEN 'succeeded' THEN 'succeeded'
-				WHEN 'failed' THEN 'failed'
-				WHEN 'timed_out' THEN 'failed'
-				WHEN 'cancelled' THEN 'cancelled'
-				ELSE NULL
-			END,
-			experiments.status
-		) AS status,
-		COALESCE(latest_run.provider_name, '') AS provider_name,
-		COALESCE(latest_run.status, '') AS latest_run_status,
-		experiments.updated_at
-	FROM experiments
-	LEFT JOIN LATERAL (
-		SELECT provider_name, status
-		FROM experiment_runs er
-		WHERE er.experiment_id = experiments.id
-		ORDER BY er.created_at DESC, er.updated_at DESC
-		LIMIT 1
-	) latest_run ON TRUE
-	ORDER BY experiments.updated_at DESC
-	LIMIT $1
+const listExperimentsBaseQuery = `
+	FROM (
+		SELECT
+			experiments.id::text AS id,
+			experiments.proposal_id::text AS proposal_id,
+			experiments.thread_id::text AS thread_id,
+			experiments.name AS name,
+			COALESCE(
+				CASE latest_run.status
+					WHEN 'starting' THEN 'running'
+					WHEN 'running' THEN 'running'
+					WHEN 'queued' THEN 'queued'
+					WHEN 'succeeded' THEN 'succeeded'
+					WHEN 'failed' THEN 'failed'
+					WHEN 'timed_out' THEN 'failed'
+					WHEN 'cancelled' THEN 'cancelled'
+					ELSE NULL
+				END,
+				experiments.status
+			) AS status,
+			COALESCE(latest_run.provider_name, '') AS provider_name,
+			COALESCE(latest_run.status, '') AS latest_run_status,
+			COALESCE(latest_run.failure_class, '') AS latest_run_failure_class,
+			experiments.updated_at AS updated_at
+		FROM experiments
+		LEFT JOIN LATERAL (
+			SELECT provider_name, status, failure_class
+			FROM experiment_runs er
+			WHERE er.experiment_id = experiments.id
+			ORDER BY er.created_at DESC, er.updated_at DESC
+			LIMIT 1
+		) latest_run ON TRUE
+	) experiment_list
 `
 
 type Handler struct {
@@ -218,55 +220,8 @@ func (h *Handler) ListResearchItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rows, err := h.db.Query(r.Context(), `
-		SELECT
-			id::text,
-			kind,
-			source,
-			title,
-			status,
-			domain,
-			COALESCE(sf.scout_key, '') AS scout_key,
-			COALESCE(sf.recommendation, '') AS scout_recommendation,
-			COALESCE(ts.version_name, '') AS taste_version,
-			COALESCE(ts.final_score, 0) AS taste_score,
-			COALESCE(ts.confidence, 0) AS taste_confidence,
-			EXISTS (
-				SELECT 1
-				FROM artifacts a
-				WHERE a.owner_kind = 'research_item'
-				  AND a.owner_id = research_items.id
-				  AND a.artifact_kind = 'source_pdf'
-			) AS has_pdf_artifact,
-			EXISTS (
-				SELECT 1
-				FROM source_documents sd
-				WHERE sd.research_item_id = research_items.id
-				  AND sd.content_type = 'full_text'
-			) AS has_full_text,
-			published_at,
-			created_at
-		FROM research_items
-		LEFT JOIN LATERAL (
-			SELECT scout_key, recommendation
-			FROM scout_findings sf
-			WHERE sf.research_item_id = research_items.id
-			  AND sf.scout_key = 'merged__all'
-			ORDER BY sf.updated_at DESC
-			LIMIT 1
-		) sf ON TRUE
-		LEFT JOIN LATERAL (
-			SELECT tsv.name AS version_name, ts.final_score, ts.confidence
-			FROM taste_scores ts
-			JOIN taste_score_versions tsv ON tsv.id = ts.version_id
-			WHERE ts.target_kind = 'research_item'
-			  AND ts.target_id = research_items.id
-			ORDER BY ts.scored_at DESC
-			LIMIT 1
-		) ts ON TRUE
-		ORDER BY created_at DESC
-		LIMIT $1
-	`, parseLimit(r))
+	query, args := buildListResearchItemsQuery(r)
+	rows, err := h.db.Query(r.Context(), query, args...)
 	if err != nil {
 		h.serverError(w, err)
 		return
@@ -327,30 +282,75 @@ func (h *Handler) ListResearchItems(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func buildListResearchItemsQuery(r *http.Request) (string, []any) {
+	clauses := []string{"1=1"}
+	args := make([]any, 0, 5)
+	queryValues := r.URL.Query()
+	appendQueryFilter(&clauses, &args, "research_items.status", queryValues.Get("status"))
+	appendQueryFilter(&clauses, &args, "research_items.kind", queryValues.Get("kind"))
+	appendQueryFilter(&clauses, &args, "research_items.domain", queryValues.Get("domain"))
+	appendQueryFilter(&clauses, &args, "research_items.source", queryValues.Get("source"))
+	args = append(args, parseLimit(r))
+
+	return fmt.Sprintf(`
+		SELECT
+			id::text,
+			kind,
+			source,
+			title,
+			status,
+			domain,
+			COALESCE(sf.scout_key, '') AS scout_key,
+			COALESCE(sf.recommendation, '') AS scout_recommendation,
+			COALESCE(ts.version_name, '') AS taste_version,
+			COALESCE(ts.final_score, 0) AS taste_score,
+			COALESCE(ts.confidence, 0) AS taste_confidence,
+			EXISTS (
+				SELECT 1
+				FROM artifacts a
+				WHERE a.owner_kind = 'research_item'
+				  AND a.owner_id = research_items.id
+				  AND a.artifact_kind = 'source_pdf'
+			) AS has_pdf_artifact,
+			EXISTS (
+				SELECT 1
+				FROM source_documents sd
+				WHERE sd.research_item_id = research_items.id
+				  AND sd.content_type = 'full_text'
+			) AS has_full_text,
+			published_at,
+			created_at
+		FROM research_items
+		LEFT JOIN LATERAL (
+			SELECT scout_key, recommendation
+			FROM scout_findings sf
+			WHERE sf.research_item_id = research_items.id
+			  AND sf.scout_key = 'merged__all'
+			ORDER BY sf.updated_at DESC
+			LIMIT 1
+		) sf ON TRUE
+		LEFT JOIN LATERAL (
+			SELECT tsv.name AS version_name, ts.final_score, ts.confidence
+			FROM taste_scores ts
+			JOIN taste_score_versions tsv ON tsv.id = ts.version_id
+			WHERE ts.target_kind = 'research_item'
+			  AND ts.target_id = research_items.id
+			ORDER BY ts.scored_at DESC
+			LIMIT 1
+		) ts ON TRUE
+		WHERE %s
+		ORDER BY research_items.created_at DESC
+		LIMIT $%d
+	`, strings.Join(clauses, " AND "), len(args)), args
+}
+
 func (h *Handler) ListThreads(w http.ResponseWriter, r *http.Request) {
 	if !h.requireDB(w) {
 		return
 	}
 
-	rows, err := h.db.Query(r.Context(), `
-		SELECT
-			t.id::text,
-			t.slug,
-			t.title,
-			t.status,
-			CASE WHEN t.current_manifest_id IS NULL THEN NULL ELSE t.current_manifest_id::text END,
-			t.priority,
-			COALESCE(ta.portfolio_tier, 'core'),
-			COALESCE(ta.queue_priority, t.priority),
-			COALESCE(ta.dispatch_policy, 'eligible'),
-			COALESCE(ta.target_budget_cents, 0),
-			COALESCE(ta.max_parallel_experiments, 1),
-			t.updated_at
-		FROM research_threads t
-		LEFT JOIN effective_thread_allocations ta ON ta.thread_id = t.id
-		ORDER BY t.updated_at DESC
-		LIMIT $1
-	`, parseLimit(r))
+	query, args := buildListThreadsQuery(r)
+	rows, err := h.db.Query(r.Context(), query, args...)
 	if err != nil {
 		h.serverError(w, err)
 		return
@@ -405,6 +405,37 @@ func (h *Handler) ListThreads(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items": items,
 	})
+}
+
+func buildListThreadsQuery(r *http.Request) (string, []any) {
+	clauses := []string{"1=1"}
+	args := make([]any, 0, 4)
+	queryValues := r.URL.Query()
+	appendQueryFilter(&clauses, &args, "t.status", queryValues.Get("status"))
+	appendQueryFilter(&clauses, &args, "COALESCE(ta.dispatch_policy, 'eligible')", queryValues.Get("dispatch_policy"))
+	appendQueryFilter(&clauses, &args, "COALESCE(ta.portfolio_tier, 'core')", queryValues.Get("portfolio_tier"))
+	args = append(args, parseLimit(r))
+
+	return fmt.Sprintf(`
+		SELECT
+			t.id::text,
+			t.slug,
+			t.title,
+			t.status,
+			CASE WHEN t.current_manifest_id IS NULL THEN NULL ELSE t.current_manifest_id::text END,
+			t.priority,
+			COALESCE(ta.portfolio_tier, 'core'),
+			COALESCE(ta.queue_priority, t.priority),
+			COALESCE(ta.dispatch_policy, 'eligible'),
+			COALESCE(ta.target_budget_cents, 0),
+			COALESCE(ta.max_parallel_experiments, 1),
+			t.updated_at
+		FROM research_threads t
+		LEFT JOIN effective_thread_allocations ta ON ta.thread_id = t.id
+		WHERE %s
+		ORDER BY t.updated_at DESC
+		LIMIT $%d
+	`, strings.Join(clauses, " AND "), len(args)), args
 }
 
 func (h *Handler) GetThreadDetail(w http.ResponseWriter, r *http.Request) {
@@ -585,7 +616,13 @@ func (h *Handler) ListReports(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	items, err := h.research.ListReports(r.Context(), parseLimit(r))
+	items, err := h.research.ListReports(r.Context(), research.ListReportsParams{
+		Limit:        parseLimit(r),
+		Status:       strings.TrimSpace(r.URL.Query().Get("status")),
+		ThreadID:     strings.TrimSpace(r.URL.Query().Get("thread_id")),
+		ProposalID:   strings.TrimSpace(r.URL.Query().Get("proposal_id")),
+		ExperimentID: strings.TrimSpace(r.URL.Query().Get("experiment_id")),
+	})
 	if err != nil {
 		h.serverError(w, err)
 		return
@@ -601,7 +638,8 @@ func (h *Handler) ListExperiments(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rows, err := h.db.Query(r.Context(), listExperimentsQuery, parseLimit(r))
+	query, args := buildListExperimentsQuery(r)
+	rows, err := h.db.Query(r.Context(), query, args...)
 	if err != nil {
 		h.serverError(w, err)
 		return
@@ -644,6 +682,34 @@ func (h *Handler) ListExperiments(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items": items,
 	})
+}
+
+func buildListExperimentsQuery(r *http.Request) (string, []any) {
+	clauses := []string{"1=1"}
+	args := make([]any, 0, 7)
+	queryValues := r.URL.Query()
+	appendQueryFilter(&clauses, &args, "experiment_list.status", queryValues.Get("status"))
+	appendQueryFilter(&clauses, &args, "experiment_list.provider_name", queryValues.Get("provider_name"))
+	appendQueryFilter(&clauses, &args, "experiment_list.proposal_id", queryValues.Get("proposal_id"))
+	appendQueryFilter(&clauses, &args, "experiment_list.thread_id", queryValues.Get("thread_id"))
+	appendQueryFilter(&clauses, &args, "experiment_list.latest_run_status", queryValues.Get("latest_run_status"))
+	appendQueryFilter(&clauses, &args, "experiment_list.latest_run_failure_class", queryValues.Get("failure_class"))
+	args = append(args, parseLimit(r))
+
+	return fmt.Sprintf(`
+		SELECT
+			id,
+			proposal_id,
+			name,
+			status,
+			provider_name,
+			latest_run_status,
+			updated_at
+		%s
+		WHERE %s
+		ORDER BY updated_at DESC
+		LIMIT $%d
+	`, listExperimentsBaseQuery, strings.Join(clauses, " AND "), len(args)), args
 }
 
 func (h *Handler) GetExperiment(w http.ResponseWriter, r *http.Request) {
@@ -827,7 +893,14 @@ func (h *Handler) ListDiscoveryEntries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	items, err := h.research.ListDiscoveryEntries(r.Context(), parseLimit(r))
+	items, err := h.research.ListDiscoveryEntries(r.Context(), research.ListDiscoveryEntriesParams{
+		Limit:           parseLimit(r),
+		SourceWorkflow:  strings.TrimSpace(r.URL.Query().Get("source_workflow")),
+		EntryType:       strings.TrimSpace(r.URL.Query().Get("entry_type")),
+		ThreadID:        strings.TrimSpace(r.URL.Query().Get("thread_id")),
+		ProposalID:      strings.TrimSpace(r.URL.Query().Get("proposal_id")),
+		ExperimentRunID: strings.TrimSpace(r.URL.Query().Get("experiment_run_id")),
+	})
 	if err != nil {
 		h.serverError(w, err)
 		return
@@ -3202,6 +3275,16 @@ func parseLimit(r *http.Request) int {
 	}
 
 	return value
+}
+
+func appendQueryFilter(clauses *[]string, args *[]any, column, value string) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return
+	}
+
+	*args = append(*args, value)
+	*clauses = append(*clauses, fmt.Sprintf("%s = $%d", column, len(*args)))
 }
 
 func normalizeDiscoveryDirectionWatchStatus(status string) string {
