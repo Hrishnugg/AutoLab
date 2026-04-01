@@ -3,8 +3,10 @@ package storage
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 type LocalStore struct {
@@ -39,4 +41,70 @@ func (s *LocalStore) Save(ctx context.Context, relativePath string, data []byte)
 	}
 
 	return "file://" + targetPath, nil
+}
+
+func (s *LocalStore) Root() (string, error) {
+	return filepath.Abs(s.root)
+}
+
+func (s *LocalStore) ReadURI(ctx context.Context, storageURI string) ([]byte, string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
+
+	resolvedPath, err := s.resolveURI(storageURI)
+	if err != nil {
+		return nil, "", err
+	}
+
+	data, err := os.ReadFile(resolvedPath)
+	if err != nil {
+		return nil, "", fmt.Errorf("read artifact: %w", err)
+	}
+
+	return data, resolvedPath, nil
+}
+
+func (s *LocalStore) resolveURI(storageURI string) (string, error) {
+	root, err := s.Root()
+	if err != nil {
+		return "", fmt.Errorf("resolve artifacts root: %w", err)
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err == nil {
+		root = resolvedRoot
+	} else if !os.IsNotExist(err) {
+		return "", fmt.Errorf("resolve artifacts root symlinks: %w", err)
+	}
+
+	parsed, err := url.Parse(strings.TrimSpace(storageURI))
+	if err != nil {
+		return "", fmt.Errorf("parse artifact uri: %w", err)
+	}
+	if parsed.Scheme != "file" {
+		return "", fmt.Errorf("unsupported artifact scheme %q", parsed.Scheme)
+	}
+
+	targetPath := filepath.Clean(parsed.Path)
+	if targetPath == "." || targetPath == "" {
+		return "", fmt.Errorf("artifact path missing")
+	}
+
+	resolvedTarget, err := filepath.EvalSymlinks(targetPath)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			return "", fmt.Errorf("resolve artifact path: %w", err)
+		}
+		resolvedTarget = targetPath
+	}
+
+	rel, err := filepath.Rel(root, resolvedTarget)
+	if err != nil {
+		return "", fmt.Errorf("relativize artifact path: %w", err)
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", fmt.Errorf("artifact path escapes configured root")
+	}
+
+	return resolvedTarget, nil
 }

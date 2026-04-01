@@ -40,11 +40,14 @@ type TasteScoreVersion struct {
 }
 
 type PromptVersion struct {
-	ID      string
-	Name    string
-	Role    string
-	Version string
-	Status  string
+	ID               string
+	Name             string
+	Role             string
+	Version          string
+	Status           string
+	Template         string
+	OutputSchemaJSON json.RawMessage
+	CreatedAt        time.Time
 }
 
 type ScoutCandidate struct {
@@ -322,17 +325,22 @@ type Experiment struct {
 	TemplateName       string
 	Status             string
 	BudgetCents        int64
+	SpecJSON           json.RawMessage
 }
 
 type ExperimentRun struct {
-	ID             string
-	ExperimentID   string
-	ParentRunID    *string
-	ProviderName   string
-	ProviderRunID  string
-	Status         string
-	WorkspaceURI   string
-	FailureSummary string
+	ID                        string
+	ExperimentID              string
+	ParentRunID               *string
+	ProviderName              string
+	ProviderRunID             string
+	Status                    string
+	WorkspaceURI              string
+	FailureSummary            string
+	FailureClass              string
+	FailureStage              string
+	Retryable                 bool
+	RecommendedOperatorAction string
 }
 
 type EnsureExperimentParams struct {
@@ -362,6 +370,10 @@ type CreateExperimentRunParams struct {
 	RunConfigJSON        json.RawMessage
 	WorkspaceURI         string
 	FailureSummary       string
+	FailureClass         string
+	FailureStage         string
+	Retryable            bool
+	RecommendedOperatorAction string
 	ProviderMetadataJSON json.RawMessage
 }
 
@@ -376,6 +388,10 @@ type UpdateExperimentRunLaunchParams struct {
 	Seed                 int
 	RunConfigJSON        json.RawMessage
 	WorkspaceURI         string
+	FailureClass         string
+	FailureStage         string
+	Retryable            bool
+	RecommendedOperatorAction string
 	ProviderMetadataJSON json.RawMessage
 }
 
@@ -400,27 +416,35 @@ type ApplyExperimentRunSyncParams struct {
 	StartedAt            *time.Time
 	FinishedAt           *time.Time
 	FailureSummary       string
+	FailureClass         string
+	FailureStage         string
+	Retryable            bool
+	RecommendedOperatorAction string
 	ProviderMetadataJSON json.RawMessage
 }
 
 type ExperimentRunDetail struct {
-	ID               string
-	ParentRunID      *string
-	ProviderName     string
-	ProviderRunID    string
-	Status           string
-	CodeRef          string
-	EnvironmentRef   string
-	WorkspaceURI     string
-	FailureSummary   string
-	CostCents        int64
-	Seed             int
-	MetricsJSON      json.RawMessage
-	ProviderMetadata json.RawMessage
-	StartedAt        *time.Time
-	FinishedAt       *time.Time
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	ID                        string
+	ParentRunID               *string
+	ProviderName              string
+	ProviderRunID             string
+	Status                    string
+	CodeRef                   string
+	EnvironmentRef            string
+	WorkspaceURI              string
+	FailureSummary            string
+	FailureClass              string
+	FailureStage              string
+	Retryable                 bool
+	RecommendedOperatorAction string
+	CostCents                 int64
+	Seed                      int
+	MetricsJSON               json.RawMessage
+	ProviderMetadata          json.RawMessage
+	StartedAt                 *time.Time
+	FinishedAt                *time.Time
+	CreatedAt                 time.Time
+	UpdatedAt                 time.Time
 }
 
 type ExperimentDetail struct {
@@ -865,13 +889,16 @@ func (s *Store) EnsurePromptVersion(ctx context.Context, params EnsurePromptVers
 			template = EXCLUDED.template,
 			output_schema = EXCLUDED.output_schema,
 			status = EXCLUDED.status
-		RETURNING id::text, name, role, version, status
+		RETURNING id::text, name, role, version, status, template, output_schema, created_at
 	`, params.Name, params.Role, params.Version, params.Template, params.OutputSchemaJSON, status).Scan(
 		&version.ID,
 		&version.Name,
 		&version.Role,
 		&version.Version,
 		&version.Status,
+		&version.Template,
+		&version.OutputSchemaJSON,
+		&version.CreatedAt,
 	)
 	if err != nil {
 		return PromptVersion{}, fmt.Errorf("ensure prompt version: %w", err)
@@ -1917,7 +1944,7 @@ func (s *Store) ListEngineerDispatchCandidates(ctx context.Context, limit int) (
 			CASE WHEN tbi.source_experiment_id IS NULL THEN NULL ELSE tbi.source_experiment_id::text END
 		FROM proposals p
 		JOIN research_threads t ON t.id = p.thread_id
-		LEFT JOIN thread_allocations ta ON ta.thread_id = p.thread_id
+		LEFT JOIN effective_thread_allocations ta ON ta.thread_id = p.thread_id
 		LEFT JOIN thread_backlog_items tbi ON tbi.id = p.backlog_item_id
 		LEFT JOIN LATERAL (
 			SELECT COUNT(*) AS active_runs
@@ -1997,7 +2024,8 @@ func (s *Store) EnsureExperiment(ctx context.Context, params EnsureExperimentPar
 				objective,
 				template_name,
 				status,
-				budget_cents
+				budget_cents,
+				spec
 			FROM experiments
 			WHERE proposal_id = $1::uuid
 		`
@@ -2023,6 +2051,7 @@ func (s *Store) EnsureExperiment(ctx context.Context, params EnsureExperimentPar
 			&experiment.TemplateName,
 			&experiment.Status,
 			&experiment.BudgetCents,
+			&experiment.SpecJSON,
 		)
 		switch {
 		case err == nil:
@@ -2058,7 +2087,8 @@ func (s *Store) EnsureExperiment(ctx context.Context, params EnsureExperimentPar
 				objective,
 				template_name,
 				status,
-				budget_cents
+				budget_cents,
+				spec
 		`,
 			params.ProposalID,
 			params.ThreadID,
@@ -2083,6 +2113,7 @@ func (s *Store) EnsureExperiment(ctx context.Context, params EnsureExperimentPar
 			&experiment.TemplateName,
 			&experiment.Status,
 			&experiment.BudgetCents,
+			&experiment.SpecJSON,
 		)
 		if err != nil {
 			return fmt.Errorf("insert experiment: %w", err)
@@ -2128,9 +2159,13 @@ func (s *Store) CreateExperimentRun(ctx context.Context, params CreateExperiment
 			config,
 			workspace_uri,
 			failure_summary,
+			failure_class,
+			failure_stage,
+			retryable,
+			recommended_operator_action,
 			provider_metadata
 		) VALUES (
-			$1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
+			$1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17
 		)
 		RETURNING
 			id::text,
@@ -2140,7 +2175,11 @@ func (s *Store) CreateExperimentRun(ctx context.Context, params CreateExperiment
 			COALESCE(provider_run_id, ''),
 			status,
 			workspace_uri,
-			failure_summary
+			failure_summary,
+			failure_class,
+			failure_stage,
+			retryable,
+			recommended_operator_action
 	`,
 		params.ExperimentID,
 		nullableStringPtr(params.ParentRunID),
@@ -2154,6 +2193,10 @@ func (s *Store) CreateExperimentRun(ctx context.Context, params CreateExperiment
 		params.RunConfigJSON,
 		params.WorkspaceURI,
 		params.FailureSummary,
+		params.FailureClass,
+		params.FailureStage,
+		params.Retryable,
+		params.RecommendedOperatorAction,
 		coalesceJSON(params.ProviderMetadataJSON, json.RawMessage(`{}`)),
 	).Scan(
 		&run.ID,
@@ -2164,6 +2207,10 @@ func (s *Store) CreateExperimentRun(ctx context.Context, params CreateExperiment
 		&run.Status,
 		&run.WorkspaceURI,
 		&run.FailureSummary,
+		&run.FailureClass,
+		&run.FailureStage,
+		&run.Retryable,
+		&run.RecommendedOperatorAction,
 	)
 	if err != nil {
 		return ExperimentRun{}, fmt.Errorf("create experiment run: %w", err)
@@ -2188,7 +2235,11 @@ func (s *Store) UpdateExperimentRunLaunch(ctx context.Context, params UpdateExpe
 				seed = $8,
 				config = $9,
 				workspace_uri = $10,
-				provider_metadata = $11,
+				failure_class = $11,
+				failure_stage = $12,
+				retryable = $13,
+				recommended_operator_action = $14,
+				provider_metadata = $15,
 				updated_at = NOW()
 			WHERE id = $1::uuid
 			  AND experiment_id = $2::uuid
@@ -2203,6 +2254,10 @@ func (s *Store) UpdateExperimentRunLaunch(ctx context.Context, params UpdateExpe
 			params.Seed,
 			params.RunConfigJSON,
 			params.WorkspaceURI,
+			params.FailureClass,
+			params.FailureStage,
+			params.Retryable,
+			params.RecommendedOperatorAction,
 			coalesceJSON(params.ProviderMetadataJSON, json.RawMessage(`{}`)),
 		); err != nil {
 			return fmt.Errorf("update experiment run launch: %w", err)
@@ -2288,10 +2343,14 @@ func (s *Store) ApplyExperimentRunSync(ctx context.Context, params ApplyExperime
 				started_at = COALESCE($5, started_at),
 				finished_at = $6,
 				failure_summary = $7,
-				provider_metadata = $8,
+				failure_class = $8,
+				failure_stage = $9,
+				retryable = $10,
+				recommended_operator_action = $11,
+				provider_metadata = $12,
 				updated_at = NOW()
 			WHERE id = $1::uuid
-			  AND experiment_id = $9::uuid
+			  AND experiment_id = $13::uuid
 		`,
 			params.RunID,
 			params.Status,
@@ -2300,6 +2359,10 @@ func (s *Store) ApplyExperimentRunSync(ctx context.Context, params ApplyExperime
 			params.StartedAt,
 			params.FinishedAt,
 			params.FailureSummary,
+			params.FailureClass,
+			params.FailureStage,
+			params.Retryable,
+			params.RecommendedOperatorAction,
 			coalesceJSON(params.ProviderMetadataJSON, json.RawMessage(`{}`)),
 			params.ExperimentID,
 		); err != nil {
@@ -2339,6 +2402,7 @@ func (s *Store) GetExperimentDetail(ctx context.Context, experimentID string) (E
 			e.template_name,
 			e.status,
 			e.budget_cents,
+			e.spec,
 			latest_run.status
 		FROM experiments e
 		LEFT JOIN LATERAL (
@@ -2361,6 +2425,7 @@ func (s *Store) GetExperimentDetail(ctx context.Context, experimentID string) (E
 		&detail.Experiment.TemplateName,
 		&detail.Experiment.Status,
 		&detail.Experiment.BudgetCents,
+		&detail.Experiment.SpecJSON,
 		&latestRunStatus,
 	)
 	if err != nil {
@@ -2382,6 +2447,10 @@ func (s *Store) GetExperimentDetail(ctx context.Context, experimentID string) (E
 			environment_ref,
 			workspace_uri,
 			failure_summary,
+			failure_class,
+			failure_stage,
+			retryable,
+			recommended_operator_action,
 			cost_cents,
 			seed,
 			metrics,
@@ -2412,6 +2481,10 @@ func (s *Store) GetExperimentDetail(ctx context.Context, experimentID string) (E
 			&run.EnvironmentRef,
 			&run.WorkspaceURI,
 			&run.FailureSummary,
+			&run.FailureClass,
+			&run.FailureStage,
+			&run.Retryable,
+			&run.RecommendedOperatorAction,
 			&run.CostCents,
 			&run.Seed,
 			&run.MetricsJSON,

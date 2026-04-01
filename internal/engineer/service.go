@@ -37,6 +37,7 @@ type Reader interface {
 type Controller interface {
 	Cancel(context.Context, string) error
 	Pause(context.Context, string) error
+	Rerun(context.Context, string) (research.ExperimentRunDetail, error)
 }
 
 type DispatchRequest struct {
@@ -213,17 +214,22 @@ func (s *Service) Sync(ctx context.Context, req SyncRequest) (SyncResult, error)
 		if err != nil {
 			return SyncResult{}, fmt.Errorf("marshal provider metadata: %w", err)
 		}
+		failureClass, failureStage, retryable, recommendedAction := classifyExperimentFailure(status.Status, status.FailureSummary)
 
 		if err := s.research.ApplyExperimentRunSync(ctx, research.ApplyExperimentRunSyncParams{
-			ExperimentID:         candidate.ExperimentID,
-			RunID:                candidate.RunID,
-			Status:               status.Status,
-			MetricsJSON:          metricsJSON,
-			CostCents:            status.CostCents,
-			StartedAt:            status.StartedAt,
-			FinishedAt:           status.FinishedAt,
-			FailureSummary:       status.FailureSummary,
-			ProviderMetadataJSON: providerMetadataJSON,
+			ExperimentID:              candidate.ExperimentID,
+			RunID:                     candidate.RunID,
+			Status:                    status.Status,
+			MetricsJSON:               metricsJSON,
+			CostCents:                 status.CostCents,
+			StartedAt:                 status.StartedAt,
+			FinishedAt:                status.FinishedAt,
+			FailureSummary:            status.FailureSummary,
+			FailureClass:              failureClass,
+			FailureStage:              failureStage,
+			Retryable:                 retryable,
+			RecommendedOperatorAction: recommendedAction,
+			ProviderMetadataJSON:      providerMetadataJSON,
 		}); err != nil {
 			return SyncResult{}, err
 		}
@@ -306,14 +312,19 @@ func (s *Service) Cancel(ctx context.Context, experimentID string) error {
 		"cancelled_by": "operator",
 		"provider":     run.ProviderName,
 	})
+	failureClass, failureStage, retryable, recommendedAction := classifyExperimentFailure("cancelled", "Run cancelled by operator.")
 	if err := s.research.ApplyExperimentRunSync(ctx, research.ApplyExperimentRunSyncParams{
-		ExperimentID:         detail.Experiment.ID,
-		RunID:                run.ID,
-		Status:               "cancelled",
-		MetricsJSON:          json.RawMessage(`{}`),
-		FailureSummary:       "Run cancelled by operator.",
-		ProviderMetadataJSON: metadataJSON,
-		FinishedAt:           timePointer(time.Now().UTC()),
+		ExperimentID:              detail.Experiment.ID,
+		RunID:                     run.ID,
+		Status:                    "cancelled",
+		MetricsJSON:               json.RawMessage(`{}`),
+		FailureSummary:            "Run cancelled by operator.",
+		FailureClass:              failureClass,
+		FailureStage:              failureStage,
+		Retryable:                 retryable,
+		RecommendedOperatorAction: recommendedAction,
+		ProviderMetadataJSON:      metadataJSON,
+		FinishedAt:                timePointer(time.Now().UTC()),
 	}); err != nil {
 		return err
 	}
@@ -331,6 +342,82 @@ func (s *Service) Cancel(ctx context.Context, experimentID string) error {
 		}
 	}
 	return nil
+}
+
+func (s *Service) Rerun(ctx context.Context, experimentID string) (research.ExperimentRunDetail, error) {
+	if s.research == nil {
+		return research.ExperimentRunDetail{}, fmt.Errorf("engineer service not configured")
+	}
+
+	detail, err := s.research.GetExperimentDetail(ctx, experimentID)
+	if err != nil {
+		return research.ExperimentRunDetail{}, err
+	}
+	if _, err := latestActiveRun(detail.Runs); err == nil {
+		return research.ExperimentRunDetail{}, fmt.Errorf("active run already exists")
+	} else if !strings.Contains(err.Error(), "no active run found") {
+		return research.ExperimentRunDetail{}, err
+	}
+
+	candidate, err := engineerDispatchCandidateFromExperiment(detail.Experiment)
+	if err != nil {
+		return research.ExperimentRunDetail{}, err
+	}
+
+	templateName := strings.TrimSpace(detail.Experiment.TemplateName)
+	if templateName == "" {
+		templateName = "paper_reproduction_v1"
+	}
+	templateManifest, _, err := loadTemplateManifest(templateName)
+	if err != nil {
+		return research.ExperimentRunDetail{}, err
+	}
+
+	specMap, _, validation, err := s.buildExperimentSpec(candidate, templateManifest)
+	if err != nil {
+		return research.ExperimentRunDetail{}, err
+	}
+
+	var parentRunID *string
+	if len(detail.Runs) > 0 {
+		parentRunID = &detail.Runs[0].ID
+	}
+
+	run, err := s.createAndLaunchRun(ctx, detail.Experiment, parentRunID, candidate, specMap, validation, map[string]any{
+		"launch_reason": "operator_rerun",
+	})
+	targetRunID := run.ID
+	if err != nil {
+		if validation.Resolved.ExecutionMode == ExecutionModeLocalPython && providers.IsPreflightError(err) {
+			runIDs, promoteErr := s.promoteLocalPreflightFailure(ctx, detail.Experiment, run, candidate, specMap, templateManifest, validation, err)
+			if len(runIDs) > 0 {
+				targetRunID = runIDs[len(runIDs)-1]
+			}
+			if promoteErr != nil {
+				return research.ExperimentRunDetail{}, promoteErr
+			}
+		} else {
+			return research.ExperimentRunDetail{}, fmt.Errorf("rerun experiment %s: %w", experimentID, err)
+		}
+	}
+
+	if s.refresher != nil {
+		if err := s.refresher.ScheduleProposalAndThread(ctx, detail.Experiment.ProposalID, detail.Experiment.ThreadID, "experiment_rerun_requested"); err != nil {
+			return research.ExperimentRunDetail{}, err
+		}
+	}
+
+	updatedDetail, err := s.research.GetExperimentDetail(ctx, experimentID)
+	if err != nil {
+		return research.ExperimentRunDetail{}, err
+	}
+	for _, item := range updatedDetail.Runs {
+		if item.ID == targetRunID {
+			return item, nil
+		}
+	}
+
+	return research.ExperimentRunDetail{}, fmt.Errorf("rerun experiment %s: launched run not found", experimentID)
 }
 
 func (s *Service) Pause(ctx context.Context, experimentID string) error {
@@ -423,18 +510,23 @@ func (s *Service) retryPendingLaunch(
 	}
 
 	failureSummary := "Previous launch attempt never recorded a provider_run_id; replacing queued run."
+	failureClass, failureStage, retryable, recommendedAction := classifyExperimentFailure("failed", failureSummary)
 	providerMetadataJSON, _ := runProviderMetadataJSON(validation, map[string]any{
 		"launch_phase":    "replaced_before_provider_launch",
 		"failure_summary": failureSummary,
 	})
 	if err := s.research.ApplyExperimentRunSync(ctx, research.ApplyExperimentRunSyncParams{
-		ExperimentID:         experiment.ID,
-		RunID:                latestRun.ID,
-		Status:               "failed",
-		MetricsJSON:          json.RawMessage(`{}`),
-		FailureSummary:       failureSummary,
-		ProviderMetadataJSON: providerMetadataJSON,
-		FinishedAt:           timePointer(time.Now().UTC()),
+		ExperimentID:              experiment.ID,
+		RunID:                     latestRun.ID,
+		Status:                    "failed",
+		MetricsJSON:               json.RawMessage(`{}`),
+		FailureSummary:            failureSummary,
+		FailureClass:              failureClass,
+		FailureStage:              failureStage,
+		Retryable:                 retryable,
+		RecommendedOperatorAction: recommendedAction,
+		ProviderMetadataJSON:      providerMetadataJSON,
+		FinishedAt:                timePointer(time.Now().UTC()),
 	}); err != nil {
 		return nil, false, err
 	}
@@ -553,19 +645,24 @@ func (s *Service) promoteLocalPreflightFailure(
 	launchErr error,
 ) ([]string, error) {
 	failureSummary := launchErr.Error()
+	failureClass, failureStage, retryable, recommendedAction := classifyExperimentFailure("failed", failureSummary)
 	metadataJSON, _ := runProviderMetadataJSON(validation, map[string]any{
 		"provider":      ExecutionModeLocalPython,
 		"launch_reason": "preflight_failed",
 		"error":         failureSummary,
 	})
 	if err := s.research.ApplyExperimentRunSync(ctx, research.ApplyExperimentRunSyncParams{
-		ExperimentID:         experiment.ID,
-		RunID:                originalRun.ID,
-		Status:               "failed",
-		MetricsJSON:          json.RawMessage(`{}`),
-		FailureSummary:       failureSummary,
-		ProviderMetadataJSON: metadataJSON,
-		FinishedAt:           timePointer(time.Now().UTC()),
+		ExperimentID:              experiment.ID,
+		RunID:                     originalRun.ID,
+		Status:                    "failed",
+		MetricsJSON:               json.RawMessage(`{}`),
+		FailureSummary:            failureSummary,
+		FailureClass:              failureClass,
+		FailureStage:              failureStage,
+		Retryable:                 retryable,
+		RecommendedOperatorAction: recommendedAction,
+		ProviderMetadataJSON:      metadataJSON,
+		FinishedAt:                timePointer(time.Now().UTC()),
 	}); err != nil {
 		return nil, err
 	}
@@ -996,4 +1093,81 @@ func readLocalFile(path string) []byte {
 		return nil
 	}
 	return content
+}
+
+func engineerDispatchCandidateFromExperiment(experiment research.Experiment) (research.EngineerDispatchCandidate, error) {
+	var spec struct {
+		ProposalID       string          `json:"proposal_id"`
+		ThreadID         string          `json:"thread_id"`
+		BacklogItemID    string          `json:"backlog_item_id"`
+		BacklogKind      string          `json:"backlog_kind"`
+		BacklogTitle     string          `json:"backlog_title"`
+		BacklogObjective string          `json:"backlog_objective"`
+		Title            string          `json:"title"`
+		Summary          string          `json:"summary"`
+		Hypothesis       string          `json:"hypothesis"`
+		ExecutionPlan    json.RawMessage `json:"execution_plan"`
+		EvaluationPlan   json.RawMessage `json:"evaluation_plan"`
+		ComputeEstimate  json.RawMessage `json:"compute_estimate"`
+		RiskAssessment   json.RawMessage `json:"risk_assessment"`
+		ApprovedBy       string          `json:"approved_by"`
+	}
+	if err := json.Unmarshal(experiment.SpecJSON, &spec); err != nil {
+		return research.EngineerDispatchCandidate{}, fmt.Errorf("decode experiment spec: %w", err)
+	}
+
+	var backlogItemID *string
+	if text := strings.TrimSpace(spec.BacklogItemID); text != "" {
+		backlogItemID = &text
+	} else if experiment.BacklogItemID != nil {
+		backlogItemID = experiment.BacklogItemID
+	}
+
+	return research.EngineerDispatchCandidate{
+		ProposalID:          firstNonEmpty(spec.ProposalID, experiment.ProposalID),
+		ThreadID:            firstNonEmpty(spec.ThreadID, experiment.ThreadID),
+		ProposalTitle:       firstNonEmpty(spec.Title, experiment.Name),
+		ProposalSummary:     spec.Summary,
+		Hypothesis:          spec.Hypothesis,
+		ExecutionPlanJSON:   spec.ExecutionPlan,
+		EvaluationPlanJSON:  spec.EvaluationPlan,
+		ComputeEstimateJSON: spec.ComputeEstimate,
+		RiskAssessmentJSON:  spec.RiskAssessment,
+		ApprovedBy:          spec.ApprovedBy,
+		BacklogItemID:       backlogItemID,
+		BacklogTitle:        spec.BacklogTitle,
+		BacklogObjective:    spec.BacklogObjective,
+		BacklogKind:         firstNonEmpty(spec.BacklogKind, experiment.ExperimentKind),
+		SourceExperimentID:  experiment.ParentExperimentID,
+	}, nil
+}
+
+func classifyExperimentFailure(status, failureSummary string) (string, string, bool, string) {
+	status = strings.ToLower(strings.TrimSpace(status))
+	summary := strings.ToLower(strings.TrimSpace(failureSummary))
+	if status != "failed" && status != "timed_out" && status != "cancelled" {
+		return "", "", false, ""
+	}
+
+	switch {
+	case status == "cancelled" || strings.Contains(summary, "cancelled by operator"):
+		return "operator_cancelled", "execution", true, "rerun_after_review"
+	case status == "timed_out" || strings.Contains(summary, "timed out") || strings.Contains(summary, "timeout"):
+		return "timeout", "execution", true, "inspect_logs_and_rerun"
+	case strings.Contains(summary, "preflight") || strings.Contains(summary, "provider_run_id"):
+		return "launch", "launch", true, "fix_configuration_or_retry"
+	case strings.Contains(summary, "memory") || strings.Contains(summary, "oom"):
+		return "resource", "execution", true, "increase_budget_or_memory"
+	default:
+		return "execution", "execution", true, "inspect_logs"
+	}
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
 }

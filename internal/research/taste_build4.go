@@ -1040,7 +1040,7 @@ func (s *Store) ListTasteRollupCandidates(ctx context.Context, params ListTasteR
 			COALESCE(program_stats.program_revision_count, 0),
 			COALESCE(program_stats.active_backlog_count, 0)
 		FROM research_threads t
-		LEFT JOIN thread_allocations ta ON ta.thread_id = t.id
+		LEFT JOIN effective_thread_allocations ta ON ta.thread_id = t.id
 		LEFT JOIN LATERAL (
 			SELECT
 				COUNT(DISTINCT ti.research_item_id) AS research_item_count,

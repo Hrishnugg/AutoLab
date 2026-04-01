@@ -90,10 +90,11 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	var tasteOutcomeBackfiller taste.OutcomeBackfiller
 	var tasteRollupRefresher taste.RollupRefresher
 	var jobManager *jobs.Manager
+	var artifactStore *storage.LocalStore
 	backgroundJobs := make([]func(context.Context), 0)
 	if db != nil {
 		researchStore = research.NewStore(db)
-		artifactStore := storage.NewLocalStore(cfg.ArtifactsDir)
+		artifactStore = storage.NewLocalStore(cfg.ArtifactsDir)
 		analysisProviders := []providers.AnalysisProvider{
 			providers.NewMockAnalysisProvider(),
 		}
@@ -539,7 +540,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 
 	handler := api.NewHandler(logger, func(ctx context.Context) error {
 		return postgres.Ready(ctx, db)
-	}, db, arxivSyncer, discoverySourceSyncer, discoveryMesh, fullTextHydrator, researchStore, scoutRunner, architectRunner, reviewerRunner, councilRunner, strategicRunner, engineerDispatcher, engineerSyncer, engineerReader, engineerController, chroniclerRunner, manifestRebuilder, memoryEmbedder, memorySearcher, tasteBacktester, tasteConvergenceRunner, tasteInternalConsistencyRunner, jobManager)
+	}, db, arxivSyncer, discoverySourceSyncer, discoveryMesh, fullTextHydrator, researchStore, scoutRunner, architectRunner, reviewerRunner, councilRunner, strategicRunner, engineerDispatcher, engineerSyncer, engineerReader, engineerController, chroniclerRunner, manifestRebuilder, memoryEmbedder, memorySearcher, tasteBacktester, tasteConvergenceRunner, tasteInternalConsistencyRunner, jobManager).WithArtifactStore(artifactStore)
 
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,

@@ -31,6 +31,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/research"
 	"github.com/Hrishnugg/AutoLab/internal/reviewer"
 	"github.com/Hrishnugg/AutoLab/internal/scout"
+	"github.com/Hrishnugg/AutoLab/internal/storage"
 	"github.com/Hrishnugg/AutoLab/internal/strategic"
 	"github.com/Hrishnugg/AutoLab/internal/taste"
 )
@@ -98,6 +99,7 @@ type Handler struct {
 	tasteInternal    taste.InternalConsistencyRunner
 	tasteOutcomes    taste.OutcomeBackfiller
 	jobs             *jobs.Manager
+	artifactStore    *storage.LocalStore
 }
 
 func NewHandler(
@@ -164,6 +166,11 @@ func NewHandler(
 		tasteOutcomes:    tasteOutcomeBackfiller,
 		jobs:             jobManager,
 	}
+}
+
+func (h *Handler) WithArtifactStore(store *storage.LocalStore) *Handler {
+	h.artifactStore = store
+	return h
 }
 
 func (h *Handler) Index(w http.ResponseWriter, r *http.Request) {
@@ -340,7 +347,7 @@ func (h *Handler) ListThreads(w http.ResponseWriter, r *http.Request) {
 			COALESCE(ta.max_parallel_experiments, 1),
 			t.updated_at
 		FROM research_threads t
-		LEFT JOIN thread_allocations ta ON ta.thread_id = t.id
+		LEFT JOIN effective_thread_allocations ta ON ta.thread_id = t.id
 		ORDER BY t.updated_at DESC
 		LIMIT $1
 	`, parseLimit(r))
@@ -662,45 +669,53 @@ func (h *Handler) GetExperiment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	type run struct {
-		ID               string          `json:"id"`
-		ParentRunID      *string         `json:"parent_run_id"`
-		ProviderName     string          `json:"provider_name"`
-		ProviderRunID    string          `json:"provider_run_id"`
-		Status           string          `json:"status"`
-		CodeRef          string          `json:"code_ref"`
-		EnvironmentRef   string          `json:"environment_ref"`
-		WorkspaceURI     string          `json:"workspace_uri"`
-		FailureSummary   string          `json:"failure_summary"`
-		CostCents        int64           `json:"cost_cents"`
-		Seed             int             `json:"seed"`
-		Metrics          json.RawMessage `json:"metrics"`
-		ProviderMetadata json.RawMessage `json:"provider_metadata"`
-		StartedAt        *time.Time      `json:"started_at"`
-		FinishedAt       *time.Time      `json:"finished_at"`
-		CreatedAt        time.Time       `json:"created_at"`
-		UpdatedAt        time.Time       `json:"updated_at"`
+		ID                string          `json:"id"`
+		ParentRunID       *string         `json:"parent_run_id"`
+		ProviderName      string          `json:"provider_name"`
+		ProviderRunID     string          `json:"provider_run_id"`
+		Status            string          `json:"status"`
+		CodeRef           string          `json:"code_ref"`
+		EnvironmentRef    string          `json:"environment_ref"`
+		WorkspaceURI      string          `json:"workspace_uri"`
+		FailureSummary    string          `json:"failure_summary"`
+		FailureClass      string          `json:"failure_class"`
+		FailureStage      string          `json:"failure_stage"`
+		Retryable         bool            `json:"retryable"`
+		RecommendedAction string          `json:"recommended_operator_action"`
+		CostCents         int64           `json:"cost_cents"`
+		Seed              int             `json:"seed"`
+		Metrics           json.RawMessage `json:"metrics"`
+		ProviderMetadata  json.RawMessage `json:"provider_metadata"`
+		StartedAt         *time.Time      `json:"started_at"`
+		FinishedAt        *time.Time      `json:"finished_at"`
+		CreatedAt         time.Time       `json:"created_at"`
+		UpdatedAt         time.Time       `json:"updated_at"`
 	}
 
 	runs := make([]run, 0, len(detail.Runs))
 	for _, item := range detail.Runs {
 		runs = append(runs, run{
-			ID:               item.ID,
-			ParentRunID:      item.ParentRunID,
-			ProviderName:     item.ProviderName,
-			ProviderRunID:    item.ProviderRunID,
-			Status:           item.Status,
-			CodeRef:          item.CodeRef,
-			EnvironmentRef:   item.EnvironmentRef,
-			WorkspaceURI:     item.WorkspaceURI,
-			FailureSummary:   item.FailureSummary,
-			CostCents:        item.CostCents,
-			Seed:             item.Seed,
-			Metrics:          item.MetricsJSON,
-			ProviderMetadata: item.ProviderMetadata,
-			StartedAt:        item.StartedAt,
-			FinishedAt:       item.FinishedAt,
-			CreatedAt:        item.CreatedAt,
-			UpdatedAt:        item.UpdatedAt,
+			ID:                item.ID,
+			ParentRunID:       item.ParentRunID,
+			ProviderName:      item.ProviderName,
+			ProviderRunID:     item.ProviderRunID,
+			Status:            item.Status,
+			CodeRef:           item.CodeRef,
+			EnvironmentRef:    item.EnvironmentRef,
+			WorkspaceURI:      item.WorkspaceURI,
+			FailureSummary:    item.FailureSummary,
+			FailureClass:      item.FailureClass,
+			FailureStage:      item.FailureStage,
+			Retryable:         item.Retryable,
+			RecommendedAction: item.RecommendedOperatorAction,
+			CostCents:         item.CostCents,
+			Seed:              item.Seed,
+			Metrics:           item.MetricsJSON,
+			ProviderMetadata:  item.ProviderMetadata,
+			StartedAt:         item.StartedAt,
+			FinishedAt:        item.FinishedAt,
+			CreatedAt:         item.CreatedAt,
+			UpdatedAt:         item.UpdatedAt,
 		})
 	}
 
@@ -714,6 +729,7 @@ func (h *Handler) GetExperiment(w http.ResponseWriter, r *http.Request) {
 			"template_name": detail.Experiment.TemplateName,
 			"status":        detail.Experiment.Status,
 			"budget_cents":  detail.Experiment.BudgetCents,
+			"spec":          detail.Experiment.SpecJSON,
 			"runs":          runs,
 		},
 	})
@@ -740,6 +756,16 @@ func (h *Handler) CancelExperiment(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "no_active_run"})
 			return
 		}
+		h.serverError(w, err)
+		return
+	}
+	if err := h.recordAuditEvent(r.Context(), research.CreateAuditEventParams{
+		ActorKind:  "human",
+		ActorRef:   "human",
+		EventType:  "experiment.cancelled",
+		TargetKind: "experiment",
+		TargetID:   &experimentID,
+	}); err != nil {
 		h.serverError(w, err)
 		return
 	}
@@ -775,6 +801,16 @@ func (h *Handler) PauseExperiment(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "no_active_run"})
 			return
 		}
+		h.serverError(w, err)
+		return
+	}
+	if err := h.recordAuditEvent(r.Context(), research.CreateAuditEventParams{
+		ActorKind:  "human",
+		ActorRef:   "human",
+		EventType:  "experiment.pause_requested",
+		TargetKind: "experiment",
+		TargetID:   &experimentID,
+	}); err != nil {
 		h.serverError(w, err)
 		return
 	}
@@ -939,6 +975,19 @@ func (h *Handler) UpdateDiscoveryDirectionWatchStatus(w http.ResponseWriter, r *
 	}
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "direction_watch_not_found"})
+		return
+	}
+	if err := h.recordAuditEvent(r.Context(), research.CreateAuditEventParams{
+		ActorKind:  "human",
+		ActorRef:   "human",
+		EventType:  "discovery_direction_watch.updated",
+		TargetKind: "discovery_direction_watch",
+		PayloadJSON: mustMarshalJSON(map[string]any{
+			"direction_key": directionKey,
+			"status":        status,
+		}),
+	}); err != nil {
+		h.serverError(w, err)
 		return
 	}
 
@@ -2465,6 +2514,19 @@ func (h *Handler) ApproveProposal(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
+	if err := h.recordAuditEvent(r.Context(), research.CreateAuditEventParams{
+		ActorKind:  "human",
+		ActorRef:   approvedBy,
+		EventType:  "proposal.approved",
+		TargetKind: "proposal",
+		TargetID:   &proposalID,
+		PayloadJSON: mustMarshalJSON(map[string]any{
+			"approved_by": approvedBy,
+		}),
+	}); err != nil {
+		h.serverError(w, err)
+		return
+	}
 
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"proposal_id": proposalID,
@@ -2532,6 +2594,20 @@ func (h *Handler) ResolveCouncilEscalation(w http.ResponseWriter, r *http.Reques
 			}
 		}
 	}
+	if err := h.recordAuditEvent(r.Context(), research.CreateAuditEventParams{
+		ActorKind:  "human",
+		ActorRef:   defaultResolvedBy(request.ResolvedBy),
+		EventType:  "council_escalation.resolved",
+		TargetKind: "council_escalation",
+		TargetID:   &escalationID,
+		PayloadJSON: mustMarshalJSON(map[string]any{
+			"decision": decision,
+			"summary":  strings.TrimSpace(request.Summary),
+		}),
+	}); err != nil {
+		h.serverError(w, err)
+		return
+	}
 
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"escalation_id":   escalationID,
@@ -2579,6 +2655,20 @@ func (h *Handler) ResolveStrategicCouncilSession(w http.ResponseWriter, r *http.
 		SessionID: sessionID,
 		Decision:  decision,
 		Summary:   strings.TrimSpace(request.Summary),
+	}); err != nil {
+		h.serverError(w, err)
+		return
+	}
+	if err := h.recordAuditEvent(r.Context(), research.CreateAuditEventParams{
+		ActorKind:  "human",
+		ActorRef:   "human",
+		EventType:  "strategic_council_session.resolved",
+		TargetKind: "strategic_council_session",
+		TargetID:   &sessionID,
+		PayloadJSON: mustMarshalJSON(map[string]any{
+			"decision": decision,
+			"summary":  strings.TrimSpace(request.Summary),
+		}),
 	}); err != nil {
 		h.serverError(w, err)
 		return
@@ -2634,6 +2724,24 @@ func (h *Handler) UpdateAllocationPolicy(w http.ResponseWriter, r *http.Request)
 			TriggerKind: "human_override",
 		})
 	}
+	targetID := policy.ID
+	if err := h.recordAuditEvent(r.Context(), research.CreateAuditEventParams{
+		ActorKind:  "human",
+		ActorRef:   "human",
+		EventType:  "allocation_policy.updated",
+		TargetKind: "portfolio_policy",
+		TargetID:   &targetID,
+		PayloadJSON: mustMarshalJSON(map[string]any{
+			"version":              policy.Version,
+			"moonshot_target_pct":  policy.MoonshotTargetPct,
+			"core_target_pct":      policy.CoreTargetPct,
+			"micro_target_pct":     policy.MicroTargetPct,
+			"min_active_moonshots": policy.MinActiveMoonshots,
+		}),
+	}); err != nil {
+		h.serverError(w, err)
+		return
+	}
 
 	writeJSON(w, http.StatusAccepted, map[string]any{"policy": policy})
 }
@@ -2679,6 +2787,27 @@ func (h *Handler) ListScoutFindings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) ListJobs(w http.ResponseWriter, r *http.Request) {
+	if h.research != nil {
+		items, nextCursor, err := h.research.ListWorkflowRunOperatorRecords(r.Context(), research.ListWorkflowRunOperatorParams{
+			Limit:        parseLimit(r),
+			Cursor:       strings.TrimSpace(r.URL.Query().Get("cursor")),
+			WorkflowKind: strings.TrimSpace(r.URL.Query().Get("workflow_kind")),
+			Status:       strings.TrimSpace(r.URL.Query().Get("status")),
+			TargetKind:   strings.TrimSpace(r.URL.Query().Get("target_kind")),
+			TargetID:     strings.TrimSpace(r.URL.Query().Get("target_id")),
+			FailureClass: strings.TrimSpace(r.URL.Query().Get("failure_class")),
+		})
+		if err != nil {
+			h.serverError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"items":       items,
+			"next_cursor": nextCursor,
+		})
+		return
+	}
+
 	if h.jobs == nil {
 		notImplemented(w, "jobs")
 		return
@@ -2696,16 +2825,34 @@ func (h *Handler) ListJobs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) GetJob(w http.ResponseWriter, r *http.Request) {
-	if h.jobs == nil {
-		notImplemented(w, "jobs")
-		return
-	}
-
 	jobID := chi.URLParam(r, "id")
 	if jobID == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{
 			"error": "missing_job_id",
 		})
+		return
+	}
+
+	if h.research != nil {
+		job, ok, err := h.research.GetWorkflowRunOperatorRecord(r.Context(), jobID)
+		if err != nil {
+			h.serverError(w, err)
+			return
+		}
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]string{
+				"error": "job_not_found",
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"job": job,
+		})
+		return
+	}
+
+	if h.jobs == nil {
+		notImplemented(w, "jobs")
 		return
 	}
 

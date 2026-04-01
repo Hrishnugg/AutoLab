@@ -10,19 +10,23 @@ import (
 )
 
 type WorkflowRun struct {
-	ID                string
-	WorkflowKind      string
-	TargetKind        string
-	TargetID          *string
-	Status            string
-	Attempt           int
-	ScheduledFor      time.Time
-	InputPayloadJSON  json.RawMessage
-	OutputPayloadJSON json.RawMessage
-	Error             string
-	StartedAt         *time.Time
-	FinishedAt        *time.Time
-	CreatedAt         time.Time
+	ID                        string
+	WorkflowKind              string
+	TargetKind                string
+	TargetID                  *string
+	Status                    string
+	Attempt                   int
+	ScheduledFor              time.Time
+	InputPayloadJSON          json.RawMessage
+	OutputPayloadJSON         json.RawMessage
+	Error                     string
+	FailureClass              string
+	FailureStage              string
+	Retryable                 bool
+	RecommendedOperatorAction string
+	StartedAt                 *time.Time
+	FinishedAt                *time.Time
+	CreatedAt                 time.Time
 }
 
 type CreateWorkflowRunParams struct {
@@ -42,10 +46,14 @@ type CreateUniqueWorkflowRunParams struct {
 }
 
 type CompleteWorkflowRunParams struct {
-	ID                string
-	Status            string
-	OutputPayloadJSON json.RawMessage
-	Error             string
+	ID                        string
+	Status                    string
+	OutputPayloadJSON         json.RawMessage
+	Error                     string
+	FailureClass              string
+	FailureStage              string
+	Retryable                 bool
+	RecommendedOperatorAction string
 }
 
 func (s *Store) CreateWorkflowRun(ctx context.Context, params CreateWorkflowRunParams) (WorkflowRun, error) {
@@ -79,6 +87,10 @@ func (s *Store) CreateWorkflowRun(ctx context.Context, params CreateWorkflowRunP
 			input_payload,
 			output_payload,
 			COALESCE(error, ''),
+			failure_class,
+			failure_stage,
+			retryable,
+			recommended_operator_action,
 			started_at,
 			finished_at,
 			created_at
@@ -99,6 +111,10 @@ func (s *Store) CreateWorkflowRun(ctx context.Context, params CreateWorkflowRunP
 		&run.InputPayloadJSON,
 		&run.OutputPayloadJSON,
 		&run.Error,
+		&run.FailureClass,
+		&run.FailureStage,
+		&run.Retryable,
+		&run.RecommendedOperatorAction,
 		&run.StartedAt,
 		&run.FinishedAt,
 		&run.CreatedAt,
@@ -128,6 +144,10 @@ func (s *Store) GetWorkflowRun(ctx context.Context, id string) (WorkflowRun, boo
 			input_payload,
 			output_payload,
 			COALESCE(error, ''),
+			failure_class,
+			failure_stage,
+			retryable,
+			recommended_operator_action,
 			started_at,
 			finished_at,
 			created_at
@@ -144,6 +164,10 @@ func (s *Store) GetWorkflowRun(ctx context.Context, id string) (WorkflowRun, boo
 		&run.InputPayloadJSON,
 		&run.OutputPayloadJSON,
 		&run.Error,
+		&run.FailureClass,
+		&run.FailureStage,
+		&run.Retryable,
+		&run.RecommendedOperatorAction,
 		&run.StartedAt,
 		&run.FinishedAt,
 		&run.CreatedAt,
@@ -182,6 +206,10 @@ func (s *Store) CreateUniqueWorkflowRun(ctx context.Context, params CreateUnique
 				input_payload,
 				output_payload,
 				COALESCE(error, ''),
+				failure_class,
+				failure_stage,
+				retryable,
+				recommended_operator_action,
 				started_at,
 				finished_at,
 				created_at
@@ -204,6 +232,10 @@ func (s *Store) CreateUniqueWorkflowRun(ctx context.Context, params CreateUnique
 			&run.InputPayloadJSON,
 			&run.OutputPayloadJSON,
 			&run.Error,
+			&run.FailureClass,
+			&run.FailureStage,
+			&run.Retryable,
+			&run.RecommendedOperatorAction,
 			&run.StartedAt,
 			&run.FinishedAt,
 			&run.CreatedAt,
@@ -236,6 +268,10 @@ func (s *Store) CreateUniqueWorkflowRun(ctx context.Context, params CreateUnique
 				input_payload,
 				output_payload,
 				COALESCE(error, ''),
+				failure_class,
+				failure_stage,
+				retryable,
+				recommended_operator_action,
 				started_at,
 				finished_at,
 				created_at
@@ -256,6 +292,10 @@ func (s *Store) CreateUniqueWorkflowRun(ctx context.Context, params CreateUnique
 			&run.InputPayloadJSON,
 			&run.OutputPayloadJSON,
 			&run.Error,
+			&run.FailureClass,
+			&run.FailureStage,
+			&run.Retryable,
+			&run.RecommendedOperatorAction,
 			&run.StartedAt,
 			&run.FinishedAt,
 			&run.CreatedAt,
@@ -293,6 +333,10 @@ func (s *Store) ListWorkflowRuns(ctx context.Context, limit int) ([]WorkflowRun,
 			input_payload,
 			output_payload,
 			COALESCE(error, ''),
+			failure_class,
+			failure_stage,
+			retryable,
+			recommended_operator_action,
 			started_at,
 			finished_at,
 			created_at
@@ -319,6 +363,10 @@ func (s *Store) ListWorkflowRuns(ctx context.Context, limit int) ([]WorkflowRun,
 			&run.InputPayloadJSON,
 			&run.OutputPayloadJSON,
 			&run.Error,
+			&run.FailureClass,
+			&run.FailureStage,
+			&run.Retryable,
+			&run.RecommendedOperatorAction,
 			&run.StartedAt,
 			&run.FinishedAt,
 			&run.CreatedAt,
@@ -373,6 +421,10 @@ func (s *Store) ClaimNextWorkflowRun(ctx context.Context, workflowKinds []string
 				wr.input_payload,
 				wr.output_payload,
 				COALESCE(wr.error, ''),
+				wr.failure_class,
+				wr.failure_stage,
+				wr.retryable,
+				wr.recommended_operator_action,
 				wr.started_at,
 				wr.finished_at,
 				wr.created_at
@@ -388,6 +440,10 @@ func (s *Store) ClaimNextWorkflowRun(ctx context.Context, workflowKinds []string
 			&run.InputPayloadJSON,
 			&run.OutputPayloadJSON,
 			&run.Error,
+			&run.FailureClass,
+			&run.FailureStage,
+			&run.Retryable,
+			&run.RecommendedOperatorAction,
 			&run.StartedAt,
 			&run.FinishedAt,
 			&run.CreatedAt,
@@ -419,9 +475,22 @@ func (s *Store) CompleteWorkflowRun(ctx context.Context, params CompleteWorkflow
 		SET status = $2,
 			output_payload = $3,
 			error = NULLIF($4, ''),
+			failure_class = $5,
+			failure_stage = $6,
+			retryable = $7,
+			recommended_operator_action = $8,
 			finished_at = NOW()
 		WHERE id = $1::uuid
-	`, params.ID, params.Status, coalesceJSON(params.OutputPayloadJSON, json.RawMessage(`{}`)), params.Error)
+	`,
+		params.ID,
+		params.Status,
+		coalesceJSON(params.OutputPayloadJSON, json.RawMessage(`{}`)),
+		params.Error,
+		params.FailureClass,
+		params.FailureStage,
+		params.Retryable,
+		params.RecommendedOperatorAction,
+	)
 	if err != nil {
 		return fmt.Errorf("complete workflow run: %w", err)
 	}
@@ -440,6 +509,10 @@ func (s *Store) RequeueWorkflowRun(ctx context.Context, id string) error {
 			started_at = NULL,
 			finished_at = NULL,
 			error = NULL,
+			failure_class = '',
+			failure_stage = '',
+			retryable = FALSE,
+			recommended_operator_action = '',
 			output_payload = '{}'::jsonb
 		WHERE id = $1::uuid
 	`, id)
@@ -463,7 +536,11 @@ func (s *Store) RequeueRunningWorkflowRuns(ctx context.Context, workflowKinds []
 		SET status = 'queued',
 			started_at = NULL,
 			finished_at = NULL,
-			error = NULL
+			error = NULL,
+			failure_class = '',
+			failure_stage = '',
+			retryable = FALSE,
+			recommended_operator_action = ''
 		WHERE status = 'running'
 		  AND workflow_kind = ANY($1)
 	`, workflowKinds)

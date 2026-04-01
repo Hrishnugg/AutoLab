@@ -77,6 +77,8 @@ func (s stubEngineerReader) GetExperiment(context.Context, string) (research.Exp
 type stubEngineerController struct {
 	cancelErr error
 	pauseErr  error
+	rerunErr  error
+	rerunRun  research.ExperimentRunDetail
 }
 
 func (s stubEngineerController) Cancel(context.Context, string) error {
@@ -85,6 +87,10 @@ func (s stubEngineerController) Cancel(context.Context, string) error {
 
 func (s stubEngineerController) Pause(context.Context, string) error {
 	return s.pauseErr
+}
+
+func (s stubEngineerController) Rerun(context.Context, string) (research.ExperimentRunDetail, error) {
+	return s.rerunRun, s.rerunErr
 }
 
 type stubArchitectRunner struct {

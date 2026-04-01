@@ -381,6 +381,21 @@ Every provider-backed Scout, Architect, and Reviewer call now persists trace dat
 - `llm_runs`
 - `proposal_reviews.llm_run_id` for reviewer decisions
 
+### Operator Control Plane APIs
+
+Build 5 now exposes the backend-first operator surface for the future Paper UI:
+
+- `GET /api/v1/control-plane/overview` returns summary cards for inbox, discovery, governance, experiments, cost, manifests, taste, and failures
+- `GET /api/v1/jobs` and `GET /api/v1/jobs/{id}` now expose persisted workflow-run details, failure taxonomy, linked discovery and trace refs, and cursor pagination on the list view
+- `GET /api/v1/llm-runs`, `GET /api/v1/llm-runs/{id}`, and `GET /api/v1/prompt-versions` expose model traces and prompt lineage
+- `GET /api/v1/artifacts`, `GET /api/v1/artifacts/{id}`, and `GET /api/v1/artifacts/{id}/content` expose DB-backed artifacts without leaking raw `file://` paths in JSON responses
+- `GET /api/v1/audit-events` lists operator mutation history
+- `PUT /api/v1/admin/allocations/threads/{id}/override` and `DELETE /api/v1/admin/allocations/threads/{id}/override` apply and clear manual per-thread allocation overrides on top of strategic allocations
+- `POST /api/v1/admin/threads/{id}/replan` schedules an Architect thread-plan run with `human_override`
+- `POST /api/v1/experiments/{id}/rerun` launches a child rerun when the experiment has no active run
+
+The backend contract is JSON-only for now. Build 5B, the Paper-designed operator UI, should consume these endpoints directly rather than relying on server-rendered pages.
+
 ### Live Smoke Harness
 
 There is now a reproducible live planning smoke harness that exercises the current HTTP surface:
@@ -393,6 +408,7 @@ There is now a reproducible live planning smoke harness that exercises the curre
 - Engineer dispatch/sync
 - Chronicler
 - manifest rebuild/current
+- control-plane overview, jobs, traces, artifacts, overrides, reruns, and audit feeds when eligible entities exist
 
 Run it with:
 

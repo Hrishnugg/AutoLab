@@ -57,6 +57,10 @@ type ThreadAllocation struct {
 	MaxParallelExperiments  int       `json:"max_parallel_experiments"`
 	DecisionSourceSessionID *string   `json:"decision_source_session_id,omitempty"`
 	Rationale               string    `json:"rationale"`
+	SourceKind              string    `json:"source_kind"`
+	OverrideID              *string   `json:"override_id,omitempty"`
+	OverrideCreatedBy       string    `json:"override_created_by,omitempty"`
+	OverrideUpdatedBy       string    `json:"override_updated_by,omitempty"`
 	CreatedAt               time.Time `json:"created_at"`
 	UpdatedAt               time.Time `json:"updated_at"`
 }
@@ -167,6 +171,18 @@ type UpsertPortfolioPolicyParams struct {
 	MinActiveMoonshots int
 	TierDefaultsJSON   json.RawMessage
 	Rationale          string
+}
+
+type UpsertThreadAllocationOverrideParams struct {
+	ThreadID               string
+	PortfolioTier          string
+	QueuePriority          int
+	DispatchPolicy         string
+	TargetBudgetCents      int64
+	MaxParallelExperiments int
+	Rationale              string
+	CreatedBy              string
+	UpdatedBy              string
 }
 
 type ListStrategicCouncilSessionsParams struct {
@@ -565,8 +581,12 @@ func (s *Store) GetThreadAllocation(ctx context.Context, threadID string) (Threa
 			CASE WHEN decision_source_session_id IS NULL THEN NULL ELSE decision_source_session_id::text END,
 			rationale,
 			created_at,
-			updated_at
-		FROM thread_allocations
+			updated_at,
+			source_kind,
+			CASE WHEN override_id IS NULL THEN NULL ELSE override_id::text END,
+			COALESCE(override_created_by, ''),
+			COALESCE(override_updated_by, '')
+		FROM effective_thread_allocations
 		WHERE thread_id = $1::uuid
 	`, threadID).Scan(
 		&item.ThreadID,
@@ -579,6 +599,10 @@ func (s *Store) GetThreadAllocation(ctx context.Context, threadID string) (Threa
 		&item.Rationale,
 		&item.CreatedAt,
 		&item.UpdatedAt,
+		&item.SourceKind,
+		&item.OverrideID,
+		&item.OverrideCreatedBy,
+		&item.OverrideUpdatedBy,
 	)
 	if err != nil {
 		if err == pgx.ErrNoRows {
@@ -608,10 +632,14 @@ func (s *Store) ListThreadAllocations(ctx context.Context, limit int) ([]ThreadA
 			ta.rationale,
 			ta.created_at,
 			ta.updated_at,
+			ta.source_kind,
+			CASE WHEN ta.override_id IS NULL THEN NULL ELSE ta.override_id::text END,
+			COALESCE(ta.override_created_by, ''),
+			COALESCE(ta.override_updated_by, ''),
 			t.slug,
 			t.title,
 			t.status
-		FROM thread_allocations ta
+		FROM effective_thread_allocations ta
 		JOIN research_threads t ON t.id = ta.thread_id
 		ORDER BY ta.queue_priority DESC, ta.updated_at DESC
 		LIMIT $1
@@ -635,6 +663,10 @@ func (s *Store) ListThreadAllocations(ctx context.Context, limit int) ([]ThreadA
 			&item.Rationale,
 			&item.CreatedAt,
 			&item.UpdatedAt,
+			&item.SourceKind,
+			&item.OverrideID,
+			&item.OverrideCreatedBy,
+			&item.OverrideUpdatedBy,
 			&item.ThreadSlug,
 			&item.ThreadTitle,
 			&item.ThreadStatus,
@@ -647,6 +679,85 @@ func (s *Store) ListThreadAllocations(ctx context.Context, limit int) ([]ThreadA
 		return nil, fmt.Errorf("iterate thread allocations: %w", err)
 	}
 	return out, nil
+}
+
+func (s *Store) UpsertThreadAllocationOverride(ctx context.Context, params UpsertThreadAllocationOverrideParams) (ThreadAllocation, error) {
+	if s.db == nil {
+		return ThreadAllocation{}, fmt.Errorf("database not configured")
+	}
+
+	createdBy := strings.TrimSpace(params.CreatedBy)
+	if createdBy == "" {
+		createdBy = "human"
+	}
+	updatedBy := strings.TrimSpace(params.UpdatedBy)
+	if updatedBy == "" {
+		updatedBy = createdBy
+	}
+
+	_, err := s.db.Exec(ctx, `
+		INSERT INTO thread_allocation_overrides (
+			thread_id,
+			portfolio_tier,
+			queue_priority,
+			dispatch_policy,
+			target_budget_cents,
+			max_parallel_experiments,
+			rationale,
+			created_by,
+			updated_by
+		) VALUES (
+			$1::uuid, $2, $3, $4, $5, $6, $7, $8, $9
+		)
+		ON CONFLICT (thread_id)
+		DO UPDATE SET
+			portfolio_tier = EXCLUDED.portfolio_tier,
+			queue_priority = EXCLUDED.queue_priority,
+			dispatch_policy = EXCLUDED.dispatch_policy,
+			target_budget_cents = EXCLUDED.target_budget_cents,
+			max_parallel_experiments = EXCLUDED.max_parallel_experiments,
+			rationale = EXCLUDED.rationale,
+			updated_by = EXCLUDED.updated_by,
+			updated_at = NOW()
+	`,
+		params.ThreadID,
+		params.PortfolioTier,
+		params.QueuePriority,
+		params.DispatchPolicy,
+		params.TargetBudgetCents,
+		params.MaxParallelExperiments,
+		params.Rationale,
+		createdBy,
+		updatedBy,
+	)
+	if err != nil {
+		return ThreadAllocation{}, fmt.Errorf("upsert thread allocation override: %w", err)
+	}
+
+	allocation, ok, err := s.GetThreadAllocation(ctx, params.ThreadID)
+	if err != nil {
+		return ThreadAllocation{}, err
+	}
+	if !ok {
+		return ThreadAllocation{}, fmt.Errorf("thread allocation override not visible after upsert")
+	}
+
+	return allocation, nil
+}
+
+func (s *Store) DeleteThreadAllocationOverride(ctx context.Context, threadID string) error {
+	if s.db == nil {
+		return fmt.Errorf("database not configured")
+	}
+
+	if _, err := s.db.Exec(ctx, `
+		DELETE FROM thread_allocation_overrides
+		WHERE thread_id = $1::uuid
+	`, threadID); err != nil {
+		return fmt.Errorf("delete thread allocation override: %w", err)
+	}
+
+	return nil
 }
 
 func (s *Store) GetActivePortfolioPolicy(ctx context.Context) (PortfolioPolicy, bool, error) {
@@ -797,6 +908,10 @@ func (s *Store) ListStrategicThreadCandidates(ctx context.Context, params ListSt
 			COALESCE(ta.max_parallel_experiments, 1),
 			CASE WHEN ta.decision_source_session_id IS NULL THEN NULL ELSE ta.decision_source_session_id::text END,
 			COALESCE(ta.rationale, ''),
+			COALESCE(ta.source_kind, 'default'),
+			CASE WHEN ta.override_id IS NULL THEN NULL ELSE ta.override_id::text END,
+			COALESCE(ta.override_created_by, ''),
+			COALESCE(ta.override_updated_by, ''),
 			CASE WHEN ttr.thread_id IS NULL THEN NULL ELSE ttr.version_id::text END,
 			CASE WHEN ttr.thread_id IS NULL THEN NULL ELSE tsv.name END,
 			CASE WHEN ttr.comparison_run_id IS NULL THEN NULL ELSE ttr.comparison_run_id::text END,
@@ -825,7 +940,7 @@ func (s *Store) ListStrategicThreadCandidates(ctx context.Context, params ListSt
 			LEFT JOIN reports r ON r.thread_id = t.id AND r.status = 'published'
 			WHERE p.thread_id = t.id
 		) stats ON TRUE
-		LEFT JOIN thread_allocations ta ON ta.thread_id = t.id
+		LEFT JOIN effective_thread_allocations ta ON ta.thread_id = t.id
 		LEFT JOIN taste_thread_rollups ttr ON ttr.thread_id = t.id
 		LEFT JOIN taste_score_versions tsv ON tsv.id = ttr.version_id
 		WHERE t.status IN ('active', 'paused', 'stalled')
@@ -877,6 +992,10 @@ func (s *Store) ListStrategicThreadCandidates(ctx context.Context, params ListSt
 			&item.Allocation.MaxParallelExperiments,
 			&item.Allocation.DecisionSourceSessionID,
 			&item.Allocation.Rationale,
+			&item.Allocation.SourceKind,
+			&item.Allocation.OverrideID,
+			&item.Allocation.OverrideCreatedBy,
+			&item.Allocation.OverrideUpdatedBy,
 			&rollupVersionID,
 			&rollupVersionName,
 			&rollupComparisonRunID,
@@ -997,7 +1116,7 @@ func (s *Store) ResearchItemThreadAllocationHint(ctx context.Context, researchIt
 			COALESCE(MAX(CASE WHEN ta.dispatch_policy = 'hold' THEN 1 ELSE 0 END), 0) AS has_hold,
 			COALESCE(MAX(ta.queue_priority), 0) AS queue_priority
 		FROM proposals p
-		JOIN thread_allocations ta ON ta.thread_id = p.thread_id
+		JOIN effective_thread_allocations ta ON ta.thread_id = p.thread_id
 		WHERE p.source_research_item_id = $1::uuid
 	`, researchItemID).Scan(&hasHold, &queuePriority)
 	if err != nil {
