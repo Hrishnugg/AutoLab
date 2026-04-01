@@ -122,6 +122,7 @@ type Config struct {
 	StrategicMicroTargetPct        int
 	StrategicMinActiveMoonshots    int
 	TasteConvergenceInterval       time.Duration
+	TasteOutcomeBackfillInterval   time.Duration
 	TasteBacktestSampleLimit       int
 	TasteHighThreshold             float64
 	TasteHighConfidenceThreshold   float64
@@ -306,6 +307,10 @@ func Load() (Config, error) {
 	tasteConvergenceInterval, err := time.ParseDuration(envOrDefault("TASTE_CONVERGENCE_INTERVAL", "24h"))
 	if err != nil {
 		return Config{}, fmt.Errorf("parse TASTE_CONVERGENCE_INTERVAL: %w", err)
+	}
+	tasteOutcomeBackfillInterval, err := time.ParseDuration(envOrDefault("TASTE_OUTCOME_BACKFILL_INTERVAL", "24h"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse TASTE_OUTCOME_BACKFILL_INTERVAL: %w", err)
 	}
 
 	openAIAnalysisReasoningEffort, err := parseOpenAIReasoningEffort("OPENAI_ANALYSIS_REASONING_EFFORT", "xhigh")
@@ -532,6 +537,7 @@ func Load() (Config, error) {
 		StrategicMicroTargetPct:        strategicMicroTargetPct,
 		StrategicMinActiveMoonshots:    strategicMinActiveMoonshots,
 		TasteConvergenceInterval:       tasteConvergenceInterval,
+		TasteOutcomeBackfillInterval:   tasteOutcomeBackfillInterval,
 		TasteBacktestSampleLimit:       tasteBacktestSampleLimit,
 		TasteHighThreshold:             tasteHighThreshold,
 		TasteHighConfidenceThreshold:   tasteHighConfidenceThreshold,

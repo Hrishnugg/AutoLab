@@ -1,6 +1,7 @@
 package strategic
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/Hrishnugg/AutoLab/internal/providers"
@@ -141,15 +142,15 @@ func TestAllocatePortfolioTiersHonorsMoonshotMinimum(t *testing.T) {
 	decisions := []threadDecisionRecord{
 		{
 			Candidate: research.StrategicThreadCandidate{ThreadID: "thread-a"},
-			Decision: sessionDecision{AutoActions: providers.StrategicActions{PortfolioTier: "core", QueuePriority: 90}},
+			Decision:  sessionDecision{AutoActions: providers.StrategicActions{PortfolioTier: "core", QueuePriority: 90}},
 		},
 		{
 			Candidate: research.StrategicThreadCandidate{ThreadID: "thread-b"},
-			Decision: sessionDecision{AutoActions: providers.StrategicActions{PortfolioTier: "core", QueuePriority: 70}},
+			Decision:  sessionDecision{AutoActions: providers.StrategicActions{PortfolioTier: "core", QueuePriority: 70}},
 		},
 		{
 			Candidate: research.StrategicThreadCandidate{ThreadID: "thread-c"},
-			Decision: sessionDecision{AutoActions: providers.StrategicActions{PortfolioTier: "micro", QueuePriority: 30}},
+			Decision:  sessionDecision{AutoActions: providers.StrategicActions{PortfolioTier: "micro", QueuePriority: 30}},
 		},
 	}
 
@@ -165,5 +166,69 @@ func TestAllocatePortfolioTiersHonorsMoonshotMinimum(t *testing.T) {
 	}
 	if assigned["thread-a"] != "moonshot" {
 		t.Fatalf("expected highest-priority thread to be promoted to moonshot, got %q", assigned["thread-a"])
+	}
+}
+
+func TestApplyTasteRollupAdjustsActionsAndHumanGatesTierChange(t *testing.T) {
+	service := NewService(nil, nil, Config{})
+	decision := sessionDecision{
+		Summary: "Strategic council reviewed the thread.",
+		AutoActions: providers.StrategicActions{
+			PortfolioTier:          "core",
+			QueuePriority:          60,
+			DispatchPolicy:         "eligible",
+			TargetBudgetCents:      1000,
+			MaxParallelExperiments: 2,
+		},
+		Evidence: map[string]any{},
+	}
+	candidate := research.StrategicThreadCandidate{
+		ThreadID: "thread-1",
+		Allocation: research.ThreadAllocation{
+			PortfolioTier:          "core",
+			QueuePriority:          60,
+			DispatchPolicy:         "eligible",
+			TargetBudgetCents:      1000,
+			MaxParallelExperiments: 2,
+		},
+		TasteRollup: &research.ThreadTasteRollup{
+			VersionID:   "v2",
+			VersionName: "build-4",
+			AllocationHintJSON: json.RawMessage(`{
+				"recommended_queue_priority": 88,
+				"recommended_target_budget_cents": 1500,
+				"suggested_portfolio_tier": "moonshot",
+				"human_gate_required": true
+			}`),
+			PayloadJSON: json.RawMessage(`{
+				"comparison_summary": {
+					"delta": {"composite_delta": 0.12}
+				}
+			}`),
+		},
+	}
+
+	service.applyTasteRollup(candidate, &decision)
+
+	if !decision.HumanGate {
+		t.Fatal("expected taste rollup tier change to require human gate")
+	}
+	if decision.AutoActions.QueuePriority != 74 {
+		t.Fatalf("expected averaged queue priority 74, got %d", decision.AutoActions.QueuePriority)
+	}
+	if decision.AutoActions.TargetBudgetCents != 1250 {
+		t.Fatalf("expected averaged budget 1250, got %d", decision.AutoActions.TargetBudgetCents)
+	}
+	if decision.HumanActions.PortfolioTier != "moonshot" {
+		t.Fatalf("expected human-gated moonshot tier suggestion, got %q", decision.HumanActions.PortfolioTier)
+	}
+	if decision.AutoActions.PortfolioTier != "core" {
+		t.Fatalf("expected auto-applied tier to remain current tier, got %q", decision.AutoActions.PortfolioTier)
+	}
+	if _, ok := decision.Evidence["taste_allocation_hint"]; !ok {
+		t.Fatalf("expected taste allocation hint in evidence, got %+v", decision.Evidence)
+	}
+	if _, ok := decision.Evidence["taste_comparison_summary"]; !ok {
+		t.Fatalf("expected comparison summary in evidence, got %+v", decision.Evidence)
 	}
 }

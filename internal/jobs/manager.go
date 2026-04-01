@@ -335,8 +335,19 @@ func (m *Manager) executePersisted(ctx context.Context, run research.WorkflowRun
 		}
 	}()
 
-	ctx = context.WithValue(ctx, workflowRunIDKey{}, run.ID)
+	ctx = WithWorkflowRunID(ctx, run.ID)
 	result, err = handler(ctx, run.InputPayloadJSON)
+}
+
+func WithWorkflowRunID(ctx context.Context, workflowRunID string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	workflowRunID = strings.TrimSpace(workflowRunID)
+	if workflowRunID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, workflowRunIDKey{}, workflowRunID)
 }
 
 func WorkflowRunID(ctx context.Context) string {

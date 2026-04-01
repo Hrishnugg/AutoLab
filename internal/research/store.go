@@ -778,8 +778,16 @@ func (s *Store) EnsureTasteScoreVersion(ctx context.Context, params EnsureTasteS
 		status = "active"
 	}
 
+	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return TasteScoreVersion{}, fmt.Errorf("begin ensure taste score version tx: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+
 	var version TasteScoreVersion
-	err := s.db.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		INSERT INTO taste_score_versions (
 			name,
 			description,
@@ -809,6 +817,21 @@ func (s *Store) EnsureTasteScoreVersion(ctx context.Context, params EnsureTasteS
 	)
 	if err != nil {
 		return TasteScoreVersion{}, fmt.Errorf("ensure taste score version: %w", err)
+	}
+
+	if status == "active" {
+		if _, err := tx.Exec(ctx, `
+			UPDATE taste_score_versions
+			SET status = 'retired'
+			WHERE id <> $1::uuid
+			  AND status = 'active'
+		`, version.ID); err != nil {
+			return TasteScoreVersion{}, fmt.Errorf("retire superseded taste score versions: %w", err)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return TasteScoreVersion{}, fmt.Errorf("commit ensure taste score version: %w", err)
 	}
 
 	return version, nil

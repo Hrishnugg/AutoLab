@@ -13,6 +13,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/manifests"
 	"github.com/Hrishnugg/AutoLab/internal/providers"
 	"github.com/Hrishnugg/AutoLab/internal/research"
+	"github.com/Hrishnugg/AutoLab/internal/taste"
 )
 
 type Runner interface {
@@ -69,6 +70,7 @@ type Service struct {
 	configurationError               string
 	refresher                        manifests.RefreshScheduler
 	contexts                         manifests.ContextBuilder
+	tasteScheduler                   taste.Scheduler
 	config                           Config
 }
 
@@ -148,6 +150,11 @@ func (s *Service) WithManifestRefresher(refresher manifests.RefreshScheduler) *S
 
 func (s *Service) WithContextBuilder(builder manifests.ContextBuilder) *Service {
 	s.contexts = builder
+	return s
+}
+
+func (s *Service) WithTasteScheduler(scheduler taste.Scheduler) *Service {
+	s.tasteScheduler = scheduler
 	return s
 }
 
@@ -240,6 +247,13 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 			if err := s.rebalanceThreadAllocations(ctx, policy, threadDecisions); err != nil {
 				return result, err
 			}
+			if s.tasteScheduler != nil {
+				if err := s.tasteScheduler.ScheduleRollupRefresh(ctx, taste.RollupRefreshRequest{
+					Reason: "strategic_portfolio_rebalance",
+				}); err != nil {
+					return result, err
+				}
+			}
 		}
 	}
 
@@ -277,6 +291,14 @@ func (s *Service) Resolve(ctx context.Context, req ResolveRequest) error {
 			if err := s.refresher.ScheduleGlobal(ctx, "strategic_human_resolution"); err != nil {
 				return err
 			}
+		}
+	}
+	if s.tasteScheduler != nil && session.ScopeKind == "thread" && session.ScopeRef != nil {
+		if err := s.tasteScheduler.ScheduleRollupRefresh(ctx, taste.RollupRefreshRequest{
+			ThreadID: *session.ScopeRef,
+			Reason:   "strategic_human_resolution",
+		}); err != nil {
+			return err
 		}
 	}
 	return s.insertDiscoveryEntry(ctx, session.ScopeRef, nil, "warning", "Strategic human resolution applied", firstNonEmpty(strings.TrimSpace(req.Summary), "Operator resolved a strategic council session."), map[string]any{
@@ -334,13 +356,13 @@ func (s *Service) runPortfolioSession(ctx context.Context, triggerKind string, p
 		}
 	}
 	if err := s.insertDiscoveryEntry(ctx, nil, nil, "insight", "Strategic portfolio review completed", decision.Summary, map[string]any{
-		"session_id":      session.ID,
-		"session_kind":    "portfolio_review",
-		"recommendation":  decision.Recommendation,
-		"human_gate":      decision.HumanGate,
-		"average_score":   decision.AverageScore,
-		"auto_actions":    map[string]any{},
-		"human_actions":   decision.HumanActions,
+		"session_id":        session.ID,
+		"session_kind":      "portfolio_review",
+		"recommendation":    decision.Recommendation,
+		"human_gate":        decision.HumanGate,
+		"average_score":     decision.AverageScore,
+		"auto_actions":      map[string]any{},
+		"human_actions":     decision.HumanActions,
 		"decision_evidence": decision.Evidence,
 	}); err != nil && s.logger != nil {
 		s.logger.Warn("insert strategic portfolio discovery entry", "session_id", session.ID, "error", err)
@@ -373,6 +395,7 @@ func (s *Service) runThreadSession(ctx context.Context, triggerKind string, poli
 	if err != nil {
 		return session, sessionDecision{}, false, err
 	}
+	s.applyTasteRollup(candidate, &decision)
 
 	if err := s.applyThreadAutoActions(ctx, candidate.ThreadID, session.ID, candidate.Title, decision.AutoActions); err != nil {
 		return session, decision, false, err
@@ -401,18 +424,26 @@ func (s *Service) runThreadSession(ctx context.Context, triggerKind string, poli
 			return session, decision, false, err
 		}
 	}
+	if s.tasteScheduler != nil {
+		if err := s.tasteScheduler.ScheduleRollupRefresh(ctx, taste.RollupRefreshRequest{
+			ThreadID: candidate.ThreadID,
+			Reason:   "strategic_thread_review",
+		}); err != nil {
+			return session, decision, false, err
+		}
+	}
 
 	entryType := "insight"
 	if decision.HumanGate {
 		entryType = "warning"
 	}
 	if err := s.insertDiscoveryEntry(ctx, &candidate.ThreadID, nil, entryType, fmt.Sprintf("Strategic %s for %s", decision.Recommendation, candidate.Title), decision.Summary, map[string]any{
-		"session_id":       session.ID,
-		"session_kind":     "thread_review",
-		"recommendation":   decision.Recommendation,
-		"human_gate":       decision.HumanGate,
-		"auto_actions":     decision.AutoActions,
-		"human_actions":    decision.HumanActions,
+		"session_id":        session.ID,
+		"session_kind":      "thread_review",
+		"recommendation":    decision.Recommendation,
+		"human_gate":        decision.HumanGate,
+		"auto_actions":      decision.AutoActions,
+		"human_actions":     decision.HumanActions,
 		"decision_evidence": decision.Evidence,
 	}); err != nil && s.logger != nil {
 		s.logger.Warn("insert strategic thread discovery entry", "session_id", session.ID, "thread_id", candidate.ThreadID, "error", err)
@@ -459,20 +490,20 @@ func (s *Service) collectVotes(ctx context.Context, sessionID, sessionKind, scop
 	votes := make([]memberVote, 0, len(s.members))
 	for _, member := range s.members {
 		result, err := member.Analyzer.ReviewStrategicCouncil(ctx, providers.StrategicCouncilRequest{
-			SessionKind:          sessionKind,
-			ScopeKind:            scopeKind,
-			ScopeRef:             deref(scopeRef),
-			SeatRole:             member.Role,
-			PrimaryAxis:          member.PrimaryAxis,
-			DeliberationStage:    fmt.Sprintf("strategic_round_%d", round),
-			CouncilRound:         round,
-			ThreadSnapshotJSON:   threadSnapshotJSON,
+			SessionKind:           sessionKind,
+			ScopeKind:             scopeKind,
+			ScopeRef:              deref(scopeRef),
+			SeatRole:              member.Role,
+			PrimaryAxis:           member.PrimaryAxis,
+			DeliberationStage:     fmt.Sprintf("strategic_round_%d", round),
+			CouncilRound:          round,
+			ThreadSnapshotJSON:    threadSnapshotJSON,
 			PortfolioSnapshotJSON: portfolioSnapshotJSON,
-			AllocationPolicyJSON: policyJSON,
-			RecentSignalsJSON:    recentSignalsJSON,
-			WorkingContext:       workingContext,
-			PriorSessionSummary:  priorSummary,
-			PriorVotes:           toStrategicVoteContexts(priorVotes),
+			AllocationPolicyJSON:  policyJSON,
+			RecentSignalsJSON:     recentSignalsJSON,
+			WorkingContext:        workingContext,
+			PriorSessionSummary:   priorSummary,
+			PriorVotes:            toStrategicVoteContexts(priorVotes),
 		})
 		if err != nil {
 			return nil, err
@@ -659,7 +690,11 @@ func (s *Service) rebalanceThreadAllocations(ctx context.Context, policy researc
 	for _, decision := range decisions {
 		tier := assigned[decision.Candidate.ThreadID]
 		actions := decision.Decision.AutoActions
-		actions.PortfolioTier = tier
+		if decision.Decision.HumanGate {
+			actions.PortfolioTier = defaultString(decision.Candidate.Allocation.PortfolioTier, tier)
+		} else {
+			actions.PortfolioTier = tier
+		}
 		if defaults, ok := tierPolicies[tier]; ok {
 			if actions.QueuePriority <= 0 {
 				actions.QueuePriority = defaults.QueuePriority
@@ -689,11 +724,21 @@ func (s *Service) rebalanceThreadAllocations(ctx context.Context, policy researc
 
 		humanActions := decision.Decision.HumanActions
 		if decision.Decision.HumanGate {
-			humanActions.PortfolioTier = actions.PortfolioTier
-			humanActions.QueuePriority = actions.QueuePriority
-			humanActions.DispatchPolicy = defaultString(actions.DispatchPolicy, "eligible")
-			humanActions.TargetBudgetCents = actions.TargetBudgetCents
-			humanActions.MaxParallelExperiments = maxInt(actions.MaxParallelExperiments, 1)
+			if humanActions.PortfolioTier == "" {
+				humanActions.PortfolioTier = tier
+			}
+			if humanActions.QueuePriority <= 0 {
+				humanActions.QueuePriority = actions.QueuePriority
+			}
+			if humanActions.DispatchPolicy == "" {
+				humanActions.DispatchPolicy = defaultString(actions.DispatchPolicy, "eligible")
+			}
+			if humanActions.TargetBudgetCents <= 0 {
+				humanActions.TargetBudgetCents = actions.TargetBudgetCents
+			}
+			if humanActions.MaxParallelExperiments <= 0 {
+				humanActions.MaxParallelExperiments = maxInt(actions.MaxParallelExperiments, 1)
+			}
 		}
 
 		evidence := cloneMap(decision.Decision.Evidence)
@@ -721,6 +766,70 @@ func (s *Service) rebalanceThreadAllocations(ctx context.Context, policy researc
 		}
 	}
 	return nil
+}
+
+func (s *Service) applyTasteRollup(candidate research.StrategicThreadCandidate, decision *sessionDecision) {
+	if decision == nil || candidate.TasteRollup == nil {
+		return
+	}
+	hint := decodeMap(candidate.TasteRollup.AllocationHintJSON)
+	payload := decodeMap(candidate.TasteRollup.PayloadJSON)
+
+	if decision.Evidence == nil {
+		decision.Evidence = map[string]any{}
+	}
+	decision.Evidence["taste_rollup"] = map[string]any{
+		"version_id":             candidate.TasteRollup.VersionID,
+		"version_name":           candidate.TasteRollup.VersionName,
+		"comparison_run_id":      candidate.TasteRollup.ComparisonRunID,
+		"quality_score":          candidate.TasteRollup.QualityScore,
+		"calibration_confidence": candidate.TasteRollup.CalibrationConfidence,
+		"outcome_momentum":       candidate.TasteRollup.OutcomeMomentum,
+		"evidence_breadth":       candidate.TasteRollup.EvidenceBreadth,
+	}
+	decision.Evidence["taste_allocation_hint"] = hint
+	if comparisonSummary, ok := payload["comparison_summary"]; ok {
+		decision.Evidence["taste_comparison_summary"] = comparisonSummary
+	}
+
+	recommendedPriority := intValue(hint["recommended_queue_priority"])
+	if recommendedPriority > 0 {
+		if decision.AutoActions.QueuePriority > 0 {
+			decision.AutoActions.QueuePriority = clampInt(int(math.Round(float64(decision.AutoActions.QueuePriority+recommendedPriority)/2.0)), 0, 100)
+		} else {
+			decision.AutoActions.QueuePriority = clampInt(recommendedPriority, 0, 100)
+		}
+	}
+	recommendedBudget := int64Value(hint["recommended_target_budget_cents"])
+	if recommendedBudget > 0 {
+		if decision.AutoActions.TargetBudgetCents > 0 {
+			decision.AutoActions.TargetBudgetCents = int64(math.Round(float64(decision.AutoActions.TargetBudgetCents+recommendedBudget) / 2.0))
+		} else {
+			decision.AutoActions.TargetBudgetCents = recommendedBudget
+		}
+	}
+
+	suggestedTier := strings.TrimSpace(stringValue(hint["suggested_portfolio_tier"]))
+	if suggestedTier != "" && suggestedTier != candidate.Allocation.PortfolioTier && boolValue(hint["human_gate_required"]) {
+		decision.HumanGate = true
+		if decision.HumanActions.PortfolioTier == "" {
+			decision.HumanActions.PortfolioTier = suggestedTier
+		}
+		if decision.HumanActions.QueuePriority <= 0 {
+			decision.HumanActions.QueuePriority = decision.AutoActions.QueuePriority
+		}
+		if decision.HumanActions.TargetBudgetCents <= 0 {
+			decision.HumanActions.TargetBudgetCents = decision.AutoActions.TargetBudgetCents
+		}
+		if decision.HumanActions.DispatchPolicy == "" {
+			decision.HumanActions.DispatchPolicy = defaultString(decision.AutoActions.DispatchPolicy, candidate.Allocation.DispatchPolicy)
+		}
+		if decision.HumanActions.MaxParallelExperiments <= 0 {
+			decision.HumanActions.MaxParallelExperiments = maxInt(decision.AutoActions.MaxParallelExperiments, candidate.Allocation.MaxParallelExperiments)
+		}
+		decision.AutoActions.PortfolioTier = defaultString(candidate.Allocation.PortfolioTier, "core")
+		decision.Summary = fmt.Sprintf("%s Taste maturity suggests a portfolio tier change from %s to %s, which remains human-gated.", decision.Summary, defaultString(candidate.Allocation.PortfolioTier, "core"), suggestedTier)
+	}
 }
 
 func allocatePortfolioTiers(policy research.PortfolioPolicy, decisions []threadDecisionRecord) map[string]string {
@@ -807,16 +916,16 @@ func (s *Service) blockConfiguration(ctx context.Context, sessionID, sessionKind
 		"scope_kind":     scopeKind,
 	}
 	if err := s.research.UpdateStrategicCouncilSession(ctx, research.UpdateStrategicCouncilSessionParams{
-		ID:                    sessionID,
-		Status:                "blocked_configuration",
-		Summary:               message,
-		EvidenceJSON:          mustJSON(evidence),
-		CurrentRound:          0,
-		FinalRecommendation:   "blocked_configuration",
-		ResolvedBy:            "system",
+		ID:                     sessionID,
+		Status:                 "blocked_configuration",
+		Summary:                message,
+		EvidenceJSON:           mustJSON(evidence),
+		CurrentRound:           0,
+		FinalRecommendation:    "blocked_configuration",
+		ResolvedBy:             "system",
 		AutoAppliedActionsJSON: mustJSON(map[string]any{}),
-		HumanGateActionsJSON:  mustJSON(map[string]any{}),
-		Finished:              true,
+		HumanGateActionsJSON:   mustJSON(map[string]any{}),
+		Finished:               true,
 	}); err != nil {
 		return err
 	}
@@ -1138,12 +1247,12 @@ func buildRecentSignals(candidate *research.StrategicThreadCandidate, threads []
 		}
 	}
 	return map[string]any{
-		"proposal_count":         candidate.ProposalCount,
+		"proposal_count":          candidate.ProposalCount,
 		"approved_proposal_count": candidate.ApprovedProposalCount,
 		"active_experiment_count": candidate.ActiveExperimentCount,
-		"succeeded_run_count":    candidate.SucceededRunCount,
-		"failed_run_count":       candidate.FailedRunCount,
-		"latest_report_summary":  candidate.LatestReportSummary,
+		"succeeded_run_count":     candidate.SucceededRunCount,
+		"failed_run_count":        candidate.FailedRunCount,
+		"latest_report_summary":   candidate.LatestReportSummary,
 	}
 }
 
@@ -1184,6 +1293,56 @@ func mustJSON(value any) json.RawMessage {
 	return data
 }
 
+func decodeMap(raw json.RawMessage) map[string]any {
+	if len(raw) == 0 {
+		return map[string]any{}
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return map[string]any{}
+	}
+	return out
+}
+
+func boolValue(value any) bool {
+	switch typed := value.(type) {
+	case bool:
+		return typed
+	default:
+		return false
+	}
+}
+
+func intValue(value any) int {
+	switch typed := value.(type) {
+	case float64:
+		return int(math.Round(typed))
+	case float32:
+		return int(math.Round(float64(typed)))
+	case int:
+		return typed
+	case int64:
+		return int(typed)
+	default:
+		return 0
+	}
+}
+
+func int64Value(value any) int64 {
+	switch typed := value.(type) {
+	case float64:
+		return int64(math.Round(typed))
+	case float32:
+		return int64(math.Round(float64(typed)))
+	case int:
+		return int64(typed)
+	case int64:
+		return typed
+	default:
+		return 0
+	}
+}
+
 func clampInt(value, minValue, maxValue int) int {
 	if value < minValue {
 		return minValue
@@ -1214,6 +1373,15 @@ func defaultString(value, fallback string) string {
 		return fallback
 	}
 	return value
+}
+
+func stringValue(value any) string {
+	switch typed := value.(type) {
+	case string:
+		return typed
+	default:
+		return ""
+	}
 }
 
 func cloneMap(input map[string]any) map[string]any {

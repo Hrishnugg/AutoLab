@@ -393,6 +393,49 @@ func TestOpenAIAnalysisProviderAPIError(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "invalid api key") {
 		t.Fatalf("expected api key error, got %v", err)
 	}
+	call := AnalysisCallFromError(err)
+	if call == nil {
+		t.Fatal("expected api error to carry analysis call")
+	}
+	if call.Status != "failed" {
+		t.Fatalf("expected failed call status, got %q", call.Status)
+	}
+	if call.Error != "invalid api key" {
+		t.Fatalf("expected invalid api key in call, got %q", call.Error)
+	}
+	if call.ModelProvider != "openai" {
+		t.Fatalf("expected openai provider, got %q", call.ModelProvider)
+	}
+}
+
+func TestOpenAIAnalysisProviderTransportErrorCarriesAnalysisCall(t *testing.T) {
+	provider := NewOpenAIAnalysisProvider("test-key", "http://127.0.0.1:1", "gpt-5.4", 200*time.Millisecond, OpenAIAnalysisPolicy{
+		ScoutReasoningEffort: "medium",
+		ScoutMaxOutputTokens: 1200,
+	})
+
+	_, err := provider.AnalyzeResearchItem(context.Background(), ScoutAnalysisRequest{
+		ResearchItemID: "item-1",
+		Source:         "openalex",
+		Title:          "Trace transport failure",
+		Summary:        "This request should fail before any response is returned.",
+	})
+	if err == nil {
+		t.Fatal("expected transport error")
+	}
+	call := AnalysisCallFromError(err)
+	if call == nil {
+		t.Fatal("expected transport error to carry analysis call")
+	}
+	if call.Status != "failed" {
+		t.Fatalf("expected failed call status, got %q", call.Status)
+	}
+	if !strings.Contains(call.Error, "openai request failed") {
+		t.Fatalf("expected wrapped transport error, got %q", call.Error)
+	}
+	if call.RequestPayload == nil || call.RequestPayload["model"] != "gpt-5.4" {
+		t.Fatalf("expected request payload to be captured, got %#v", call.RequestPayload)
+	}
 }
 
 func TestOpenAIAnalysisProviderSkipsReasoningForNonGPT5Models(t *testing.T) {

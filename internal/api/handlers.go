@@ -93,8 +93,10 @@ type Handler struct {
 	memoryEmbed      memory.Embedder
 	memorySearch     memory.Searcher
 	tasteBacktest    taste.Backtester
+	tasteCompare     taste.Comparator
 	tasteConvergence taste.ConvergenceRunner
 	tasteInternal    taste.InternalConsistencyRunner
+	tasteOutcomes    taste.OutcomeBackfiller
 	jobs             *jobs.Manager
 }
 
@@ -125,6 +127,14 @@ func NewHandler(
 	tasteInternalRunner taste.InternalConsistencyRunner,
 	jobManager *jobs.Manager,
 ) *Handler {
+	tasteComparator, _ := any(tasteBacktester).(taste.Comparator)
+	if tasteComparator == nil {
+		tasteComparator, _ = any(tasteConvergenceRunner).(taste.Comparator)
+	}
+	tasteOutcomeBackfiller, _ := any(tasteBacktester).(taste.OutcomeBackfiller)
+	if tasteOutcomeBackfiller == nil {
+		tasteOutcomeBackfiller, _ = any(tasteInternalRunner).(taste.OutcomeBackfiller)
+	}
 	return &Handler{
 		logger:           logger,
 		readyCheck:       readyCheck,
@@ -148,8 +158,10 @@ func NewHandler(
 		memoryEmbed:      memoryEmbedder,
 		memorySearch:     memorySearcher,
 		tasteBacktest:    tasteBacktester,
+		tasteCompare:     tasteComparator,
 		tasteConvergence: tasteConvergenceRunner,
 		tasteInternal:    tasteInternalRunner,
+		tasteOutcomes:    tasteOutcomeBackfiller,
 		jobs:             jobManager,
 	}
 }
@@ -1263,6 +1275,119 @@ func (h *Handler) GetTasteBacktest(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *Handler) ListTasteComparisons(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "taste comparisons")
+		return
+	}
+	items, err := h.research.ListTasteComparisonRuns(r.Context(), research.ListTasteComparisonRunsParams{
+		Limit:     parseLimit(r),
+		VersionID: strings.TrimSpace(r.URL.Query().Get("version_id")),
+	})
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (h *Handler) GetTasteComparison(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "taste comparison detail")
+		return
+	}
+	comparisonID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if comparisonID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_comparison_id"})
+		return
+	}
+	run, examples, ok, err := h.research.GetTasteComparisonRun(r.Context(), comparisonID)
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "taste_comparison_not_found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"run":      run,
+		"examples": examples,
+	})
+}
+
+func (h *Handler) GetTasteDiagnostics(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "taste diagnostics")
+		return
+	}
+	versionID := strings.TrimSpace(r.URL.Query().Get("version_id"))
+	versionName := ""
+	if versionID == "" {
+		if active, ok, err := h.research.GetActiveTasteScoreVersion(r.Context()); err != nil {
+			h.serverError(w, err)
+			return
+		} else if ok {
+			versionID = active.ID
+			versionName = active.Name
+		}
+	} else if version, ok, err := h.research.GetTasteScoreVersion(r.Context(), versionID); err != nil {
+		h.serverError(w, err)
+		return
+	} else if ok {
+		versionName = version.Name
+	}
+
+	metrics, err := h.research.ListTasteMetricSnapshots(r.Context(), research.ListTasteMetricSnapshotsParams{
+		Limit:     200,
+		VersionID: versionID,
+	})
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	latestMetrics := make(map[string]research.TasteMetricSnapshot)
+	for _, item := range metrics {
+		if _, ok := latestMetrics[item.MetricKind]; ok {
+			continue
+		}
+		latestMetrics[item.MetricKind] = item
+	}
+
+	comparison, hasComparison, err := h.research.GetLatestTasteComparisonRunForVersion(r.Context(), versionID)
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	rollups, err := h.research.ListThreadTasteRollups(r.Context(), research.ListThreadTasteRollupsParams{
+		VersionID: versionID,
+		Limit:     parseLimit(r),
+	})
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	portfolio, hasPortfolio, err := h.research.GetLatestTasteMetricSnapshot(r.Context(), versionID, "portfolio")
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	response := map[string]any{
+		"version_id":     versionID,
+		"version_name":   versionName,
+		"latest_metrics": latestMetrics,
+		"thread_rollups": rollups,
+	}
+	if hasComparison {
+		response["latest_comparison"] = comparison
+	}
+	if hasPortfolio {
+		response["portfolio_snapshot"] = portfolio
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
 func (h *Handler) ListTasteMetrics(w http.ResponseWriter, r *http.Request) {
 	if h.research == nil {
 		notImplemented(w, "taste metrics")
@@ -1324,6 +1449,77 @@ func (h *Handler) ListTasteInternalConsistency(w http.ResponseWriter, r *http.Re
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (h *Handler) ListTasteOutcomes(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "taste outcomes")
+		return
+	}
+	items, err := h.research.ListTasteOutcomeSignals(r.Context(), research.ListTasteOutcomeSignalsParams{
+		Limit:          parseLimit(r),
+		ResearchItemID: strings.TrimSpace(r.URL.Query().Get("research_item_id")),
+		ThreadID:       strings.TrimSpace(r.URL.Query().Get("thread_id")),
+	})
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (h *Handler) ListTasteThreads(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "taste thread rollups")
+		return
+	}
+	items, err := h.research.ListThreadTasteRollups(r.Context(), research.ListThreadTasteRollupsParams{
+		Limit:     parseLimit(r),
+		VersionID: strings.TrimSpace(r.URL.Query().Get("version_id")),
+		ThreadID:  strings.TrimSpace(r.URL.Query().Get("thread_id")),
+	})
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (h *Handler) GetTastePortfolio(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "taste portfolio")
+		return
+	}
+	versionID := strings.TrimSpace(r.URL.Query().Get("version_id"))
+	if versionID == "" {
+		if active, ok, err := h.research.GetActiveTasteScoreVersion(r.Context()); err != nil {
+			h.serverError(w, err)
+			return
+		} else if ok {
+			versionID = active.ID
+		}
+	}
+	snapshot, ok, err := h.research.GetLatestTasteMetricSnapshot(r.Context(), versionID, "portfolio")
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	threads, err := h.research.ListThreadTasteRollups(r.Context(), research.ListThreadTasteRollupsParams{
+		VersionID: versionID,
+		Limit:     parseLimit(r),
+	})
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	var snapshotValue any
+	if ok {
+		snapshotValue = snapshot
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"portfolio": snapshotValue,
+		"threads":   threads,
+	})
 }
 
 func (h *Handler) TriggerArxivIngest(w http.ResponseWriter, r *http.Request) {
@@ -2055,6 +2251,39 @@ func (h *Handler) RunTasteBacktest(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, result)
 }
 
+func (h *Handler) RunTasteComparison(w http.ResponseWriter, r *http.Request) {
+	if h.tasteCompare == nil {
+		notImplemented(w, "taste comparison")
+		return
+	}
+	request, ok := decodeTasteComparisonRequest(w, r)
+	if !ok {
+		return
+	}
+	if h.jobs != nil {
+		job, err := h.jobs.SubmitPersisted(r.Context(), "taste_compare", request)
+		if err != nil {
+			if errors.Is(err, jobs.ErrPersistentStoreNotConfigured) {
+				job := h.jobs.Submit("taste_compare", func(ctx context.Context) (any, error) {
+					return h.tasteCompare.RunComparison(ctx, request)
+				})
+				writeJSON(w, http.StatusAccepted, map[string]any{"job": job})
+				return
+			}
+			h.serverError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"job": job})
+		return
+	}
+	result, err := h.tasteCompare.RunComparison(r.Context(), request)
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, result)
+}
+
 func (h *Handler) RunTasteConvergence(w http.ResponseWriter, r *http.Request) {
 	if h.tasteConvergence == nil {
 		notImplemented(w, "taste convergence")
@@ -2081,6 +2310,39 @@ func (h *Handler) RunTasteConvergence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := h.tasteConvergence.RunConvergence(r.Context(), request)
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, result)
+}
+
+func (h *Handler) RunTasteOutcomeBackfill(w http.ResponseWriter, r *http.Request) {
+	if h.tasteOutcomes == nil {
+		notImplemented(w, "taste outcome backfill")
+		return
+	}
+	request, async, ok := decodeTasteOutcomeBackfillRequest(w, r)
+	if !ok {
+		return
+	}
+	if async && h.jobs != nil {
+		job, err := h.jobs.SubmitPersisted(r.Context(), "taste_outcome_backfill", request)
+		if err != nil {
+			if errors.Is(err, jobs.ErrPersistentStoreNotConfigured) {
+				job := h.jobs.Submit("taste_outcome_backfill", func(ctx context.Context) (any, error) {
+					return h.tasteOutcomes.RunOutcomeBackfill(ctx, request)
+				})
+				writeJSON(w, http.StatusAccepted, map[string]any{"job": job})
+				return
+			}
+			h.serverError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"job": job})
+		return
+	}
+	result, err := h.tasteOutcomes.RunOutcomeBackfill(r.Context(), request)
 	if err != nil {
 		h.serverError(w, err)
 		return
@@ -2605,6 +2867,44 @@ func decodeTasteBacktestRequest(w http.ResponseWriter, r *http.Request) (taste.B
 	}, async, true
 }
 
+func decodeTasteComparisonRequest(w http.ResponseWriter, r *http.Request) (taste.ComparisonRequest, bool) {
+	var request struct {
+		BaselineVersionID    string   `json:"baseline_version_id"`
+		BaselineVersionName  string   `json:"baseline_version_name"`
+		CandidateVersionID   string   `json:"candidate_version_id"`
+		CandidateVersionName string   `json:"candidate_version_name"`
+		Source               string   `json:"source"`
+		TopicShards          []string `json:"topic_shards"`
+		FromDate             string   `json:"from_date"`
+		ToDate               string   `json:"to_date"`
+		SampleLimit          int      `json:"sample_limit"`
+		Async                *bool    `json:"async"`
+	}
+	if !decodeJSONBody(w, r, &request) {
+		return taste.ComparisonRequest{}, false
+	}
+	fromDate, ok := parseOptionalDate(w, request.FromDate)
+	if !ok {
+		return taste.ComparisonRequest{}, false
+	}
+	toDate, ok := parseOptionalDate(w, request.ToDate)
+	if !ok {
+		return taste.ComparisonRequest{}, false
+	}
+	return taste.ComparisonRequest{
+		BaselineVersionID:    strings.TrimSpace(request.BaselineVersionID),
+		BaselineVersionName:  strings.TrimSpace(request.BaselineVersionName),
+		CandidateVersionID:   strings.TrimSpace(request.CandidateVersionID),
+		CandidateVersionName: strings.TrimSpace(request.CandidateVersionName),
+		Source:               strings.TrimSpace(request.Source),
+		TopicShards:          request.TopicShards,
+		FromDate:             fromDate,
+		ToDate:               toDate,
+		SampleLimit:          request.SampleLimit,
+		Async:                request.Async,
+	}, true
+}
+
 func decodeTasteConvergenceRequest(w http.ResponseWriter, r *http.Request) (taste.ConvergenceRequest, bool, bool) {
 	var request struct {
 		VersionID     string   `json:"version_id"`
@@ -2630,6 +2930,24 @@ func decodeTasteConvergenceRequest(w http.ResponseWriter, r *http.Request) (tast
 		MinScore:      request.MinScore,
 		MinConfidence: request.MinConfidence,
 		Async:         request.Async,
+	}, async, true
+}
+
+func decodeTasteOutcomeBackfillRequest(w http.ResponseWriter, r *http.Request) (taste.OutcomeBackfillRequest, bool, bool) {
+	var request struct {
+		Limit int   `json:"limit"`
+		Async *bool `json:"async"`
+	}
+	if !decodeJSONBody(w, r, &request) {
+		return taste.OutcomeBackfillRequest{}, false, false
+	}
+	async := true
+	if request.Async != nil {
+		async = *request.Async
+	}
+	return taste.OutcomeBackfillRequest{
+		Limit: request.Limit,
+		Async: request.Async,
 	}, async, true
 }
 

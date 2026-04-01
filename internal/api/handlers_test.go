@@ -17,6 +17,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/providers"
 	"github.com/Hrishnugg/AutoLab/internal/research"
 	"github.com/Hrishnugg/AutoLab/internal/scout"
+	"github.com/Hrishnugg/AutoLab/internal/taste"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -97,6 +98,35 @@ func (s *stubArchitectRunner) Run(_ context.Context, req architect.RunRequest) (
 	return s.result, s.err
 }
 
+type stubTasteService struct {
+	comparisonResult      taste.ComparisonResult
+	outcomeBackfillResult taste.OutcomeBackfillResult
+	lastComparisonRequest taste.ComparisonRequest
+	lastOutcomeRequest    taste.OutcomeBackfillRequest
+}
+
+func (s *stubTasteService) RunBacktest(context.Context, taste.BacktestRequest) (taste.BacktestResult, error) {
+	return taste.BacktestResult{}, nil
+}
+
+func (s *stubTasteService) RunComparison(_ context.Context, req taste.ComparisonRequest) (taste.ComparisonResult, error) {
+	s.lastComparisonRequest = req
+	return s.comparisonResult, nil
+}
+
+func (s *stubTasteService) RunConvergence(context.Context, taste.ConvergenceRequest) (taste.ConvergenceResult, error) {
+	return taste.ConvergenceResult{}, nil
+}
+
+func (s *stubTasteService) RunInternalConsistency(context.Context, taste.InternalConsistencyRequest) (taste.InternalConsistencyResult, error) {
+	return taste.InternalConsistencyResult{}, nil
+}
+
+func (s *stubTasteService) RunOutcomeBackfill(_ context.Context, req taste.OutcomeBackfillRequest) (taste.OutcomeBackfillResult, error) {
+	s.lastOutcomeRequest = req
+	return s.outcomeBackfillResult, nil
+}
+
 func TestGetExperimentReturnsDetail(t *testing.T) {
 	now := time.Now().UTC()
 	handler := NewHandler(
@@ -140,6 +170,60 @@ func TestGetExperimentReturnsDetail(t *testing.T) {
 	handler.GetExperiment(recorder, request)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d", recorder.Code)
+	}
+}
+
+func TestRunTasteComparisonRunsComparator(t *testing.T) {
+	tasteService := &stubTasteService{
+		comparisonResult: taste.ComparisonResult{ComparisonRunID: "cmp-1", Status: "succeeded"},
+	}
+	handler := NewHandler(
+		testLogger(),
+		nil,
+		nil, nil, nil, nil, nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, tasteService, nil, nil, nil,
+	)
+
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/admin/taste/compare", strings.NewReader(`{
+		"baseline_version_id":"v1",
+		"candidate_version_id":"v2",
+		"sample_limit":25
+	}`))
+	recorder := httptest.NewRecorder()
+
+	handler.RunTasteComparison(recorder, request)
+
+	if recorder.Code != http.StatusAccepted {
+		t.Fatalf("expected status 202, got %d", recorder.Code)
+	}
+	if tasteService.lastComparisonRequest.BaselineVersionID != "v1" || tasteService.lastComparisonRequest.CandidateVersionID != "v2" {
+		t.Fatalf("unexpected comparison request: %+v", tasteService.lastComparisonRequest)
+	}
+}
+
+func TestRunTasteOutcomeBackfillRunsBackfiller(t *testing.T) {
+	tasteService := &stubTasteService{
+		outcomeBackfillResult: taste.OutcomeBackfillResult{Processed: 4, Updated: 3},
+	}
+	handler := NewHandler(
+		testLogger(),
+		nil,
+		nil, nil, nil, nil, nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, tasteService, nil, nil, nil,
+	)
+
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/admin/taste/outcomes/backfill", strings.NewReader(`{"limit":10,"async":false}`))
+	recorder := httptest.NewRecorder()
+
+	handler.RunTasteOutcomeBackfill(recorder, request)
+
+	if recorder.Code != http.StatusAccepted {
+		t.Fatalf("expected status 202, got %d", recorder.Code)
+	}
+	if tasteService.lastOutcomeRequest.Limit != 10 {
+		t.Fatalf("unexpected backfill request: %+v", tasteService.lastOutcomeRequest)
 	}
 }
 

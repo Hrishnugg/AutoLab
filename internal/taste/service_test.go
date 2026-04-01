@@ -2,10 +2,12 @@ package taste
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources"
+	"github.com/Hrishnugg/AutoLab/internal/providers"
 	"github.com/Hrishnugg/AutoLab/internal/research"
 )
 
@@ -117,6 +119,32 @@ func TestScoreInternalConsistencyCandidateWithoutPrimaryMetric(t *testing.T) {
 	}
 	if outcomeScore != 0.4 {
 		t.Fatalf("expected outcome score 0.4, got %.3f", outcomeScore)
+	}
+}
+
+func TestHistoricalPredictedScoresJSONIncludesLLMRunID(t *testing.T) {
+	llmRunID := "llm-run-123"
+	payload := historicalPredictedScoresJSON(providers.ScoutAssessment{
+		Confidence:        74,
+		FinalScore:        68.5,
+		NoveltyScore:      61,
+		BridgingScore:     52,
+		TractabilityScore: 64,
+		ImpactScore:       72,
+		CommunityScore:    55,
+		StrategicFitScore: 81,
+		Recommendation:    "watch",
+	}, research.TasteScoreVersion{Name: "scout-v2"}, "openai", map[string]any{"analysis_provider": "openai"}, &llmRunID)
+
+	var decoded map[string]any
+	if err := json.Unmarshal(payload, &decoded); err != nil {
+		t.Fatalf("unmarshal predicted scores payload: %v", err)
+	}
+	if decoded["llm_run_id"] != llmRunID {
+		t.Fatalf("expected llm_run_id %q, got %v", llmRunID, decoded["llm_run_id"])
+	}
+	if decoded["analysis_provider"] != "openai" {
+		t.Fatalf("expected analysis_provider openai, got %v", decoded["analysis_provider"])
 	}
 }
 
