@@ -417,9 +417,17 @@ func (p *OpenAIAnalysisProvider) runStructuredJSONAttempt(ctx context.Context, r
 		return nil, fmt.Errorf("marshal openai request: %w", err)
 	}
 
+	call := &AnalysisCall{
+		ModelProvider:  p.Name(),
+		ModelName:      modelName,
+		RequestPayload: cloneMap(body),
+		Status:         "failed",
+	}
+
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL+"/responses", bytes.NewReader(requestBytes))
 	if err != nil {
-		return nil, fmt.Errorf("build openai request: %w", err)
+		call.Error = fmt.Sprintf("build openai request: %v", err)
+		return nil, WrapAnalysisCallError(call, fmt.Errorf("build openai request: %w", err))
 	}
 	httpReq.Header.Set("Authorization", "Bearer "+p.apiKey)
 	httpReq.Header.Set("Content-Type", "application/json")
@@ -430,19 +438,25 @@ func (p *OpenAIAnalysisProvider) runStructuredJSONAttempt(ctx context.Context, r
 		if allowRetry && isRetryableOpenAITransportError(err) {
 			return p.runStructuredJSONAttempt(ctx, req, output, false)
 		}
-		return nil, fmt.Errorf("openai request failed: %w", err)
+		call.LatencyMs = int(time.Since(started) / time.Millisecond)
+		call.Error = fmt.Sprintf("openai request failed: %v", err)
+		return nil, WrapAnalysisCallError(call, fmt.Errorf("openai request failed: %w", err))
 	}
 	defer resp.Body.Close()
 
 	responseBytes, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("read openai response: %w", err)
+		call.LatencyMs = int(time.Since(started) / time.Millisecond)
+		call.Error = fmt.Sprintf("read openai response: %v", err)
+		return nil, WrapAnalysisCallError(call, fmt.Errorf("read openai response: %w", err))
 	}
 
 	var responsePayload map[string]any
 	if len(responseBytes) > 0 {
 		if err := json.Unmarshal(responseBytes, &responsePayload); err != nil {
-			return nil, fmt.Errorf("decode openai response: %w", err)
+			call.LatencyMs = int(time.Since(started) / time.Millisecond)
+			call.Error = fmt.Sprintf("decode openai response: %v", err)
+			return nil, WrapAnalysisCallError(call, fmt.Errorf("decode openai response: %w", err))
 		}
 	} else {
 		responsePayload = map[string]any{}
@@ -455,16 +469,12 @@ func (p *OpenAIAnalysisProvider) runStructuredJSONAttempt(ctx context.Context, r
 		}
 	}
 
-	call := &AnalysisCall{
-		ModelProvider:   p.Name(),
-		ModelName:       responseModelName(responsePayload, p.model),
-		InputTokens:     extractUsageInt(responsePayload, "input_tokens"),
-		OutputTokens:    extractUsageInt(responsePayload, "output_tokens"),
-		LatencyMs:       latencyMS,
-		RequestPayload:  cloneMap(body),
-		ResponsePayload: responsePayload,
-		Status:          "succeeded",
-	}
+	call.ModelName = responseModelName(responsePayload, p.model)
+	call.InputTokens = extractUsageInt(responsePayload, "input_tokens")
+	call.OutputTokens = extractUsageInt(responsePayload, "output_tokens")
+	call.LatencyMs = latencyMS
+	call.ResponsePayload = responsePayload
+	call.Status = "succeeded"
 
 	if requestID := strings.TrimSpace(resp.Header.Get("x-request-id")); requestID != "" {
 		call.ResponsePayload["x_request_id"] = requestID
@@ -473,7 +483,7 @@ func (p *OpenAIAnalysisProvider) runStructuredJSONAttempt(ctx context.Context, r
 	if resp.StatusCode >= 300 {
 		call.Status = "failed"
 		call.Error = extractAPIError(responsePayload, resp.Status)
-		return nil, fmt.Errorf("openai responses api error: %s", call.Error)
+		return nil, WrapAnalysisCallError(call, fmt.Errorf("openai responses api error: %s", call.Error))
 	}
 	if strings.EqualFold(strings.TrimSpace(stringValue(responsePayload["status"])), "incomplete") {
 		if allowRetry && req.MaxOutputTokens > 0 {
@@ -483,33 +493,33 @@ func (p *OpenAIAnalysisProvider) runStructuredJSONAttempt(ctx context.Context, r
 		}
 		call.Status = "failed"
 		call.Error = "openai response incomplete before structured output was emitted"
-		return nil, fmt.Errorf("%s", call.Error)
+		return nil, WrapAnalysisCallError(call, fmt.Errorf("%s", call.Error))
 	}
 
 	textOutput, err := extractResponseOutputText(responsePayload)
 	if err != nil {
 		call.Status = "failed"
 		call.Error = err.Error()
-		return nil, err
+		return nil, WrapAnalysisCallError(call, err)
 	}
 
 	if err := json.Unmarshal([]byte(textOutput), output); err != nil {
 		call.Status = "failed"
 		call.Error = fmt.Sprintf("decode structured output: %v", err)
-		return nil, fmt.Errorf("decode structured output: %w", err)
+		return nil, WrapAnalysisCallError(call, fmt.Errorf("decode structured output: %w", err))
 	}
 
 	structuredBytes, err := json.Marshal(output)
 	if err != nil {
 		call.Status = "failed"
 		call.Error = fmt.Sprintf("marshal structured output: %v", err)
-		return nil, fmt.Errorf("marshal structured output: %w", err)
+		return nil, WrapAnalysisCallError(call, fmt.Errorf("marshal structured output: %w", err))
 	}
 
 	if err := json.Unmarshal(structuredBytes, &call.StructuredOutput); err != nil {
 		call.Status = "failed"
 		call.Error = fmt.Sprintf("decode structured output map: %v", err)
-		return nil, fmt.Errorf("decode structured output map: %w", err)
+		return nil, WrapAnalysisCallError(call, fmt.Errorf("decode structured output map: %w", err))
 	}
 
 	return call, nil

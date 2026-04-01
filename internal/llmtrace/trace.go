@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/Hrishnugg/AutoLab/internal/jobs"
 	"github.com/Hrishnugg/AutoLab/internal/providers"
 	"github.com/Hrishnugg/AutoLab/internal/research"
 )
@@ -43,6 +44,7 @@ func Persist(ctx context.Context, store Store, prompt research.EnsurePromptVersi
 	}
 
 	llmRunID, err := store.CreateLLMRun(ctx, research.CreateLLMRunParams{
+		WorkflowRunID:        workflowRunIDPointer(ctx),
 		PromptVersionID:      &promptVersion.ID,
 		ModelProvider:        call.ModelProvider,
 		ModelName:            call.ModelName,
@@ -60,6 +62,14 @@ func Persist(ctx context.Context, store Store, prompt research.EnsurePromptVersi
 	}
 
 	return &llmRunID, nil
+}
+
+func workflowRunIDPointer(ctx context.Context) *string {
+	workflowRunID := jobs.WorkflowRunID(ctx)
+	if workflowRunID == "" {
+		return nil
+	}
+	return &workflowRunID
 }
 
 func defaultStatus(status string) string {

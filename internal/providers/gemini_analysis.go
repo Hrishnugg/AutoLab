@@ -375,74 +375,83 @@ func (p *GeminiAnalysisProvider) runStructuredJSON(ctx context.Context, req gemi
 		return nil, fmt.Errorf("marshal gemini request: %w", err)
 	}
 
+	call := &AnalysisCall{
+		ModelProvider:  p.Name(),
+		ModelName:      p.model,
+		RequestPayload: cloneMap(body),
+		Status:         "failed",
+	}
+
 	endpoint := fmt.Sprintf("%s/models/%s:generateContent?key=%s", p.baseURL, url.PathEscape(p.model), url.QueryEscape(p.apiKey))
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(requestBytes))
 	if err != nil {
-		return nil, fmt.Errorf("build gemini request: %w", err)
+		call.Error = fmt.Sprintf("build gemini request: %v", err)
+		return nil, WrapAnalysisCallError(call, fmt.Errorf("build gemini request: %w", err))
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 
 	started := time.Now()
 	resp, err := p.httpClient.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("gemini request failed: %w", err)
+		call.LatencyMs = int(time.Since(started) / time.Millisecond)
+		call.Error = fmt.Sprintf("gemini request failed: %v", err)
+		return nil, WrapAnalysisCallError(call, fmt.Errorf("gemini request failed: %w", err))
 	}
 	defer resp.Body.Close()
 
 	responseBytes, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("read gemini response: %w", err)
+		call.LatencyMs = int(time.Since(started) / time.Millisecond)
+		call.Error = fmt.Sprintf("read gemini response: %v", err)
+		return nil, WrapAnalysisCallError(call, fmt.Errorf("read gemini response: %w", err))
 	}
 
 	var responsePayload map[string]any
 	if len(responseBytes) > 0 {
 		if err := json.Unmarshal(responseBytes, &responsePayload); err != nil {
-			return nil, fmt.Errorf("decode gemini response: %w", err)
+			call.LatencyMs = int(time.Since(started) / time.Millisecond)
+			call.Error = fmt.Sprintf("decode gemini response: %v", err)
+			return nil, WrapAnalysisCallError(call, fmt.Errorf("decode gemini response: %w", err))
 		}
 	} else {
 		responsePayload = map[string]any{}
 	}
 
-	call := &AnalysisCall{
-		ModelProvider:   p.Name(),
-		ModelName:       p.model,
-		InputTokens:     extractGeminiUsageInt(responsePayload, "promptTokenCount"),
-		OutputTokens:    extractGeminiUsageInt(responsePayload, "candidatesTokenCount"),
-		LatencyMs:       int(time.Since(started) / time.Millisecond),
-		RequestPayload:  cloneMap(body),
-		ResponsePayload: responsePayload,
-		Status:          "succeeded",
-	}
+	call.InputTokens = extractGeminiUsageInt(responsePayload, "promptTokenCount")
+	call.OutputTokens = extractGeminiUsageInt(responsePayload, "candidatesTokenCount")
+	call.LatencyMs = int(time.Since(started) / time.Millisecond)
+	call.ResponsePayload = responsePayload
+	call.Status = "succeeded"
 
 	if resp.StatusCode >= 300 {
 		call.Status = "failed"
 		call.Error = extractAPIError(responsePayload, resp.Status)
-		return nil, fmt.Errorf("gemini generateContent api error: %s", call.Error)
+		return nil, WrapAnalysisCallError(call, fmt.Errorf("gemini generateContent api error: %s", call.Error))
 	}
 
 	textOutput, err := extractGeminiOutputText(responsePayload)
 	if err != nil {
 		call.Status = "failed"
 		call.Error = err.Error()
-		return nil, err
+		return nil, WrapAnalysisCallError(call, err)
 	}
 
 	if err := json.Unmarshal([]byte(textOutput), output); err != nil {
 		call.Status = "failed"
 		call.Error = fmt.Sprintf("decode structured output: %v", err)
-		return nil, fmt.Errorf("decode structured output: %w", err)
+		return nil, WrapAnalysisCallError(call, fmt.Errorf("decode structured output: %w", err))
 	}
 
 	structuredBytes, err := json.Marshal(output)
 	if err != nil {
 		call.Status = "failed"
 		call.Error = fmt.Sprintf("marshal structured output: %v", err)
-		return nil, fmt.Errorf("marshal structured output: %w", err)
+		return nil, WrapAnalysisCallError(call, fmt.Errorf("marshal structured output: %w", err))
 	}
 	if err := json.Unmarshal(structuredBytes, &call.StructuredOutput); err != nil {
 		call.Status = "failed"
 		call.Error = fmt.Sprintf("decode structured output map: %v", err)
-		return nil, fmt.Errorf("decode structured output map: %w", err)
+		return nil, WrapAnalysisCallError(call, fmt.Errorf("decode structured output map: %w", err))
 	}
 
 	return call, nil

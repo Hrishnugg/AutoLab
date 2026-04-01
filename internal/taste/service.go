@@ -32,24 +32,25 @@ type InternalConsistencyRunner interface {
 }
 
 type Service struct {
-	logger                 *slog.Logger
-	research               *research.Store
-	storage                *storage.LocalStore
-	analysisRegistry       *providers.AnalysisRegistry
+	logger                  *slog.Logger
+	research                *research.Store
+	storage                 *storage.LocalStore
+	analysisRegistry        *providers.AnalysisRegistry
 	defaultAnalysisProvider string
-	openalex               discoverysources.Source
-	cfg                    Config
+	openalex                discoverysources.Source
+	scheduler               Scheduler
+	cfg                     Config
 }
 
 type Config struct {
-	DefaultTopicShards                []string
-	BacktestSampleLimit               int
-	HighScoreThreshold                float64
-	HighConfidenceThreshold           float64
-	HighOutcomeThreshold              float64
-	ConvergenceWindowDays             int
-	ConvergenceMinMatches             int
-	InternalConsistencyWindowDays     int
+	DefaultTopicShards            []string
+	BacktestSampleLimit           int
+	HighScoreThreshold            float64
+	HighConfidenceThreshold       float64
+	HighOutcomeThreshold          float64
+	ConvergenceWindowDays         int
+	ConvergenceMinMatches         int
+	InternalConsistencyWindowDays int
 }
 
 type BacktestRequest struct {
@@ -86,12 +87,12 @@ type ConvergenceRequest struct {
 }
 
 type ConvergenceResult struct {
-	VersionID         string `json:"version_id"`
-	VersionName       string `json:"version_name"`
-	Scanned           int    `json:"scanned"`
-	Converged         int    `json:"converged"`
-	SnapshotID        string `json:"snapshot_id,omitempty"`
-	RollupSnapshotID  string `json:"rollup_snapshot_id,omitempty"`
+	VersionID        string `json:"version_id"`
+	VersionName      string `json:"version_name"`
+	Scanned          int    `json:"scanned"`
+	Converged        int    `json:"converged"`
+	SnapshotID       string `json:"snapshot_id,omitempty"`
+	RollupSnapshotID string `json:"rollup_snapshot_id,omitempty"`
 }
 
 type InternalConsistencyRequest struct {
@@ -102,14 +103,14 @@ type InternalConsistencyRequest struct {
 }
 
 type InternalConsistencyResult struct {
-	VersionID         string `json:"version_id"`
-	VersionName       string `json:"version_name"`
-	Scanned           int    `json:"scanned"`
-	Persisted         int    `json:"persisted"`
-	Hits              int    `json:"hits"`
-	Misses            int    `json:"misses"`
-	SnapshotID        string `json:"snapshot_id,omitempty"`
-	RollupSnapshotID  string `json:"rollup_snapshot_id,omitempty"`
+	VersionID        string `json:"version_id"`
+	VersionName      string `json:"version_name"`
+	Scanned          int    `json:"scanned"`
+	Persisted        int    `json:"persisted"`
+	Hits             int    `json:"hits"`
+	Misses           int    `json:"misses"`
+	SnapshotID       string `json:"snapshot_id,omitempty"`
+	RollupSnapshotID string `json:"rollup_snapshot_id,omitempty"`
 }
 
 type historicalPaper struct {
@@ -126,15 +127,15 @@ type historicalPaper struct {
 }
 
 type backtestExampleResult struct {
-	paper                 historicalPaper
-	assessment            providers.ScoutAssessment
-	predictedScoresJSON   json.RawMessage
+	paper                  historicalPaper
+	assessment             providers.ScoutAssessment
+	predictedScoresJSON    json.RawMessage
 	predictedDirectionJSON json.RawMessage
-	outcomeSnapshotJSON   json.RawMessage
-	outcomeScore          float64
-	label                 string
-	predictedTopDecile    bool
-	actualTopDecile       bool
+	outcomeSnapshotJSON    json.RawMessage
+	outcomeScore           float64
+	label                  string
+	predictedTopDecile     bool
+	actualTopDecile        bool
 }
 
 func NewService(
@@ -325,8 +326,8 @@ func (s *Service) RunConvergence(ctx context.Context, req ConvergenceRequest) (C
 	}
 
 	type topicStat struct {
-		Scanned    int `json:"scanned"`
-		Converged  int `json:"converged"`
+		Scanned   int `json:"scanned"`
+		Converged int `json:"converged"`
 	}
 	byTopic := make(map[string]*topicStat)
 	lagDays := make([]int, 0)
@@ -368,12 +369,12 @@ func (s *Service) RunConvergence(ctx context.Context, req ConvergenceRequest) (C
 		lagDays = append(lagDays, lag)
 
 		evidenceJSON := mustMarshal(map[string]any{
-			"topic_shard":        shard,
-			"direction_key":      candidate.DirectionKey,
-			"direction_summary":  candidate.DirectionSummary,
+			"topic_shard":               shard,
+			"direction_key":             candidate.DirectionKey,
+			"direction_summary":         candidate.DirectionSummary,
 			"matched_research_item_ids": matchedIDs,
-			"signal_strength":    signalStrength,
-			"match_count":        len(accepted),
+			"signal_strength":           signalStrength,
+			"match_count":               len(accepted),
 		})
 		if _, err := s.research.UpsertTasteConvergenceEvent(ctx, research.UpsertTasteConvergenceEventParams{
 			ResearchItemID:             candidate.ResearchItemID,
@@ -391,15 +392,15 @@ func (s *Service) RunConvergence(ctx context.Context, req ConvergenceRequest) (C
 	}
 
 	payloadJSON := mustMarshal(map[string]any{
-		"candidate_count":    result.Scanned,
-		"convergence_count":  result.Converged,
-		"convergence_rate":   ratio(result.Converged, result.Scanned),
-		"median_lag_days":    medianInt(lagDays),
-		"by_topic_shard":     byTopic,
-		"min_score":          minScore,
-		"min_confidence":     minConfidence,
-		"minimum_matches":    s.cfg.ConvergenceMinMatches,
-		"window_days":        sinceDays,
+		"candidate_count":   result.Scanned,
+		"convergence_count": result.Converged,
+		"convergence_rate":  ratio(result.Converged, result.Scanned),
+		"median_lag_days":   medianInt(lagDays),
+		"by_topic_shard":    byTopic,
+		"min_score":         minScore,
+		"min_confidence":    minConfidence,
+		"minimum_matches":   s.cfg.ConvergenceMinMatches,
+		"window_days":       sinceDays,
 	})
 
 	workflowRunID := jobs.WorkflowRunID(ctx)
@@ -478,15 +479,15 @@ func (s *Service) RunInternalConsistency(ctx context.Context, req InternalConsis
 	}
 
 	payloadJSON := mustMarshal(map[string]any{
-		"candidate_count":             result.Scanned,
-		"persisted_count":             result.Persisted,
-		"hit_count":                   result.Hits,
-		"miss_count":                  result.Misses,
-		"insufficient_outcome_count":  insufficient,
-		"hit_rate":                    ratio(result.Hits, result.Persisted),
-		"high_taste_threshold":        s.cfg.HighScoreThreshold,
-		"high_outcome_threshold":      s.cfg.HighOutcomeThreshold,
-		"window_days":                 sinceDays,
+		"candidate_count":            result.Scanned,
+		"persisted_count":            result.Persisted,
+		"hit_count":                  result.Hits,
+		"miss_count":                 result.Misses,
+		"insufficient_outcome_count": insufficient,
+		"hit_rate":                   ratio(result.Hits, result.Persisted),
+		"high_taste_threshold":       s.cfg.HighScoreThreshold,
+		"high_outcome_threshold":     s.cfg.HighOutcomeThreshold,
+		"window_days":                sinceDays,
 	})
 
 	workflowRunID := jobs.WorkflowRunID(ctx)
@@ -662,79 +663,23 @@ func (s *Service) buildHistoricalDataset(ctx context.Context, source string, top
 }
 
 func (s *Service) scoreHistoricalDataset(ctx context.Context, version research.TasteScoreVersion, papers []historicalPaper) ([]backtestExampleResult, map[string]any, error) {
-	provider, scoringConfig, err := s.resolveBacktestProvider(version)
+	outcomes := computeHistoricalOutcomeScores(papers)
+	assessments, metrics, err := s.scoreHistoricalDatasetDetailed(ctx, version, papers, outcomes)
 	if err != nil {
 		return nil, nil, err
 	}
-
-	outcomes := computeHistoricalOutcomeScores(papers)
-	examples := make([]backtestExampleResult, 0, len(papers))
-	for _, paper := range papers {
-		profileKey := "openalex__" + normalizeShard(paper.TopicShard)
-		assessment, err := provider.AnalyzeResearchItem(ctx, providers.ScoutAnalysisRequest{
-			ResearchItemID:  "historical::" + paper.ExternalID,
-			Source:          "openalex",
-			ScoutKey:        profileKey,
-			ScoutLabel:      "Historical " + strings.ReplaceAll(paper.TopicShard, "_", " "),
-			EvaluationMode:  "backtest",
-			HistoricalCutoff: paper.PublishedAt,
-			TopicShard:      paper.TopicShard,
-			DiscoveryQuery:  topicQuery(paper.TopicShard),
-			Title:           paper.Title,
-			Summary:         paper.Summary,
-			Domain:          "ai_ml",
-			CanonicalURL:    paper.CanonicalURL,
-			Tags:            paper.Tags,
-			HasPDFArtifact:  false,
-			HasFullText:     false,
-			SourceEvidence: []providers.SourceEvidence{{
-				Source:           "openalex",
-				TopicShard:       paper.TopicShard,
-				Query:            topicQuery(paper.TopicShard),
-				RankWithinSource: 1,
-				Title:            paper.Title,
-				Summary:          paper.Summary,
-				CanonicalURL:     paper.CanonicalURL,
-				Tags:             paper.Tags,
-			}},
-		})
-		if err != nil {
-			return nil, nil, fmt.Errorf("score historical paper %s: %w", paper.ExternalID, err)
-		}
-		directionKey, directionSummary := DeriveDirection(paper.TopicShard, paper.Title, paper.Summary, paper.Tags)
-		predictedScoresJSON := mustMarshal(map[string]any{
-			"final_score":          assessment.FinalScore,
-			"confidence":           assessment.Confidence,
-			"novelty_score":        assessment.NoveltyScore,
-			"bridging_score":       assessment.BridgingScore,
-			"tractability_score":   assessment.TractabilityScore,
-			"impact_score":         assessment.ImpactScore,
-			"community_score":      assessment.CommunityScore,
-			"strategic_fit_score":  assessment.StrategicFitScore,
-			"recommendation":       assessment.Recommendation,
-			"analysis_provider":    provider.Name(),
-			"scoring_config":       scoringConfig,
-		})
-		predictedDirectionJSON := mustMarshal(map[string]any{
-			"direction_key":          directionKey,
-			"direction_summary":      directionSummary,
-			"predicted_horizon_days": PredictedHorizonDays(assessment.FinalScore, assessment.Confidence),
-		})
-
-		outcome := outcomes[paper.CanonicalKey]
-		outcomeSnapshotJSON := mustMarshal(outcome)
+	examples := make([]backtestExampleResult, 0, len(assessments))
+	for _, item := range assessments {
 		examples = append(examples, backtestExampleResult{
-			paper:                  paper,
-			assessment:             assessment,
-			predictedScoresJSON:    predictedScoresJSON,
-			predictedDirectionJSON: predictedDirectionJSON,
-			outcomeSnapshotJSON:    outcomeSnapshotJSON,
-			outcomeScore:           floatValue(outcome["outcome_score"]),
+			paper:                  item.paper,
+			assessment:             item.assessment,
+			predictedScoresJSON:    item.predictedScoresJSON,
+			predictedDirectionJSON: item.predictedDirectionJSON,
+			outcomeSnapshotJSON:    item.outcomeSnapshotJSON,
+			outcomeScore:           item.outcomeScore,
 		})
 	}
-
 	annotateTopDeciles(examples)
-	metrics := summarizeBacktestMetrics(examples)
 	return examples, metrics, nil
 }
 
@@ -750,16 +695,16 @@ func (s *Service) buildBacktestReport(version research.TasteScoreVersion, run re
 		}
 	}
 	reportJSON := mustMarshal(map[string]any{
-		"version_id":       version.ID,
-		"version_name":     version.Name,
-		"backtest_run_id":  run.ID,
-		"summary_metrics":  metrics,
-		"false_positives":  falsePositives,
-		"false_negatives":  falseNegatives,
+		"version_id":      version.ID,
+		"version_name":    version.Name,
+		"backtest_run_id": run.ID,
+		"summary_metrics": metrics,
+		"false_positives": falsePositives,
+		"false_negatives": falseNegatives,
 		"suggested_changes": map[string]any{
-			"weight_adjustments":               suggestWeightAdjustments(metrics),
-			"threshold_changes":                suggestThresholdChanges(metrics),
-			"low_signal_topic_shards":          metrics["low_signal_topic_shards"],
+			"weight_adjustments":                suggestWeightAdjustments(metrics),
+			"threshold_changes":                 suggestThresholdChanges(metrics),
+			"low_signal_topic_shards":           metrics["low_signal_topic_shards"],
 			"confidence_miscalibration_warning": metrics["confidence_calibration_error"],
 		},
 	})
@@ -972,12 +917,21 @@ func computeHistoricalOutcomeScores(papers []historicalPaper) map[string]map[str
 			if len(scored) > 1 {
 				percentile = 1.0 - float64(rank)/float64(len(scored)-1)
 			}
-			outcomeScore := round3(0.65*percentile + 0.35*logNorm)
+			components := normalizeOutcomeComponents(
+				int(math.Round(cited)),
+				int(math.Round(floatValue(metadata["downloads"])+floatValue(metadata["likes"])+floatValue(metadata["stargazers_count"])+floatValue(metadata["forks_count"]))),
+				int(math.Round(floatValue(metadata["derivative_repo_count"]))),
+				int(math.Round(floatValue(metadata["derivative_model_count"]))),
+			)
+			influenceScore := round3(0.65*percentile + 0.35*logNorm)
+			outcomeScore := round3(clamp01(0.70*influenceScore + 0.20*components.AdoptionScore + 0.10*components.DerivativeSignal))
 			out[paper.CanonicalKey] = map[string]any{
 				"cited_by_count":      cited,
 				"citation_percentile": round3(percentile),
 				"log_citation_score":  round3(logNorm),
-				"derivative_signal":   0.0,
+				"influence_score":     influenceScore,
+				"adoption_score":      components.AdoptionScore,
+				"derivative_signal":   components.DerivativeSignal,
 				"outcome_score":       outcomeScore,
 				"publication_quarter": quarterLabel(paper.PublishedAt),
 				"topic_shard":         paper.TopicShard,
@@ -1010,13 +964,13 @@ func summarizeBacktestMetrics(examples []backtestExampleResult) map[string]any {
 	actualPositive := 0
 	relevance := make([]float64, 0, len(examples))
 	confBins := map[string]map[string]float64{
-		"0-25":  {"count": 0, "accuracy": 0},
-		"26-50": {"count": 0, "accuracy": 0},
-		"51-75": {"count": 0, "accuracy": 0},
+		"0-25":   {"count": 0, "accuracy": 0},
+		"26-50":  {"count": 0, "accuracy": 0},
+		"51-75":  {"count": 0, "accuracy": 0},
 		"76-100": {"count": 0, "accuracy": 0},
 	}
 	type shardStat struct {
-		SampleCount int `json:"sample_count"`
+		SampleCount   int `json:"sample_count"`
 		PositiveCount int `json:"positive_count"`
 	}
 	byShard := make(map[string]*shardStat)
@@ -1076,13 +1030,13 @@ func summarizeBacktestMetrics(examples []backtestExampleResult) map[string]any {
 	sort.Strings(lowSignalShards)
 
 	return map[string]any{
-		"precision_at_top_decile":      round3(ratio(truePositive, predictedPositive)),
-		"recall_at_top_decile":         round3(ratio(truePositive, actualPositive)),
-		"ndcg":                         round3(ndcg(predictedRelevance)),
+		"precision_at_top_decile":        round3(ratio(truePositive, predictedPositive)),
+		"recall_at_top_decile":           round3(ratio(truePositive, actualPositive)),
+		"ndcg":                           round3(ndcg(predictedRelevance)),
 		"score_decile_calibration_curve": buildDecileCurve(examples),
-		"confidence_calibration_error": round3(confidenceCalibrationError),
-		"example_count":                len(examples),
-		"low_signal_topic_shards":      lowSignalShards,
+		"confidence_calibration_error":   round3(confidenceCalibrationError),
+		"example_count":                  len(examples),
+		"low_signal_topic_shards":        lowSignalShards,
 	}
 }
 
@@ -1154,14 +1108,14 @@ func scoreInternalConsistencyCandidate(candidate research.InternalConsistencyCan
 		label = "hit"
 	}
 	return outcomeScore, map[string]any{
-		"taste_score":          candidate.FinalScore,
-		"taste_confidence":     candidate.Confidence,
-		"taste_high":           tasteHigh,
-		"outcome_high":         outcomeHigh,
-		"run_success":          runSuccess,
-		"report_published":     reportPublished,
+		"taste_score":               candidate.FinalScore,
+		"taste_confidence":          candidate.Confidence,
+		"taste_high":                tasteHigh,
+		"outcome_high":              outcomeHigh,
+		"run_success":               runSuccess,
+		"report_published":          reportPublished,
 		"normalized_primary_metric": normalizedMetric,
-		"experiment_status":    candidate.ExperimentStatus,
+		"experiment_status":         candidate.ExperimentStatus,
 	}, label
 }
 
@@ -1300,10 +1254,10 @@ func buildDecileCurve(examples []backtestExampleResult) []map[string]any {
 			scoreAvg += example.assessment.FinalScore
 		}
 		curve = append(curve, map[string]any{
-			"decile":            len(curve) + 1,
-			"average_score":     round3(scoreAvg / float64(len(chunk))),
-			"average_outcome":   round3(outcomeAvg / float64(len(chunk))),
-			"count":             len(chunk),
+			"decile":          len(curve) + 1,
+			"average_score":   round3(scoreAvg / float64(len(chunk))),
+			"average_outcome": round3(outcomeAvg / float64(len(chunk))),
+			"count":           len(chunk),
 		})
 	}
 	return curve

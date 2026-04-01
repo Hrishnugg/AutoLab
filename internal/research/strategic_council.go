@@ -11,41 +11,41 @@ import (
 )
 
 type StrategicCouncilSession struct {
-	ID                   string          `json:"id"`
-	SessionKind          string          `json:"session_kind"`
-	ScopeKind            string          `json:"scope_kind"`
-	ScopeRef             *string         `json:"scope_ref,omitempty"`
-	TriggerKind          string          `json:"trigger_kind"`
-	Status               string          `json:"status"`
-	CurrentRound         int             `json:"current_round"`
-	Summary              string          `json:"summary"`
-	EvidenceJSON         json.RawMessage `json:"evidence"`
-	FinalRecommendation  string          `json:"final_recommendation"`
-	ResolvedBy           string          `json:"resolved_by"`
+	ID                     string          `json:"id"`
+	SessionKind            string          `json:"session_kind"`
+	ScopeKind              string          `json:"scope_kind"`
+	ScopeRef               *string         `json:"scope_ref,omitempty"`
+	TriggerKind            string          `json:"trigger_kind"`
+	Status                 string          `json:"status"`
+	CurrentRound           int             `json:"current_round"`
+	Summary                string          `json:"summary"`
+	EvidenceJSON           json.RawMessage `json:"evidence"`
+	FinalRecommendation    string          `json:"final_recommendation"`
+	ResolvedBy             string          `json:"resolved_by"`
 	AutoAppliedActionsJSON json.RawMessage `json:"auto_applied_actions"`
-	HumanGateActionsJSON json.RawMessage `json:"human_gate_actions"`
-	CreatedAt            time.Time       `json:"created_at"`
-	UpdatedAt            time.Time       `json:"updated_at"`
-	FinishedAt           *time.Time      `json:"finished_at,omitempty"`
+	HumanGateActionsJSON   json.RawMessage `json:"human_gate_actions"`
+	CreatedAt              time.Time       `json:"created_at"`
+	UpdatedAt              time.Time       `json:"updated_at"`
+	FinishedAt             *time.Time      `json:"finished_at,omitempty"`
 }
 
 type StrategicCouncilVote struct {
-	ID                   string          `json:"id"`
-	SessionID            string          `json:"session_id"`
-	Round                int             `json:"round"`
-	SeatRole             string          `json:"seat_role"`
-	ModelProvider        string          `json:"model_provider"`
-	ModelName            string          `json:"model_name"`
-	PrimaryAxis          string          `json:"primary_axis"`
-	AxisScoresJSON       json.RawMessage `json:"axis_scores"`
-	Recommendation       string          `json:"recommendation"`
-	Confidence           float64         `json:"confidence"`
-	ReasoningJSON        json.RawMessage `json:"reasoning"`
-	HardVeto             bool            `json:"hard_veto"`
+	ID                    string          `json:"id"`
+	SessionID             string          `json:"session_id"`
+	Round                 int             `json:"round"`
+	SeatRole              string          `json:"seat_role"`
+	ModelProvider         string          `json:"model_provider"`
+	ModelName             string          `json:"model_name"`
+	PrimaryAxis           string          `json:"primary_axis"`
+	AxisScoresJSON        json.RawMessage `json:"axis_scores"`
+	Recommendation        string          `json:"recommendation"`
+	Confidence            float64         `json:"confidence"`
+	ReasoningJSON         json.RawMessage `json:"reasoning"`
+	HardVeto              bool            `json:"hard_veto"`
 	CrossAxisTensionsJSON json.RawMessage `json:"cross_axis_tensions"`
-	ActionProposalJSON   json.RawMessage `json:"action_proposal"`
-	LLMRunID             *string         `json:"llm_run_id,omitempty"`
-	CreatedAt            time.Time       `json:"created_at"`
+	ActionProposalJSON    json.RawMessage `json:"action_proposal"`
+	LLMRunID              *string         `json:"llm_run_id,omitempty"`
+	CreatedAt             time.Time       `json:"created_at"`
 }
 
 type ThreadAllocation struct {
@@ -83,52 +83,53 @@ type PortfolioPolicy struct {
 }
 
 type StrategicThreadCandidate struct {
-	ThreadID                string          `json:"thread_id"`
-	Slug                    string          `json:"slug"`
-	Title                   string          `json:"title"`
-	Goal                    string          `json:"goal"`
-	Status                  string          `json:"status"`
-	Domain                  string          `json:"domain"`
-	Priority                int             `json:"priority"`
-	CurrentManifestID       *string         `json:"current_manifest_id,omitempty"`
-	ManifestPayloadJSON     json.RawMessage `json:"manifest_payload"`
-	MetadataJSON            json.RawMessage `json:"metadata"`
-	ProposalCount           int             `json:"proposal_count"`
-	ApprovedProposalCount   int             `json:"approved_proposal_count"`
-	ActiveExperimentCount   int             `json:"active_experiment_count"`
-	SucceededRunCount       int             `json:"succeeded_run_count"`
-	FailedRunCount          int             `json:"failed_run_count"`
-	LatestReportSummary     string          `json:"latest_report_summary"`
-	LatestReportCreatedAt   *time.Time      `json:"latest_report_created_at,omitempty"`
-	Allocation              ThreadAllocation `json:"allocation"`
+	ThreadID              string             `json:"thread_id"`
+	Slug                  string             `json:"slug"`
+	Title                 string             `json:"title"`
+	Goal                  string             `json:"goal"`
+	Status                string             `json:"status"`
+	Domain                string             `json:"domain"`
+	Priority              int                `json:"priority"`
+	CurrentManifestID     *string            `json:"current_manifest_id,omitempty"`
+	ManifestPayloadJSON   json.RawMessage    `json:"manifest_payload"`
+	MetadataJSON          json.RawMessage    `json:"metadata"`
+	ProposalCount         int                `json:"proposal_count"`
+	ApprovedProposalCount int                `json:"approved_proposal_count"`
+	ActiveExperimentCount int                `json:"active_experiment_count"`
+	SucceededRunCount     int                `json:"succeeded_run_count"`
+	FailedRunCount        int                `json:"failed_run_count"`
+	LatestReportSummary   string             `json:"latest_report_summary"`
+	LatestReportCreatedAt *time.Time         `json:"latest_report_created_at,omitempty"`
+	Allocation            ThreadAllocation   `json:"allocation"`
+	TasteRollup           *ThreadTasteRollup `json:"taste_rollup,omitempty"`
 }
 
 type CreateStrategicCouncilSessionParams struct {
-	SessionKind           string
-	ScopeKind             string
-	ScopeRef              *string
-	TriggerKind           string
-	Status                string
-	Summary               string
-	EvidenceJSON          json.RawMessage
-	CurrentRound          int
-	FinalRecommendation   string
-	ResolvedBy            string
+	SessionKind            string
+	ScopeKind              string
+	ScopeRef               *string
+	TriggerKind            string
+	Status                 string
+	Summary                string
+	EvidenceJSON           json.RawMessage
+	CurrentRound           int
+	FinalRecommendation    string
+	ResolvedBy             string
 	AutoAppliedActionsJSON json.RawMessage
-	HumanGateActionsJSON  json.RawMessage
+	HumanGateActionsJSON   json.RawMessage
 }
 
 type UpdateStrategicCouncilSessionParams struct {
-	ID                    string
-	Status                string
-	Summary               string
-	EvidenceJSON          json.RawMessage
-	CurrentRound          int
-	FinalRecommendation   string
-	ResolvedBy            string
+	ID                     string
+	Status                 string
+	Summary                string
+	EvidenceJSON           json.RawMessage
+	CurrentRound           int
+	FinalRecommendation    string
+	ResolvedBy             string
 	AutoAppliedActionsJSON json.RawMessage
-	HumanGateActionsJSON  json.RawMessage
-	Finished              bool
+	HumanGateActionsJSON   json.RawMessage
+	Finished               bool
 }
 
 type UpsertStrategicCouncilVoteParams struct {
@@ -188,9 +189,9 @@ type ListStrategicThreadCandidatesParams struct {
 }
 
 type ResolveStrategicCouncilSessionParams struct {
-	SessionID string
-	Decision  string
-	Summary   string
+	SessionID  string
+	Decision   string
+	Summary    string
 	ResolvedBy string
 }
 
@@ -795,7 +796,18 @@ func (s *Store) ListStrategicThreadCandidates(ctx context.Context, params ListSt
 			COALESCE(ta.target_budget_cents, 0),
 			COALESCE(ta.max_parallel_experiments, 1),
 			CASE WHEN ta.decision_source_session_id IS NULL THEN NULL ELSE ta.decision_source_session_id::text END,
-			COALESCE(ta.rationale, '')
+			COALESCE(ta.rationale, ''),
+			CASE WHEN ttr.thread_id IS NULL THEN NULL ELSE ttr.version_id::text END,
+			CASE WHEN ttr.thread_id IS NULL THEN NULL ELSE tsv.name END,
+			CASE WHEN ttr.comparison_run_id IS NULL THEN NULL ELSE ttr.comparison_run_id::text END,
+			COALESCE(ttr.quality_score, 0),
+			COALESCE(ttr.calibration_confidence, 0),
+			COALESCE(ttr.outcome_momentum, 0),
+			COALESCE(ttr.evidence_breadth, 0),
+			COALESCE(ttr.allocation_hint, '{}'::jsonb),
+			COALESCE(ttr.payload, '{}'::jsonb),
+			ttr.created_at,
+			ttr.updated_at
 		FROM research_threads t
 		LEFT JOIN manifests m ON m.id = t.current_manifest_id
 		LEFT JOIN LATERAL (
@@ -814,6 +826,8 @@ func (s *Store) ListStrategicThreadCandidates(ctx context.Context, params ListSt
 			WHERE p.thread_id = t.id
 		) stats ON TRUE
 		LEFT JOIN thread_allocations ta ON ta.thread_id = t.id
+		LEFT JOIN taste_thread_rollups ttr ON ttr.thread_id = t.id
+		LEFT JOIN taste_score_versions tsv ON tsv.id = ttr.version_id
 		WHERE t.status IN ('active', 'paused', 'stalled')
 		  AND ($1 = '' OR t.id = $1::uuid)
 		ORDER BY COALESCE(ta.queue_priority, t.priority) DESC, t.updated_at DESC
@@ -827,6 +841,17 @@ func (s *Store) ListStrategicThreadCandidates(ctx context.Context, params ListSt
 	out := make([]StrategicThreadCandidate, 0)
 	for rows.Next() {
 		var item StrategicThreadCandidate
+		var rollupVersionID *string
+		var rollupVersionName *string
+		var rollupComparisonRunID *string
+		var rollupQualityScore float64
+		var rollupCalibrationConfidence float64
+		var rollupOutcomeMomentum float64
+		var rollupEvidenceBreadth float64
+		var rollupAllocationHint json.RawMessage
+		var rollupPayload json.RawMessage
+		var rollupCreatedAt *time.Time
+		var rollupUpdatedAt *time.Time
 		if err := rows.Scan(
 			&item.ThreadID,
 			&item.Slug,
@@ -852,10 +877,49 @@ func (s *Store) ListStrategicThreadCandidates(ctx context.Context, params ListSt
 			&item.Allocation.MaxParallelExperiments,
 			&item.Allocation.DecisionSourceSessionID,
 			&item.Allocation.Rationale,
+			&rollupVersionID,
+			&rollupVersionName,
+			&rollupComparisonRunID,
+			&rollupQualityScore,
+			&rollupCalibrationConfidence,
+			&rollupOutcomeMomentum,
+			&rollupEvidenceBreadth,
+			&rollupAllocationHint,
+			&rollupPayload,
+			&rollupCreatedAt,
+			&rollupUpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan strategic thread candidate: %w", err)
 		}
 		item.Allocation.ThreadID = item.ThreadID
+		if rollupVersionID != nil {
+			rollupVersionNameValue := ""
+			if rollupVersionName != nil {
+				rollupVersionNameValue = strings.TrimSpace(*rollupVersionName)
+			}
+			rollup := &ThreadTasteRollup{
+				ThreadID:              item.ThreadID,
+				ThreadSlug:            item.Slug,
+				ThreadTitle:           item.Title,
+				ThreadStatus:          item.Status,
+				VersionID:             *rollupVersionID,
+				VersionName:           rollupVersionNameValue,
+				ComparisonRunID:       rollupComparisonRunID,
+				QualityScore:          rollupQualityScore,
+				CalibrationConfidence: rollupCalibrationConfidence,
+				OutcomeMomentum:       rollupOutcomeMomentum,
+				EvidenceBreadth:       rollupEvidenceBreadth,
+				AllocationHintJSON:    rollupAllocationHint,
+				PayloadJSON:           rollupPayload,
+			}
+			if rollupCreatedAt != nil {
+				rollup.CreatedAt = *rollupCreatedAt
+			}
+			if rollupUpdatedAt != nil {
+				rollup.UpdatedAt = *rollupUpdatedAt
+			}
+			item.TasteRollup = rollup
+		}
 		out = append(out, item)
 	}
 	if err := rows.Err(); err != nil {

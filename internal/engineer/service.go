@@ -19,6 +19,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/research"
 	"github.com/Hrishnugg/AutoLab/internal/storage"
 	"github.com/Hrishnugg/AutoLab/internal/strategic"
+	"github.com/Hrishnugg/AutoLab/internal/taste"
 )
 
 type Dispatcher interface {
@@ -73,6 +74,7 @@ type Service struct {
 	refresher manifests.RefreshScheduler
 	strategic strategic.Scheduler
 	scheduler architect.Scheduler
+	taste     taste.Scheduler
 }
 
 func NewService(
@@ -119,6 +121,11 @@ func (s *Service) WithStrategicScheduler(scheduler strategic.Scheduler) *Service
 
 func (s *Service) WithArchitectScheduler(scheduler architect.Scheduler) *Service {
 	s.scheduler = scheduler
+	return s
+}
+
+func (s *Service) WithTasteScheduler(scheduler taste.Scheduler) *Service {
+	s.taste = scheduler
 	return s
 }
 
@@ -256,6 +263,14 @@ func (s *Service) Sync(ctx context.Context, req SyncRequest) (SyncResult, error)
 				return SyncResult{}, fmt.Errorf("schedule architect thread plan from engineer sync: %w", err)
 			}
 		}
+		if s.taste != nil && isTerminalRunStatus(status.Status) {
+			if err := s.taste.ScheduleRollupRefresh(ctx, taste.RollupRefreshRequest{
+				ThreadID: candidate.ThreadID,
+				Reason:   "experiment_transition",
+			}); err != nil {
+				return SyncResult{}, fmt.Errorf("schedule taste rollup refresh from engineer sync: %w", err)
+			}
+		}
 	}
 
 	return result, nil
@@ -304,6 +319,14 @@ func (s *Service) Cancel(ctx context.Context, experimentID string) error {
 	}
 	if s.refresher != nil {
 		if err := s.refresher.ScheduleProposalAndThread(ctx, detail.Experiment.ProposalID, detail.Experiment.ThreadID, "engineer_cancelled_run"); err != nil {
+			return err
+		}
+	}
+	if s.taste != nil {
+		if err := s.taste.ScheduleRollupRefresh(ctx, taste.RollupRefreshRequest{
+			ThreadID: detail.Experiment.ThreadID,
+			Reason:   "experiment_cancelled",
+		}); err != nil {
 			return err
 		}
 	}

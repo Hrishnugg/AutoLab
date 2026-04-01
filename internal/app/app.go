@@ -84,8 +84,11 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	var memoryEmbedder memory.Embedder
 	var memorySearcher memory.Searcher
 	var tasteBacktester taste.Backtester
+	var tasteComparator taste.Comparator
 	var tasteConvergenceRunner taste.ConvergenceRunner
 	var tasteInternalConsistencyRunner taste.InternalConsistencyRunner
+	var tasteOutcomeBackfiller taste.OutcomeBackfiller
+	var tasteRollupRefresher taste.RollupRefresher
 	var jobManager *jobs.Manager
 	backgroundJobs := make([]func(context.Context), 0)
 	if db != nil {
@@ -208,10 +211,13 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 				ConvergenceMinMatches:         cfg.TasteConvergenceMinMatches,
 				InternalConsistencyWindowDays: cfg.TasteInternalConsistencyDays,
 			},
-		)
+		).WithScheduler(tasteScheduler)
 		tasteBacktester = tasteService
+		tasteComparator = tasteService
 		tasteConvergenceRunner = tasteService
 		tasteInternalConsistencyRunner = tasteService
+		tasteOutcomeBackfiller = tasteService
+		tasteRollupRefresher = tasteService
 		manifestService := manifests.NewService(logger, researchStore, artifactStore, analysisProvider, memorySearcher)
 		manifestRebuilder = manifestService
 		manifestRefresher := manifests.NewPersistedRefresher(researchStore)
@@ -223,7 +229,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		architectRunner = architect.NewService(logger, researchStore, analysisProvider).WithManifestRefresher(manifestRefresher).WithStrategicScheduler(strategicScheduler).WithScheduler(architectScheduler).WithContextBuilder(manifestService)
 		reviewerRunner = reviewer.NewService(logger, researchStore, analysisProvider).WithManifestRefresher(manifestRefresher).WithContextBuilder(manifestService).WithArchitectScheduler(architectScheduler)
 		councilRunner = newCouncilService(logger, researchStore, cfg).WithManifestRefresher(manifestRefresher).WithContextBuilder(manifestService).WithArchitectScheduler(architectScheduler)
-		strategicRunner = newStrategicService(logger, researchStore, cfg).WithManifestRefresher(manifestRefresher).WithContextBuilder(manifestService)
+		strategicRunner = newStrategicService(logger, researchStore, cfg).WithManifestRefresher(manifestRefresher).WithContextBuilder(manifestService).WithTasteScheduler(tasteScheduler)
 		engineerService := engineer.NewService(logger, researchStore, providerRegistry, artifactStore, engineer.ServiceConfig{
 			WorkspacesDir:                cfg.WorkspacesDir,
 			DefaultProvider:              cfg.DefaultComputeProvider,
@@ -233,7 +239,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 			LocalPromotionMaxRuntime:     cfg.LocalPromotionMaxRuntime,
 			LocalPromotionMaxBudgetCents: cfg.LocalPromotionMaxBudgetCents,
 		})
-		engineerService = engineerService.WithManifestRefresher(manifestRefresher).WithStrategicScheduler(strategicScheduler).WithArchitectScheduler(architectScheduler)
+		engineerService = engineerService.WithManifestRefresher(manifestRefresher).WithStrategicScheduler(strategicScheduler).WithArchitectScheduler(architectScheduler).WithTasteScheduler(tasteScheduler)
 		engineerDispatcher = engineerService
 		engineerSyncer = engineerService
 		engineerReader = engineerService
@@ -390,6 +396,17 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 				return tasteBacktester.RunBacktest(ctx, request)
 			})
 		}
+		if tasteComparator != nil {
+			jobManager.Register("taste_compare", func(ctx context.Context, payload json.RawMessage) (any, error) {
+				var request taste.ComparisonRequest
+				if len(payload) > 0 {
+					if err := json.Unmarshal(payload, &request); err != nil {
+						return nil, err
+					}
+				}
+				return tasteComparator.RunComparison(ctx, request)
+			})
+		}
 		if tasteConvergenceRunner != nil {
 			jobManager.Register("taste_convergence", func(ctx context.Context, payload json.RawMessage) (any, error) {
 				var request taste.ConvergenceRequest
@@ -410,6 +427,28 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 					}
 				}
 				return tasteInternalConsistencyRunner.RunInternalConsistency(ctx, request)
+			})
+		}
+		if tasteOutcomeBackfiller != nil {
+			jobManager.Register("taste_outcome_backfill", func(ctx context.Context, payload json.RawMessage) (any, error) {
+				var request taste.OutcomeBackfillRequest
+				if len(payload) > 0 {
+					if err := json.Unmarshal(payload, &request); err != nil {
+						return nil, err
+					}
+				}
+				return tasteOutcomeBackfiller.RunOutcomeBackfill(ctx, request)
+			})
+		}
+		if tasteRollupRefresher != nil {
+			jobManager.Register("taste_rollup_refresh", func(ctx context.Context, payload json.RawMessage) (any, error) {
+				var request taste.RollupRefreshRequest
+				if len(payload) > 0 {
+					if err := json.Unmarshal(payload, &request); err != nil {
+						return nil, err
+					}
+				}
+				return tasteRollupRefresher.RefreshRollups(ctx, request)
 			})
 		}
 		backgroundJobs = append(backgroundJobs, jobManager.Run)
@@ -455,6 +494,22 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 								MinConfidence: cfg.TasteHighConfidenceThreshold,
 							}); err != nil && logger != nil && ctx.Err() == nil {
 								logger.Error("schedule daily taste convergence", "error", err)
+							}
+						}
+					}
+				})
+			}
+			if tasteOutcomeBackfiller != nil {
+				backgroundJobs = append(backgroundJobs, func(ctx context.Context) {
+					ticker := time.NewTicker(cfg.TasteOutcomeBackfillInterval)
+					defer ticker.Stop()
+					for {
+						select {
+						case <-ctx.Done():
+							return
+						case <-ticker.C:
+							if err := tasteScheduler.ScheduleOutcomeBackfill(ctx, taste.OutcomeBackfillRequest{}); err != nil && logger != nil && ctx.Err() == nil {
+								logger.Error("schedule daily taste outcome backfill", "error", err)
 							}
 						}
 					}

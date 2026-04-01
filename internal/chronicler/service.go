@@ -152,6 +152,12 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 			if err := s.tasteScheduler.ScheduleInternalConsistency(ctx, taste.InternalConsistencyRequest{SinceDays: 1}); err != nil {
 				return RunResult{}, fmt.Errorf("schedule taste internal consistency from chronicler: %w", err)
 			}
+			if err := s.tasteScheduler.ScheduleRollupRefresh(ctx, taste.RollupRefreshRequest{
+				ThreadID: candidate.ThreadID,
+				Reason:   "report_published",
+			}); err != nil {
+				return RunResult{}, fmt.Errorf("schedule taste rollup refresh from chronicler: %w", err)
+			}
 		}
 		if s.strategic != nil {
 			if err := s.strategic.ScheduleThreadReview(ctx, candidate.ThreadID, "report_published"); err != nil {
