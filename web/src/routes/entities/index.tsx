@@ -1,5 +1,5 @@
 import { useNavigate, useSearch } from '@tanstack/react-router';
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { fetchApi } from '@/lib/api-client';
 import { formatRelativeTime, truncateId } from '@/lib/format';
@@ -30,6 +30,7 @@ const STATUS_PILL: Record<string, string> = {
   stalled: 'bg-coral/10 text-coral',
   completed: 'bg-text-muted/10 text-text-muted',
   pending: 'bg-amber/10 text-amber',
+  council_required: 'bg-amber/10 text-amber',
   approved: 'bg-forest/10 text-forest',
   rejected: 'bg-coral/10 text-coral',
   under_review: 'bg-amber/10 text-amber',
@@ -41,16 +42,57 @@ function formatCents(cents: number): string {
   return `$${(cents / 100).toFixed(2)}`;
 }
 
+function formatStatusLabel(value: string): string {
+  return value
+    .split('_')
+    .filter(Boolean)
+    .map((token) => token.charAt(0).toUpperCase() + token.slice(1))
+    .join(' ');
+}
+
 export function EntityListsPage() {
   const search = useSearch({ from: '/entities' });
   const navigate = useNavigate();
   const tab = (search.tab as EntityTab) || 'threads';
+
+  const { data: threadsData, isLoading: threadsLoading } = useQuery({
+    queryKey: ['threads', 'list'],
+    queryFn: () => fetchApi<{ items: ThreadListItem[] }>('/api/v1/threads', { limit: 50 }),
+  });
+  const { data: proposalsData, isLoading: proposalsLoading } = useQuery({
+    queryKey: ['proposals', 'list'],
+    queryFn: () => fetchApi<{ items: ProposalListItem[] }>('/api/v1/proposals', { limit: 50 }),
+  });
+  const { data: experimentsData, isLoading: experimentsLoading } = useQuery({
+    queryKey: ['experiments', 'list', {}],
+    queryFn: () => fetchApi<{ items: ExperimentListItem[] }>('/api/v1/experiments', { limit: 50 }),
+  });
+  const { data: reportsData, isLoading: reportsLoading } = useQuery({
+    queryKey: ['reports', 'list'],
+    queryFn: () => fetchApi<{ items: ReportListItem[] }>('/api/v1/reports', { limit: 50 }),
+  });
+
+  const threads = threadsData?.items ?? [];
+  const proposals = proposalsData?.items ?? [];
+  const experiments = experimentsData?.items ?? [];
+  const reports = reportsData?.items ?? [];
 
   const setTab = useCallback(
     (t: EntityTab) => {
       navigate({ to: '/entities', search: { tab: t }, replace: true });
     },
     [navigate],
+  );
+
+  const summary = useMemo(
+    () => ({
+      activeThreads: threads.filter((item) => item.status === 'active').length,
+      heldThreads: threads.filter((item) => item.allocation.dispatch_policy === 'hold').length,
+      councilProposals: proposals.filter((item) => item.status === 'council_required').length,
+      successfulExperiments: experiments.filter((item) => item.latest_run_status === 'succeeded').length,
+      publishedReports: reports.filter((item) => item.status === 'published').length,
+    }),
+    [threads, proposals, experiments, reports],
   );
 
   return (
@@ -63,6 +105,16 @@ export function EntityListsPage() {
         <h1 className="font-editorial text-[44px] font-light leading-tight text-text-primary">
           Threads & Proposals
         </h1>
+        <p className="font-body text-sm text-text-secondary mt-3 max-w-[660px] leading-relaxed">
+          Portfolio inventory across active threads, proposals awaiting governance, experiments in flight, and the reports they produce.
+        </p>
+      </div>
+
+      <div className="grid grid-cols-4 gap-4 mb-6">
+        <SummaryCard label="Active Threads" value={summary.activeThreads} tone="forest" detail={`${summary.heldThreads} held`} />
+        <SummaryCard label="Council Queue" value={summary.councilProposals} tone="amber" detail="proposals awaiting decision" />
+        <SummaryCard label="Successful Runs" value={summary.successfulExperiments} tone="forest" detail="latest experiment outcomes" />
+        <SummaryCard label="Published Reports" value={summary.publishedReports} tone="forest" detail="available report artifacts" />
       </div>
 
       {/* Tab pills */}
@@ -81,22 +133,24 @@ export function EntityListsPage() {
       </div>
 
       {/* Tab content */}
-      {tab === 'threads' && <ThreadsTab />}
-      {tab === 'proposals' && <ProposalsTab />}
-      {tab === 'experiments' && <ExperimentsTab />}
-      {tab === 'reports' && <ReportsTab />}
+      {tab === 'threads' && <ThreadsTab items={threads} isLoading={threadsLoading} />}
+      {tab === 'proposals' && <ProposalsTab items={proposals} isLoading={proposalsLoading} />}
+      {tab === 'experiments' && <ExperimentsTab items={experiments} isLoading={experimentsLoading} />}
+      {tab === 'reports' && <ReportsTab items={reports} isLoading={reportsLoading} />}
     </div>
   );
 }
 
 /* ── Threads Tab ── */
 
-function ThreadsTab() {
-  const { data, isLoading } = useQuery({
-    queryKey: ['threads', 'list'],
-    queryFn: () => fetchApi<{ items: ThreadListItem[] }>('/api/v1/threads', { limit: 50 }),
-  });
-  const items = data?.items ?? [];
+function ThreadsTab({
+  items,
+  isLoading,
+}: {
+  items: ThreadListItem[];
+  isLoading: boolean;
+}) {
+  const navigate = useNavigate();
 
   if (isLoading) return <Loading />;
   if (items.length === 0) return <div className="glass-panel p-1"><EmptyState message="No threads found" /></div>;
@@ -118,14 +172,22 @@ function ThreadsTab() {
         </thead>
         <tbody>
           {items.map((t) => (
-            <tr key={t.id} className="border-b border-white/20 hover:bg-white/30 transition-colors">
+            <tr
+              key={t.id}
+              onClick={() => navigate({ to: '/threads/$threadId', params: { threadId: t.id } })}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') navigate({ to: '/threads/$threadId', params: { threadId: t.id } });
+              }}
+              tabIndex={0}
+              className="border-b border-white/20 hover:bg-white/30 transition-colors cursor-pointer focus:outline-none focus:bg-white/25"
+            >
               <td className="px-4 py-3">
                 <p className="font-body text-sm font-medium text-text-primary">{t.slug}</p>
                 <p className="font-body text-xs text-text-muted">{t.title}</p>
               </td>
               <td className="px-4 py-3">
                 <span className={`inline-block px-2.5 py-0.5 rounded-md font-body text-[11px] font-medium ${STATUS_PILL[t.status] ?? 'bg-white/40 text-text-secondary'}`}>
-                  {t.status}
+                  {formatStatusLabel(t.status)}
                 </span>
               </td>
               <td className="px-4 py-3">
@@ -150,12 +212,14 @@ function ThreadsTab() {
 
 /* ── Proposals Tab ── */
 
-function ProposalsTab() {
-  const { data, isLoading } = useQuery({
-    queryKey: ['proposals', 'list'],
-    queryFn: () => fetchApi<{ items: ProposalListItem[] }>('/api/v1/proposals', { limit: 50 }),
-  });
-  const items = data?.items ?? [];
+function ProposalsTab({
+  items,
+  isLoading,
+}: {
+  items: ProposalListItem[];
+  isLoading: boolean;
+}) {
+  const navigate = useNavigate();
 
   if (isLoading) return <Loading />;
   if (items.length === 0) return <div className="glass-panel p-1"><EmptyState message="No proposals found" /></div>;
@@ -173,14 +237,22 @@ function ProposalsTab() {
         </thead>
         <tbody>
           {items.map((p) => (
-            <tr key={p.id} className="border-b border-white/20 hover:bg-white/30 transition-colors">
+            <tr
+              key={p.id}
+              onClick={() => navigate({ to: '/proposals/$proposalId', params: { proposalId: p.id } })}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') navigate({ to: '/proposals/$proposalId', params: { proposalId: p.id } });
+              }}
+              tabIndex={0}
+              className="border-b border-white/20 hover:bg-white/30 transition-colors cursor-pointer focus:outline-none focus:bg-white/25"
+            >
               <td className="px-4 py-3">
                 <p className="font-body text-sm text-text-primary">{p.title}</p>
                 <p className="font-data text-[10px] text-text-muted">{truncateId(p.id)}</p>
               </td>
               <td className="px-4 py-3">
                 <span className={`inline-block px-2.5 py-0.5 rounded-md font-body text-[11px] font-medium ${STATUS_PILL[p.status] ?? 'bg-white/40 text-text-secondary'}`}>
-                  {p.status}
+                  {formatStatusLabel(p.status)}
                 </span>
               </td>
               <td className="px-4 py-3 text-right font-data text-xs text-text-secondary">{p.review_count}</td>
@@ -195,13 +267,14 @@ function ProposalsTab() {
 
 /* ── Experiments Tab ── */
 
-function ExperimentsTab() {
+function ExperimentsTab({
+  items,
+  isLoading,
+}: {
+  items: ExperimentListItem[];
+  isLoading: boolean;
+}) {
   const navigate = useNavigate();
-  const { data, isLoading } = useQuery({
-    queryKey: ['experiments', 'list', {}],
-    queryFn: () => fetchApi<{ items: ExperimentListItem[] }>('/api/v1/experiments', { limit: 50 }),
-  });
-  const items = data?.items ?? [];
 
   if (isLoading) return <Loading />;
   if (items.length === 0) return <div className="glass-panel p-1"><EmptyState message="No experiments found" /></div>;
@@ -229,7 +302,7 @@ function ExperimentsTab() {
               <td className="px-4 py-3"><StatusDot status={(exp.status || 'queued') as JobStatus} /></td>
               <td className="px-4 py-3 font-body text-sm text-text-primary">{exp.name}</td>
               <td className="px-4 py-3 font-body text-xs text-text-secondary">{exp.provider_name}</td>
-              <td className="px-4 py-3 font-body text-xs text-text-secondary">{exp.latest_run_status || '—'}</td>
+              <td className="px-4 py-3 font-body text-xs text-text-secondary">{exp.latest_run_status ? formatStatusLabel(exp.latest_run_status) : '—'}</td>
               <td className="px-4 py-3 text-right font-body text-xs text-text-muted">{formatRelativeTime(exp.updated_at)}</td>
             </tr>
           ))}
@@ -241,12 +314,13 @@ function ExperimentsTab() {
 
 /* ── Reports Tab ── */
 
-function ReportsTab() {
-  const { data, isLoading } = useQuery({
-    queryKey: ['reports', 'list'],
-    queryFn: () => fetchApi<{ items: ReportListItem[] }>('/api/v1/reports', { limit: 50 }),
-  });
-  const items = data?.items ?? [];
+function ReportsTab({
+  items,
+  isLoading,
+}: {
+  items: ReportListItem[];
+  isLoading: boolean;
+}) {
 
   if (isLoading) return <Loading />;
   if (items.length === 0) return <div className="glass-panel p-1"><EmptyState message="No reports found" /></div>;
@@ -270,7 +344,7 @@ function ReportsTab() {
               </td>
               <td className="px-4 py-3">
                 <span className={`inline-block px-2.5 py-0.5 rounded-md font-body text-[11px] font-medium ${STATUS_PILL[r.status] ?? 'bg-white/40 text-text-secondary'}`}>
-                  {r.status}
+                  {formatStatusLabel(r.status)}
                 </span>
               </td>
               <td className="px-4 py-3 text-right font-body text-xs text-text-muted">{formatRelativeTime(r.created_at)}</td>
@@ -286,6 +360,32 @@ function Loading() {
   return (
     <div className="py-16 text-center">
       <p className="font-body text-sm text-text-muted">Loading...</p>
+    </div>
+  );
+}
+
+function SummaryCard({
+  label,
+  value,
+  tone,
+  detail,
+}: {
+  label: string;
+  value: number;
+  tone: 'forest' | 'amber';
+  detail: string;
+}) {
+  const toneClass = tone === 'amber' ? 'text-amber' : 'text-forest';
+
+  return (
+    <div className="glass-card px-5 py-4">
+      <p className={`font-editorial text-[30px] font-light leading-none ${toneClass}`}>
+        {value.toLocaleString()}
+      </p>
+      <p className="font-body text-[10px] font-medium uppercase tracking-[0.06em] text-text-secondary mt-2">
+        {label}
+      </p>
+      <p className="font-body text-[11px] text-text-muted mt-1">{detail}</p>
     </div>
   );
 }

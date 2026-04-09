@@ -10,32 +10,46 @@ import type {
   TasteInternalConsistencyEvent,
 } from '@/types/taste';
 
-const DIMENSIONS = [
-  'novelty', 'bridging', 'tractability', 'impact',
-  'community', 'strategic_fit', 'final_score', 'confidence',
-];
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  return value as Record<string, unknown>;
+}
 
-const DIMENSION_LABELS: Record<string, string> = {
-  novelty: 'Novelty',
-  bridging: 'Bridging',
-  tractability: 'Tractability',
-  impact: 'Impact',
-  community: 'Community',
-  strategic_fit: 'Strategic Fit',
-  final_score: 'Final Score',
-  confidence: 'Confidence',
-};
+function readNumber(record: Record<string, unknown> | null, key: string): number | null {
+  const value = record?.[key];
+  return typeof value === 'number' ? value : null;
+}
 
-const DIMENSION_COLORS: Record<string, string> = {
-  novelty: 'border-forest',
-  bridging: 'border-amber',
-  tractability: 'border-forest',
-  impact: 'border-forest',
-  community: 'border-amber',
-  strategic_fit: 'border-forest',
-  final_score: 'border-text-primary',
-  confidence: 'border-amber',
-};
+function readString(record: Record<string, unknown> | null, key: string): string | null {
+  const value = record?.[key];
+  return typeof value === 'string' ? value : null;
+}
+
+function readRecordArray(record: Record<string, unknown> | null, key: string): Record<string, unknown>[] {
+  const value = record?.[key];
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((item) => asRecord(item))
+    .filter((item): item is Record<string, unknown> => !!item);
+}
+
+function formatPercent(value: number | null | undefined, digits = 0): string {
+  if (value == null || Number.isNaN(value)) return '—';
+  const scaled = value <= 1 ? value * 100 : value;
+  return `${scaled.toFixed(digits)}%`;
+}
+
+function formatSignedPercent(value: number | null | undefined, digits = 0): string {
+  if (value == null || Number.isNaN(value)) return '—';
+  const scaled = value <= 1 && value >= -1 ? value * 100 : value;
+  const prefix = scaled > 0 ? '+' : '';
+  return `${prefix}${scaled.toFixed(digits)}%`;
+}
+
+function formatCents(cents: number | null | undefined): string {
+  if (cents == null || Number.isNaN(cents)) return '—';
+  return `$${(cents / 100).toFixed(2)}`;
+}
 
 export function TasteAnalyticsPage() {
   // Diagnostics (includes latest metrics)
@@ -68,100 +82,103 @@ export function TasteAnalyticsPage() {
 
   // Derive headline stats
   const latestBacktest = backtests.find((b) => b.status === 'succeeded');
-  const hitRate = latestBacktest?.summary_metrics
-    ? (latestBacktest.summary_metrics as Record<string, number>).hit_rate
-    : null;
-
-  const convergedCount = convergence.length;
   const hits = consistency.filter((c) => c.label === 'hit').length;
   const misses = consistency.filter((c) => c.label === 'miss').length;
 
-  // Extract dimension scores from diagnostics metrics
-  const dimensionScores = useMemo(() => {
-    if (!diagData?.latest_metrics) return {};
-    const scores: Record<string, number> = {};
-    for (const [kind, snapshot] of Object.entries(diagData.latest_metrics)) {
-      const payload = snapshot.payload as Record<string, number> | undefined;
-      if (payload?.mean !== undefined) {
-        scores[kind] = Math.round(payload.mean * 100) / 100;
-      } else if (payload?.value !== undefined) {
-        scores[kind] = Math.round(payload.value * 100) / 100;
-      }
-    }
-    return scores;
+  const snapshot = useMemo(() => {
+    const latestComparison = asRecord(diagData?.latest_comparison);
+    const comparisonSummary = asRecord(latestComparison?.summary_metrics);
+    const comparisonDelta = asRecord(comparisonSummary?.delta);
+    const backtestPayload = asRecord(diagData?.latest_metrics?.backtest?.payload);
+    const convergencePayload = asRecord(diagData?.latest_metrics?.convergence?.payload);
+    const portfolioPayload = asRecord(diagData?.latest_metrics?.portfolio?.payload);
+    const topThreads = readRecordArray(portfolioPayload, 'top_threads');
+
+    return {
+      versionName: diagData?.version_name ?? '—',
+      baselineName: readString(latestComparison, 'baseline_version_name'),
+      candidateName: readString(latestComparison, 'candidate_version_name'),
+      precisionTopDecile: readNumber(backtestPayload, 'precision_at_top_decile'),
+      calibrationError: readNumber(backtestPayload, 'confidence_calibration_error'),
+      averageQualityScore: readNumber(portfolioPayload, 'average_quality_score'),
+      humanGateThreadCount: readNumber(portfolioPayload, 'human_gate_thread_count'),
+      convergenceRate: readNumber(convergencePayload, 'convergence_rate'),
+      convergenceCount: readNumber(convergencePayload, 'convergence_count'),
+      scoreDelta: readNumber(comparisonDelta, 'score_delta'),
+      confidenceDelta: readNumber(comparisonDelta, 'confidence_delta'),
+      topThreads,
+    };
   }, [diagData]);
 
   return (
     <div className="pb-12">
-      {/* ── Headline Metrics ── */}
       <div className="mb-8">
-        <SectionLabel>Taste Calibration</SectionLabel>
-        <div className="grid grid-cols-3 gap-5 mt-3">
-          {/* Latest Backtest */}
-          <div className="glass-panel p-6">
-            <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-2">
-              Latest Backtest
-            </p>
-            <div className="flex items-baseline gap-2 mb-1">
-              <span className="font-editorial text-[44px] font-light text-text-primary leading-none">
-                {hitRate != null ? `${Math.round(hitRate * 100)}%` : '—'}
-              </span>
-              <span className="font-body text-base text-text-secondary">hit rate</span>
-            </div>
-            <p className="font-body text-[11px] text-text-muted">
-              {latestBacktest ? `n=${latestBacktest.sample_limit} ${latestBacktest.version_name}` : 'no backtests'}
+        <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-2">
+          Taste Calibration
+        </p>
+        <div className="flex flex-wrap items-end gap-6">
+          <div>
+            <h1 className="font-editorial text-[44px] font-light leading-tight text-text-primary">
+              {snapshot.versionName}
+            </h1>
+            <p className="font-body text-sm text-text-secondary mt-3 max-w-[660px] leading-relaxed">
+              Calibration, comparison deltas, and portfolio guidance for the active taste model version.
             </p>
           </div>
+          <MetricCard label="Top-Decile Precision" value={formatPercent(snapshot.precisionTopDecile)} tone="forest" detail="from latest backtest" />
+          <MetricCard label="Calibration Error" value={snapshot.calibrationError != null ? snapshot.calibrationError.toFixed(2) : '—'} tone="amber" detail="lower is better" />
+          <MetricCard label="Human-Gate Threads" value={snapshot.humanGateThreadCount?.toFixed(0) ?? '—'} tone="coral" detail="portfolio recommendations" />
+        </div>
+      </div>
 
-          {/* Convergence */}
-          <div className="glass-panel p-6">
-            <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-2">
-              Convergence
-            </p>
-            <div className="flex items-baseline gap-2 mb-1">
-              <span className="font-editorial text-[44px] font-light text-text-primary leading-none">
-                {convergedCount}
-              </span>
-              <span className="font-body text-base text-text-secondary">converged signals</span>
-            </div>
-            <p className="font-body text-[11px] text-text-muted">
-              {convergence[0] ? `last ${convergence[0].lag_days}d window` : ''}
-            </p>
+      <SectionLabel>Portfolio Snapshot</SectionLabel>
+      <div className="grid grid-cols-[1.1fr_0.9fr] gap-5 mt-3 mb-8">
+        <div className="glass-panel p-6">
+          <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-3">
+            Active Comparison
+          </p>
+          <div className="flex items-baseline gap-3 mb-3">
+            <span className="font-editorial text-[30px] font-light text-text-primary">
+              {snapshot.baselineName ?? '—'}
+            </span>
+            <span className="font-body text-sm text-text-muted">vs</span>
+            <span className="font-editorial text-[30px] font-light text-forest">
+              {snapshot.candidateName ?? '—'}
+            </span>
           </div>
+          <div className="grid grid-cols-3 gap-4">
+            <SignalCard label="Score Delta" value={formatSignedPercent(snapshot.scoreDelta, 0)} />
+            <SignalCard label="Confidence Delta" value={formatSignedPercent(snapshot.confidenceDelta, 0)} />
+            <SignalCard label="Convergence Rate" value={formatPercent(snapshot.convergenceRate)} />
+          </div>
+        </div>
 
-          {/* Consistency */}
-          <div className="glass-panel p-6">
-            <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-2">
-              Consistency
-            </p>
-            <div className="flex items-baseline gap-1 mb-1">
-              <span className="font-editorial text-[44px] font-light text-forest leading-none">{hits}</span>
-              <span className="font-editorial text-[28px] font-light text-text-muted leading-none">/</span>
-              <span className="font-editorial text-[44px] font-light text-coral leading-none">{misses}</span>
-            </div>
-            <p className="font-body text-[11px] text-text-muted">hits / misses · 180d</p>
+        <div className="glass-panel p-6">
+          <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-3">
+            Recommended Shifts
+          </p>
+          <div className="space-y-3">
+            {snapshot.topThreads.slice(0, 3).map((thread, index) => {
+              const allocationHint = asRecord(thread.allocation_hint);
+              return (
+                <div key={`${readString(thread, 'thread_slug') ?? 'thread'}-${index}`} className="glass-card p-4">
+                  <p className="font-body text-sm text-text-primary leading-snug">
+                    {readString(thread, 'thread_title') ?? readString(thread, 'thread_slug') ?? 'Thread'}
+                  </p>
+                  <div className="flex items-center gap-3 mt-2 text-[11px] text-text-muted font-body">
+                    <span>quality {formatPercent(readNumber(thread, 'quality_score'))}</span>
+                    <span>budget {formatCents(readNumber(allocationHint, 'recommended_target_budget_cents'))}</span>
+                    <span>{readString(allocationHint, 'suggested_portfolio_tier') ?? '—'}</span>
+                  </div>
+                </div>
+              );
+            })}
+            {snapshot.topThreads.length === 0 && <EmptyState message="No portfolio recommendations" />}
           </div>
         </div>
       </div>
 
-      {/* ── Scoring Dimensions ── */}
-      <SectionLabel>Scoring Dimensions</SectionLabel>
-      <div className="glass-panel p-6 mt-3 mb-8">
-        <div className="grid grid-cols-4 gap-4">
-          {DIMENSIONS.map((dim) => (
-            <div key={dim} className={`glass-card p-4 border-b-2 ${DIMENSION_COLORS[dim] ?? 'border-text-muted'}`}>
-              <p className="font-body text-xs text-text-secondary mb-1">{DIMENSION_LABELS[dim] ?? dim}</p>
-              <p className="font-editorial text-[22px] font-light text-text-primary">
-                {dimensionScores[dim] ?? '—'}
-              </p>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* ── Backtest History + Consistency Tracking ── */}
       <div className="flex gap-5">
-        {/* Backtest History */}
         <div className="flex-1 min-w-0">
           <SectionLabel>Backtest History</SectionLabel>
           <div className="glass-panel p-1 mt-3">
@@ -204,40 +221,34 @@ export function TasteAnalyticsPage() {
           </div>
         </div>
 
-        {/* Consistency Tracking */}
         <div className="flex-1 min-w-0">
-          <SectionLabel>Consistency Tracking</SectionLabel>
-          <div className="glass-panel p-1 mt-3">
-            {consistency.length === 0 ? (
-              <EmptyState message="No consistency events" />
-            ) : (
-              <table className="w-full">
-                <thead>
-                  <tr className="border-b border-white/30">
-                    <th className="px-4 py-3 text-left font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary w-[60px]">Label</th>
-                    <th className="px-4 py-3 text-left font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary">Item</th>
-                    <th className="px-4 py-3 text-right font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary w-[60px]">Score</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {consistency.map((c) => (
-                    <tr key={c.id} className="border-b border-white/20">
-                      <td className="px-4 py-3">
-                        <span className={`inline-block px-2 py-0.5 rounded-md font-body text-[10px] font-medium ${c.label === 'hit' ? 'bg-forest/10 text-forest' : 'bg-coral/10 text-coral'}`}>
-                          {c.label}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 font-body text-sm text-text-primary">
-                        {c.research_item_id.slice(0, 12)}...
-                      </td>
-                      <td className="px-4 py-3 text-right font-data text-xs text-text-primary">
-                        {c.outcome_score.toFixed(2)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
+          <SectionLabel>Latest Calibration Read</SectionLabel>
+          <div className="glass-panel p-6 mt-3">
+            <div className="grid grid-cols-2 gap-4">
+              <SignalCard label="Hits" value={String(hits)} />
+              <SignalCard label="Misses" value={String(misses)} />
+              <SignalCard label="Average Quality" value={formatPercent(snapshot.averageQualityScore)} />
+              <SignalCard label="Converged Signals" value={snapshot.convergenceCount?.toFixed(0) ?? String(convergence.length)} />
+            </div>
+            <div className="border-t border-white/20 mt-5 pt-5">
+              <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-3">
+                Latest Comparison Outcome
+              </p>
+              <div className="flex items-baseline gap-3 mb-2">
+                <span className="font-editorial text-[22px] font-light text-text-primary">
+                  {snapshot.baselineName ?? '—'}
+                </span>
+                <span className="font-body text-xs text-text-muted">→</span>
+                <span className="font-editorial text-[22px] font-light text-forest">
+                  {snapshot.candidateName ?? '—'}
+                </span>
+              </div>
+              <p className="font-body text-sm text-text-secondary leading-relaxed">
+                {latestBacktest
+                  ? `Latest backtest used ${latestBacktest.sample_limit} examples and is anchored to ${latestBacktest.version_name}.`
+                  : 'No completed backtest run is available yet.'}
+              </p>
+            </div>
           </div>
         </div>
       </div>
@@ -250,5 +261,43 @@ function SectionLabel({ children }: { children: React.ReactNode }) {
     <h2 className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary">
       {children}
     </h2>
+  );
+}
+
+function MetricCard({
+  label,
+  value,
+  tone,
+  detail,
+}: {
+  label: string;
+  value: string;
+  tone: 'forest' | 'amber' | 'coral';
+  detail: string;
+}) {
+  const toneClass =
+    tone === 'coral' ? 'text-coral' : tone === 'amber' ? 'text-amber' : 'text-forest';
+
+  return (
+    <div className="glass-card px-5 py-4 min-w-[160px]">
+      <p className={`font-editorial text-[28px] font-light leading-none ${toneClass}`}>{value}</p>
+      <p className="font-body text-[10px] font-medium uppercase tracking-[0.06em] text-text-secondary mt-2">
+        {label}
+      </p>
+      <p className="font-body text-[11px] text-text-muted mt-1">{detail}</p>
+    </div>
+  );
+}
+
+function SignalCard({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="glass-card p-4">
+      <p className="font-body text-[10px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-2">
+        {label}
+      </p>
+      <p className="font-editorial text-[22px] font-light text-text-primary leading-none">
+        {value}
+      </p>
+    </div>
   );
 }
