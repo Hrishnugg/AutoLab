@@ -148,9 +148,9 @@ export function PipelineDashboardPage() {
         </div>
 
         {summaryCards.length > 0 && (
-          <div className="grid gap-3 sm:grid-cols-3 xl:w-[636px]">
+          <div className="grid gap-3 sm:grid-cols-3 xl:w-[602px] xl:self-start">
             {summaryCards.map((card) => (
-              <div key={card.label} className="rounded-2xl border border-white/60 bg-white/44 px-5 py-5 backdrop-blur-xl">
+              <div key={card.label} className="rounded-2xl border border-white/60 bg-white/44 px-5 py-4 backdrop-blur-xl">
                 <p className="mb-2 font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary">
                   {card.label}
                 </p>
@@ -237,7 +237,7 @@ export function PipelineDashboardPage() {
                     {experiment.provider_name}
                   </span>
                   <span className={`shrink-0 font-body text-[11px] leading-[14px] ${getRunStatusTextClass(experiment.latest_run_status)}`}>
-                    {experiment.latest_run_status || 'queued'}
+                    {(experiment.latest_run_status || 'queued').toLowerCase()}
                   </span>
                   <span className="shrink-0 font-data text-[11px] leading-[14px] text-[#4A4A4A]">
                     {formatDashboardCost(experimentCostById.get(experiment.id))}
@@ -258,8 +258,8 @@ export function PipelineDashboardPage() {
             <div className="space-y-0">
               {reports.map((report) => (
                 <div key={report.id} className="border-b border-white/20 py-3 last:border-0">
-                  <h3 className="mb-1 truncate font-editorial text-[15px] font-light leading-[18px] text-text-primary">
-                    {formatReportTitle(report.title)}
+                  <h3 className="mb-1 line-clamp-2 font-editorial text-[15px] font-light leading-[18px] text-text-primary">
+                    {formatCompactReportTitle(report.title)}
                   </h3>
                   <div className="flex items-center gap-2 font-body text-[11px] leading-3 text-[#7A7A7A]">
                     <span className="max-w-[220px] truncate">{formatReportMetaTag(threadSlugById.get(report.thread_id), report.title)}</span>
@@ -308,6 +308,10 @@ function formatCompactExperimentName(name: string): string {
 
 function formatReportTitle(title: string): string {
   return title.replace(/^Report:\s*/i, '').replace(/^Experiment:\s*/i, '');
+}
+
+function formatCompactReportTitle(title: string): string {
+  return formatReportTitle(title).replace(/^Reproduce and (stress-test|extend):\s*/i, '');
 }
 
 function getReportTag(title: string): string {

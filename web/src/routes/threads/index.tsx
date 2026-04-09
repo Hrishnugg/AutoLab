@@ -1,6 +1,7 @@
 import { Link, useParams } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import { fetchApi } from '@/lib/api-client';
+import { formatRelativeTime } from '@/lib/format';
 import type { ManifestRecord } from '@/types/manifest';
 
 interface ThreadDetailResponse {
@@ -23,7 +24,21 @@ interface ThreadDetailResponse {
       target_budget_cents: number;
     } | null;
     latest_proposal?: { id: string; title: string; status: string; revision_number: number } | null;
-    latest_experiment?: { id: string; name: string; status: string; cost_cents: number } | null;
+    latest_experiment?: {
+      id?: string;
+      name?: string;
+      status?: string;
+      cost_cents?: number;
+      experiment?: {
+        ID?: string;
+        Name?: string;
+        Status?: string;
+      };
+      runs?: Array<{
+        cost_cents?: number;
+        CostCents?: number;
+      }>;
+    } | null;
     latest_report?: { id: string; title: string; summary: string; status: string; created_at: string } | null;
     active_program?: {
       plan?: {
@@ -86,6 +101,67 @@ function compactTitle(value: string | null | undefined): string {
   return value.replace(/^Thread:\s*/i, '').trim();
 }
 
+function compactCardTitle(value: string | null | undefined): string {
+  if (!value) return 'Untitled';
+  return value
+    .replace(/^Report:\s*/i, '')
+    .replace(/^Experiment:\s*/i, '')
+    .replace(/^Reproduce and (extend|stress-test)\s*:?\s*/i, '')
+    .trim();
+}
+
+function compactHeaderSlug(value: string): string {
+  const tokens = value
+    .split('-')
+    .filter(Boolean)
+    .filter((token) => !/^[a-f0-9]{8}$/i.test(token));
+  const preview = tokens.slice(0, 6).join('-');
+  return preview.length > 52 ? `${preview.slice(0, 52)}…` : preview;
+}
+
+function formatThreadDate(value: string): string {
+  const timestamp = new Date(value);
+  if (Number.isNaN(timestamp.getTime())) return value;
+  return timestamp.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+function formatSeedReference(reference: string | null): string | null {
+  if (!reference) return null;
+  if (reference.startsWith('http')) {
+    try {
+      const parsed = new URL(reference);
+      if (parsed.hostname.includes('arxiv.org')) {
+        return `arxiv/${parsed.pathname.replace(/^\/+/, '')}`;
+      }
+      if (parsed.hostname.includes('github.com')) {
+        return parsed.pathname.replace(/^\/+/, '');
+      }
+      return parsed.hostname.replace(/^www\./, '');
+    } catch {
+      return reference;
+    }
+  }
+  return reference;
+}
+
+function summarizeLine(text: string | null | undefined, fallback: string): string {
+  const value = text?.trim();
+  if (!value) return fallback;
+  return value.length > 120 ? `${value.slice(0, 117).trimEnd()}…` : value;
+}
+
+function normalizeLatestExperiment(value: ThreadDetailResponse['thread']['latest_experiment']) {
+  if (!value) return null;
+  const nested = value.experiment;
+  const runCosts = (value.runs ?? []).map((run) => run.cost_cents ?? run.CostCents ?? 0);
+  return {
+    id: value.id ?? nested?.ID ?? '',
+    name: value.name ?? nested?.Name ?? 'Experiment',
+    status: value.status ?? nested?.Status ?? 'queued',
+    cost_cents: value.cost_cents ?? runCosts.find((cost) => cost > 0) ?? 0,
+  };
+}
+
 export function ThreadOverviewPage() {
   const { threadId } = useParams({ from: '/threads/$threadId' });
 
@@ -129,7 +205,7 @@ export function ThreadOverviewPage() {
   const thread = detail.thread;
   const allocation = detail.allocation ?? null;
   const latestProposal = detail.latest_proposal ?? null;
-  const latestExperiment = detail.latest_experiment ?? null;
+  const latestExperiment = normalizeLatestExperiment(detail.latest_experiment);
   const latestReport = detail.latest_report ?? null;
   const activeProgram = detail.active_program?.plan ?? null;
   const backlogStatusCounts = detail.backlog_status_counts ?? {};
@@ -146,12 +222,20 @@ export function ThreadOverviewPage() {
   const sourceLabel = sourceItem
     ? `${readString(sourceItem, 'source') ?? 'source'} · ${compactTitle(readString(sourceItem, 'title'))}`
     : `${thread.domain} · seed`;
+  const seedDisplay = formatSeedReference(seedReference);
 
   const relatedCards = [
     activeProgram?.summary
       ? {
           title: 'Active program',
-          subtitle: activeProgram.summary,
+          subtitle: summarizeLine(activeProgram.summary, 'Active program'),
+          tone: 'text-text-muted',
+        }
+      : null,
+    latestReport
+      ? {
+          title: 'Latest outcome',
+          subtitle: summarizeLine(latestReport.summary, 'Latest report'),
           tone: 'text-text-muted',
         }
       : null,
@@ -161,10 +245,10 @@ export function ThreadOverviewPage() {
           subtitle: `${readyBacklog} ready · ${totalBacklog} tracked items`,
           tone: 'text-text-muted',
         }
-      : recentDiscoveries[0]
+      : !latestReport && recentDiscoveries[0]
         ? {
             title: compactTitle(readString(recentDiscoveries[0], 'title')),
-            subtitle: readString(recentDiscoveries[0], 'body') ?? 'Recent discovery',
+            subtitle: summarizeLine(readString(recentDiscoveries[0], 'body'), 'Recent discovery'),
             tone: 'text-text-muted',
           }
         : null,
@@ -187,13 +271,13 @@ export function ThreadOverviewPage() {
           >
             {formatThreadStatus(thread.status)}
           </span>
-          <span className="font-data text-xs text-text-muted">thread/{thread.slug}</span>
+          <span className="font-data text-xs text-text-muted">thread/{compactHeaderSlug(thread.slug)}</span>
           <span className="font-body text-xs text-text-muted">
             priority {allocation?.queue_priority ?? thread.priority} · {thread.domain}
           </span>
         </div>
 
-        <h1 className="mb-3 font-editorial text-[42px] font-light leading-tight text-text-primary">
+        <h1 className="mb-3 max-w-[1180px] font-editorial text-[42px] font-light leading-tight text-text-primary">
           {compactTitle(thread.title)}
         </h1>
 
@@ -210,8 +294,8 @@ export function ThreadOverviewPage() {
         </h2>
         <div className="grid gap-4 lg:grid-cols-[1.08fr_1.04fr_0.92fr_0.92fr_0.92fr]">
           <LineageColumn label="Seed">
-            {seedReference ? (
-              <LineageCard title={seedReference} subtitle={sourceLabel} dashed />
+            {seedDisplay ? (
+              <LineageCard title={seedDisplay} subtitle={sourceLabel} dashed />
             ) : (
               <p className="py-2 font-body text-xs text-text-muted">Seed metadata unavailable</p>
             )}
@@ -231,7 +315,7 @@ export function ThreadOverviewPage() {
             {latestProposal ? (
               <Link to="/proposals/$proposalId" params={{ proposalId: latestProposal.id }} className="block">
                 <LineageCard
-                  title={compactTitle(latestProposal.title)}
+                  title={compactCardTitle(latestProposal.title)}
                   subtitle={`revision ${latestProposal.revision_number} · ${latestProposal.status}`}
                   subtitleColor={
                     latestProposal.status === 'approved'
@@ -251,7 +335,7 @@ export function ThreadOverviewPage() {
             {latestExperiment ? (
               <Link to="/experiments/$experimentId" params={{ experimentId: latestExperiment.id }} className="block">
                 <LineageCard
-                  title={latestExperiment.name}
+                  title={compactCardTitle(latestExperiment.name)}
                   subtitle={`${latestExperiment.status} · $${(latestExperiment.cost_cents / 100).toFixed(2)}`}
                   subtitleColor={
                     latestExperiment.status === 'running'
@@ -270,8 +354,8 @@ export function ThreadOverviewPage() {
           <LineageColumn label="Reports">
             {latestReport ? (
               <LineageCard
-                title={latestReport.title}
-                subtitle={`${latestReport.status} · ${latestReport.created_at}`}
+                title={compactCardTitle(latestReport.title)}
+                subtitle={`${latestReport.status} · ${formatThreadDate(latestReport.created_at)}`}
                 subtitleColor={latestReport.status === 'published' ? 'text-forest' : 'text-text-muted'}
               />
             ) : (
@@ -289,7 +373,7 @@ export function ThreadOverviewPage() {
           {latestReport ? (
             <>
               <h3 className="mb-3 font-editorial text-[26px] font-light leading-snug text-text-primary">
-                {latestReport.title}
+                {compactCardTitle(latestReport.title)}
               </h3>
               <p className="mb-4 font-body text-sm leading-relaxed text-text-secondary">
                 {latestReport.summary}
@@ -299,7 +383,7 @@ export function ThreadOverviewPage() {
                   {latestReport.status}
                 </span>
                 <span className="font-body text-xs text-text-muted">
-                  via chronicler
+                  {formatRelativeTime(latestReport.created_at)} · via chronicler
                 </span>
               </div>
             </>
@@ -370,8 +454,8 @@ function LineageCard({
     <div
       className={`glass-card p-3 ${dashed ? 'border border-dashed border-black/12' : ''}`}
     >
-      <p className="mb-1 font-body text-sm font-medium leading-snug text-text-primary">{title}</p>
-      <p className={`font-body text-[11px] leading-relaxed ${subtitleColor ?? 'text-text-muted'}`}>
+      <p className="mb-1 line-clamp-3 font-body text-sm font-medium leading-snug text-text-primary">{title}</p>
+      <p className={`line-clamp-3 font-body text-[11px] leading-relaxed ${subtitleColor ?? 'text-text-muted'}`}>
         {subtitle}
       </p>
     </div>

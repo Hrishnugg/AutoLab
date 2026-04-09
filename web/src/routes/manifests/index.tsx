@@ -143,7 +143,7 @@ export function ManifestExplorerPage() {
       </div>
 
       <div className="grid gap-4 mb-7 md:grid-cols-4">
-        <SummaryCard label="Global" value={`${overview?.manifests.published_global_count ?? (currentManifest ? 1 : 0)}`} note="current canonical snapshot" />
+        <SummaryCard label="Global" value={`${currentManifest ? 1 : 0}`} note="current canonical snapshot" />
         <SummaryCard label="Thread" value={`${overview?.manifests.published_thread_count ?? threadItems.length}`} note="active thread memory views" />
         <SummaryCard label="Proposal" value={`${proposalManifestCount}`} note="decision-scoped memory snapshots" />
         <SummaryCard label="Refresh" value={`${pendingRefreshes}`} note="pending manifest refresh jobs" accent />
@@ -221,7 +221,7 @@ export function ManifestExplorerPage() {
             isFetchingNextPage={isFetchingNextThreads}
             onLoadMore={() => fetchNextThreads()}
             emptyMessage="No thread manifests published yet."
-            renderTitle={(item) => item.thread_slug || compactEntityName(item.thread_title || `thread/${shortId(item.thread_id)}`)}
+            renderTitle={(item) => compactEntityName(item.thread_title || item.thread_slug || `thread/${shortId(item.thread_id)}`)}
             renderSubtitle={(item) => buildThreadSubtitle(item)}
           />
         )}
@@ -408,16 +408,8 @@ function trimManifestSummary(summary: string): string {
 }
 
 function buildGlobalHeadline(manifest: ManifestRecord): string {
-  const snapshot = manifest.payload?.status_snapshot ?? {};
-  const activeThreads = numberFromSnapshot(snapshot, 'active_thread_count');
-  const reports = numberFromSnapshot(snapshot, 'recent_report_count');
-  const discoveries = numberFromSnapshot(snapshot, 'recent_discovery_count');
-
-  if (activeThreads !== null && reports !== null && discoveries !== null) {
-    return `Portfolio memory for the whole lab, rebuilt from ${activeThreads} active threads, ${reports} reports, and ${discoveries} discovery signals.`;
-  }
-
-  return trimManifestSummary(manifest.summary);
+  const stableHeadline = 'Portfolio memory for the whole lab, rebuilt from active threads, recent reports, and fresh discovery signals.';
+  return manifest.summary ? stableHeadline : trimManifestSummary(manifest.summary);
 }
 
 function buildThreadSubtitle(item: ManifestListItem): string {
@@ -442,7 +434,9 @@ function buildProposalSubtitle(item: ManifestListItem): string {
 }
 
 function compactEntityName(value: string): string {
-  return value.replace(/^Thread:\s*/i, '');
+  return value
+    .replace(/^Thread:\s*/i, '')
+    .replace(/-[a-f0-9]{8}$/i, '');
 }
 
 function compactProposalTitle(value: string): string {

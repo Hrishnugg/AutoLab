@@ -24,7 +24,10 @@ function formatTokenLabel(value: string | null | undefined): string {
 
 function compactExperimentTitle(name: string, fallback?: string): string {
   const source = fallback || name;
-  return source.replace(/^Experiment:\s*/i, '').trim();
+  return source
+    .replace(/^Experiment:\s*/i, '')
+    .replace(/^Reproduce and (extend|stress-test)\s*:?\s*/i, '')
+    .trim();
 }
 
 function getRunMoment(run: ExperimentDetail['runs'][number]): string {
@@ -92,11 +95,25 @@ export function ExperimentDetailPage() {
     },
   });
 
+  const exp = data?.experiment;
+  const { data: proposalData } = useQuery({
+    queryKey: ['proposals', 'detail', exp?.proposal_id, 'experiment-header'],
+    queryFn: () => fetchApi<{ proposal: { proposal: { title: string; summary?: string } } }>(`/api/v1/proposals/${exp!.proposal_id}`),
+    enabled: Boolean(exp?.proposal_id),
+    staleTime: 60_000,
+  });
+  const { data: threadData } = useQuery({
+    queryKey: ['threads', 'detail', exp?.thread_id, 'experiment-header'],
+    queryFn: () => fetchApi<{ thread: { thread: { slug: string; title: string } } }>(`/api/v1/threads/${exp!.thread_id}`),
+    enabled: Boolean(exp?.thread_id),
+    staleTime: 60_000,
+  });
+
   if (isLoading) {
     return <div className="py-24 text-center"><p className="font-body text-sm text-text-muted">Loading experiment...</p></div>;
   }
 
-  if (isError || !data) {
+  if (isError || !exp) {
     return (
       <div className="py-24 text-center">
         <p className="font-body text-sm text-coral">Failed to load experiment</p>
@@ -105,7 +122,6 @@ export function ExperimentDetailPage() {
     );
   }
 
-  const exp = data.experiment;
   const orderedRuns = [...exp.runs].sort((left, right) => (
     new Date(getRunMoment(left)).getTime() - new Date(getRunMoment(right)).getTime()
   ));
@@ -133,11 +149,23 @@ export function ExperimentDetailPage() {
   const hasActiveRun = orderedRuns.some((run) => ACTIVE_RUN_STATUSES.has(run.status));
   const displayTitle = compactExperimentTitle(
     exp.name,
-    exp.spec && typeof exp.spec.title === 'string' ? exp.spec.title : undefined,
+    proposalData?.proposal.proposal.title
+      || (exp.spec && typeof exp.spec.title === 'string' ? exp.spec.title : undefined),
   );
-  const displayObjective = truncateText(exp.objective, 220);
+  const displayObjective = truncateText(
+    proposalData?.proposal.proposal.summary
+      || (exp.spec && typeof exp.spec.summary === 'string' ? exp.spec.summary : undefined)
+      || exp.objective,
+    180,
+  );
   const budgetUsedPercent = Math.round((totalCostCents / Math.max(exp.budget_cents, 1)) * 100);
   const costCaption = `${orderedRuns.length} recorded attempt${orderedRuns.length === 1 ? '' : 's'} · ${budgetUsedPercent}% of budget consumed`;
+  const proposalLabel = proposalData?.proposal.proposal.title
+    ? compactExperimentTitle(proposalData.proposal.proposal.title)
+    : `PRO-${truncateId(exp.proposal_id)}`;
+  const threadLabel = threadData?.thread.thread.slug
+    ? compactThreadSlug(threadData.thread.thread.slug)
+    : truncateId(exp.thread_id);
 
   const invalidateExperimentData = async () => {
     await Promise.all([
@@ -186,9 +214,9 @@ export function ExperimentDetailPage() {
         )}
 
         <div className="flex items-center gap-6 flex-wrap">
-          <MetaLink label="Proposal" to="/proposals/$proposalId" params={{ proposalId: exp.proposal_id }} value={`PRO-${truncateId(exp.proposal_id)}`} />
+          <MetaLink label="Proposal" to="/proposals/$proposalId" params={{ proposalId: exp.proposal_id }} value={proposalLabel} />
           {exp.thread_id && (
-            <MetaLink label="Thread" to="/threads/$threadId" params={{ threadId: exp.thread_id }} value={truncateId(exp.thread_id)} />
+            <MetaLink label="Thread" to="/threads/$threadId" params={{ threadId: exp.thread_id }} value={threadLabel} />
           )}
           {exp.runs.length > 0 && <MetaPair label="Provider" value={exp.runs[0].provider_name} bold />}
           <MetaPair label="Budget" value={`${formatCents(totalCostCents)} / ${formatCents(exp.budget_cents)}`} />
@@ -362,4 +390,11 @@ function MetaLink({
       </Link>
     </div>
   );
+}
+
+function compactThreadSlug(value: string): string {
+  return value
+    .replace(/-[a-f0-9]{8}$/i, '')
+    .replace(/^thread:/i, '')
+    .trim();
 }
