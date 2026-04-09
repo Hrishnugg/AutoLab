@@ -117,38 +117,35 @@ export function EntityListsPage() {
   return (
     <div>
       {/* Header */}
-      <div className="mb-6">
+      <div className="mb-5">
         <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-2">
           Research Entities
         </p>
         <h1 className="font-editorial text-[44px] font-light leading-tight text-text-primary">
           Threads & Proposals
         </h1>
-        <p className="font-body text-sm text-text-secondary mt-3 max-w-[660px] leading-relaxed">
-          Portfolio inventory across active threads, proposals awaiting governance, experiments in flight, and the reports they produce.
-        </p>
-      </div>
-
-      <div className="grid grid-cols-4 gap-4 mb-6">
-        <SummaryCard label="Active Threads" value={summary.activeThreads} tone="forest" detail={`${summary.heldThreads} held`} />
-        <SummaryCard label="Council Queue" value={summary.councilProposals} tone="amber" detail="proposals awaiting decision" />
-        <SummaryCard label="Successful Runs" value={summary.successfulExperiments} tone="forest" detail="latest experiment outcomes" />
-        <SummaryCard label="Published Reports" value={summary.publishedReports} tone="forest" detail="available report artifacts" />
       </div>
 
       {/* Tab pills */}
-      <div className="flex items-center gap-2 mb-6">
+      <div className="flex items-center gap-2 mb-4">
         {TABS.map((t) => (
           <button
             key={t.value}
             onClick={() => setTab(t.value)}
-            className={`glass-pill font-body text-sm font-medium transition-all cursor-pointer ${
+            className={`glass-pill min-h-[36px] font-body text-[15px] font-medium transition-all cursor-pointer ${
               tab === t.value ? 'bg-white/70 text-text-primary shadow-sm' : 'text-text-secondary hover:text-text-primary'
             }`}
           >
             {t.label}
           </button>
         ))}
+      </div>
+
+      <div className="grid grid-cols-4 gap-3 mb-5">
+        <SummaryCard label="Active Threads" value={summary.activeThreads} tone="forest" detail={`${summary.heldThreads} held`} />
+        <SummaryCard label="Council Queue" value={summary.councilProposals} tone="amber" detail="awaiting decision" />
+        <SummaryCard label="Successful Runs" value={summary.successfulExperiments} tone="forest" detail="latest outcomes" />
+        <SummaryCard label="Published Reports" value={summary.publishedReports} tone="forest" detail="available now" />
       </div>
 
       {/* Tab content */}
@@ -218,7 +215,7 @@ function ThreadsTab({
               </td>
               <td className="px-4 py-3">
                 <span className={`inline-block px-2.5 py-0.5 rounded-md font-body text-[11px] font-medium ${STATUS_PILL[t.status] ?? 'bg-white/40 text-text-secondary'}`}>
-                  {formatStatusLabel(t.status)}
+                  {formatStatusLabel(t.status).toLowerCase()}
                 </span>
               </td>
               <td className="px-4 py-3">
@@ -284,7 +281,7 @@ function ProposalsTab({
               </td>
               <td className="px-4 py-3">
                 <span className={`inline-block px-2.5 py-0.5 rounded-md font-body text-[11px] font-medium ${STATUS_PILL[p.status] ?? 'bg-white/40 text-text-secondary'}`}>
-                  {formatStatusLabel(p.status)}
+                  {formatStatusLabel(p.status).toLowerCase()}
                 </span>
               </td>
               <td className="px-4 py-3 text-right font-data text-xs text-text-secondary">{p.review_count}</td>
@@ -333,8 +330,8 @@ function ExperimentsTab({
             >
               <td className="px-4 py-3"><StatusDot status={(exp.status || 'queued') as JobStatus} /></td>
               <td className="px-4 py-3 font-body text-sm text-text-primary">{exp.name}</td>
-              <td className="px-4 py-3 font-body text-xs text-text-secondary">{exp.provider_name}</td>
-              <td className="px-4 py-3 font-body text-xs text-text-secondary">{exp.latest_run_status ? formatStatusLabel(exp.latest_run_status) : '—'}</td>
+              <td className="px-4 py-3 font-body text-xs text-text-secondary truncate max-w-[120px]" title={exp.provider_name}>{exp.provider_name}</td>
+              <td className="px-4 py-3 font-body text-xs text-text-secondary">{exp.latest_run_status ? formatStatusLabel(exp.latest_run_status).toLowerCase() : '—'}</td>
               <td className="px-4 py-3 text-right font-body text-xs text-text-muted">{formatRelativeTime(exp.updated_at)}</td>
             </tr>
           ))}
@@ -376,7 +373,7 @@ function ReportsTab({
               </td>
               <td className="px-4 py-3">
                 <span className={`inline-block px-2.5 py-0.5 rounded-md font-body text-[11px] font-medium ${STATUS_PILL[r.status] ?? 'bg-white/40 text-text-secondary'}`}>
-                  {formatStatusLabel(r.status)}
+                  {formatStatusLabel(r.status).toLowerCase()}
                 </span>
               </td>
               <td className="px-4 py-3 text-right font-body text-xs text-text-muted">{formatRelativeTime(r.created_at)}</td>
@@ -410,8 +407,8 @@ function SummaryCard({
   const toneClass = tone === 'amber' ? 'text-amber' : 'text-forest';
 
   return (
-    <div className="glass-card px-5 py-4">
-      <p className={`font-editorial text-[30px] font-light leading-none ${toneClass}`}>
+    <div className="glass-card px-5 py-3.5">
+      <p className={`font-editorial text-[26px] font-light leading-none ${toneClass}`}>
         {value.toLocaleString()}
       </p>
       <p className="font-body text-[10px] font-medium uppercase tracking-[0.06em] text-text-secondary mt-2">

@@ -122,8 +122,7 @@ export function LLMObservabilityPage() {
     const totalOut = scopedRuns.reduce((s, r) => s + r.output_tokens, 0);
     const succeeded = scopedRuns.filter((r) => r.status === 'succeeded').length;
     const successRate = totalRuns > 0 ? ((succeeded / totalRuns) * 100).toFixed(1) : '0';
-    const activePrompts = promptVersions.filter((prompt) => prompt.status === 'active').length;
-    return { totalRuns, totalIn, totalOut, successRate, activePrompts };
+    return { totalRuns, totalIn, totalOut, successRate };
   }, [scopedRuns, promptVersions]);
 
   const roleOptions = useMemo(() => {
@@ -153,7 +152,7 @@ export function LLMObservabilityPage() {
   const roleCards = useMemo(() => {
     return CANONICAL_ROLE_CARDS.map((role) => {
       const versions = promptVersions.filter((pv) => pv.role === role);
-      const active = versions.find((pv) => pv.status === 'active') ?? versions[0];
+      const active = pickDisplayPromptVersion(versions);
       const roleRuns = scopedRuns.filter((r) => r.prompt_role === role);
       const avgLatency = roleRuns.length > 0
         ? roleRuns.reduce((s, r) => s + r.latency_ms, 0) / roleRuns.length
@@ -166,6 +165,8 @@ export function LLMObservabilityPage() {
       };
     });
   }, [promptVersions, scopedRuns]);
+
+  const tableRuns = scopedRuns.slice(0, 7);
 
   return (
     <div>
@@ -193,10 +194,6 @@ export function LLMObservabilityPage() {
         <div className="glass-card px-5 py-3 ml-4">
           <span className="font-editorial text-[24px] font-light text-text-primary">{stats.successRate}%</span>
           <p className="font-body text-[10px] font-medium uppercase tracking-[0.06em] text-text-secondary">Success Rate</p>
-        </div>
-        <div className="min-w-[72px]">
-          <span className="font-editorial text-[28px] font-light text-text-primary">{stats.activePrompts}</span>
-          <p className="font-body text-xs text-text-muted">active prompts</p>
         </div>
       </div>
 
@@ -248,7 +245,7 @@ export function LLMObservabilityPage() {
           <div className="py-16 text-center">
             <p className="font-body text-sm text-text-muted">Loading runs...</p>
           </div>
-        ) : scopedRuns.length === 0 ? (
+        ) : tableRuns.length === 0 ? (
           <EmptyState message="No LLM runs found" />
         ) : (
           <table className="w-full">
@@ -264,7 +261,7 @@ export function LLMObservabilityPage() {
               </tr>
             </thead>
             <tbody>
-              {scopedRuns.map((run) => (
+              {tableRuns.map((run) => (
                 <tr key={run.id} className="border-b border-white/20 hover:bg-white/30 transition-colors">
                   <td className="px-4 py-3">
                     <StatusDot status={(run.status === 'succeeded' ? 'succeeded' : run.status === 'failed' ? 'failed' : 'running') as JobStatus} />
@@ -331,6 +328,33 @@ function normalizePromptVersion(record: PromptVersionApiRecord): PromptVersionRe
     output_schema: record.output_schema ?? record.OutputSchemaJSON,
     created_at: createdAt,
   };
+}
+
+function pickDisplayPromptVersion(versions: PromptVersionRecord[]): PromptVersionRecord | undefined {
+  if (versions.length === 0) return undefined;
+
+  const active = versions.filter((version) => version.status === 'active');
+  const source = active.length > 0 ? active : versions;
+
+  return [...source].sort((left, right) => {
+    const versionCompare = comparePromptVersions(right.version, left.version);
+    if (versionCompare !== 0) return versionCompare;
+    return new Date(right.created_at).getTime() - new Date(left.created_at).getTime();
+  })[0];
+}
+
+function comparePromptVersions(left: string, right: string): number {
+  const leftParts = left.replace(/^v/i, '').split('.').map((part) => Number.parseInt(part, 10));
+  const rightParts = right.replace(/^v/i, '').split('.').map((part) => Number.parseInt(part, 10));
+  const size = Math.max(leftParts.length, rightParts.length);
+
+  for (let index = 0; index < size; index += 1) {
+    const leftValue = Number.isFinite(leftParts[index]) ? leftParts[index] : 0;
+    const rightValue = Number.isFinite(rightParts[index]) ? rightParts[index] : 0;
+    if (leftValue !== rightValue) return leftValue - rightValue;
+  }
+
+  return 0;
 }
 
 function formatRoleLabel(role: string): string {

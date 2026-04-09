@@ -312,6 +312,13 @@ export function StrategicCouncilPage() {
               </p>
             )}
 
+            {missingProviders.length > 0 && (
+              <p className="font-body text-sm text-text-secondary leading-relaxed mb-4 max-w-[860px]">
+                Strategic voting for {latestSessionScopeLabel || 'this thread'} is blocked until the required provider seats are available.
+                Configure the missing providers, then the council can resume scoring and allocation decisions.
+              </p>
+            )}
+
             {votes.length > 0 && (
               <div className="grid grid-cols-4 gap-3">
                 {votes.slice(0, 4).map((vote) => (
@@ -337,30 +344,48 @@ export function StrategicCouncilPage() {
             )}
 
             {votes.length === 0 && missingProviders.length > 0 && (
-              <div className="grid gap-4 lg:grid-cols-[1.3fr,0.9fr]">
-                <div className="glass-card p-4">
-                  <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-2">
-                    Provider Readiness
-                  </p>
-                  <p className="font-body text-sm text-text-secondary leading-relaxed mb-3">
-                    Strategic voting is blocked until the missing council providers are configured for this environment.
-                  </p>
-                  <div className="flex flex-wrap gap-2">
-                    {missingProviders.map((provider) => (
-                      <span key={provider} className="glass-pill text-[11px] font-medium text-coral">
+              <div className="space-y-4">
+                <div className="grid gap-3 md:grid-cols-5">
+                  {missingProviders.map((provider) => (
+                    <div key={provider} className="glass-card p-4 min-h-[92px]">
+                      <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-2">
+                        Provider Seat
+                      </p>
+                      <p className="font-body text-sm font-medium text-coral mb-1">
                         {provider}
-                      </span>
-                    ))}
-                  </div>
+                      </p>
+                      <p className="font-body text-[11px] text-text-muted">
+                        missing
+                      </p>
+                    </div>
+                  ))}
                 </div>
 
-                <div className="glass-card p-4">
-                  <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-2">
-                    Operator Note
-                  </p>
-                  <p className="font-body text-sm text-text-secondary leading-relaxed">
-                    Once providers are available, the council can resume multi-axis scoring and emit allocation changes or human-gated actions.
-                  </p>
+                <div className="grid gap-4 lg:grid-cols-[1.1fr,0.9fr]">
+                  <div className="glass-card p-4">
+                    <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-2">
+                      Provider Readiness
+                    </p>
+                    <p className="font-body text-sm text-text-secondary leading-relaxed">
+                      Strategic voting is blocked until the missing council providers are configured for this environment.
+                    </p>
+                    <div className="flex flex-wrap gap-2 mt-3">
+                      {missingProviders.map((provider) => (
+                        <span key={provider} className="glass-pill text-[11px] font-medium text-coral">
+                          {provider}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="glass-card p-4">
+                    <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-2">
+                      Operator Note
+                    </p>
+                    <p className="font-body text-sm text-text-secondary leading-relaxed">
+                      Once providers are available, the council can resume multi-axis scoring and emit allocation changes or human-gated actions.
+                    </p>
+                  </div>
                 </div>
               </div>
             )}

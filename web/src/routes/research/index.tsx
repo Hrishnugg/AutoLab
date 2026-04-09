@@ -24,6 +24,11 @@ function formatDate(ts: string | null): string {
   return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
+function formatDomainLabel(domain: string | null | undefined): string {
+  if (!domain) return 'general research';
+  return domain.replace(/_/g, '/');
+}
+
 function normalizePercent(value: number | null | undefined): number {
   if (!value || Number.isNaN(value)) return 0;
   const scaled = value <= 1 ? value * 100 : value;
@@ -145,9 +150,9 @@ function ResearchItemCard({ item }: { item: ResearchItem }) {
   const urgency = Math.max(0, Math.min(100, Math.round(relevance * 0.68)));
 
   return (
-    <div className="flex gap-8 border-b border-black/6 py-6 last:border-b-0">
+    <div className="flex gap-8 border-b border-black/6 py-5 last:border-b-0">
       <div className="min-w-0 flex-1">
-        <h2 className="mb-3 font-editorial text-[18px] font-normal leading-[1.32] text-text-primary">
+        <h2 className="mb-3 max-w-[980px] font-editorial text-[18px] font-normal leading-[1.32] text-text-primary line-clamp-2">
           {item.title}
         </h2>
         <div className="mb-3 flex flex-wrap items-center gap-2 text-[12px] leading-4">
@@ -166,7 +171,7 @@ function ResearchItemCard({ item }: { item: ResearchItem }) {
             </span>
           )}
         </div>
-        <p className="max-w-[1040px] font-body text-[12px] leading-[1.5] text-text-secondary">
+        <p className="max-w-[1000px] font-body text-[12px] leading-[1.5] text-text-secondary">
           {buildResearchSummary(item)}
         </p>
       </div>
@@ -222,9 +227,9 @@ function ScoreRow({ label, value }: { label: string; value: string | number }) {
 }
 
 function buildResearchSummary(item: ResearchItem): string {
-  const domain = item.domain ? item.domain.replace(/_/g, ' ') : 'general research';
-  const fullText = item.has_full_text ? 'full text captured' : 'full text pending';
-  const pdf = item.has_pdf_artifact ? 'PDF available' : 'PDF not yet archived';
+  const domain = formatDomainLabel(item.domain);
+  const capture = item.has_pdf_artifact ? 'PDF archived' : 'PDF not yet archived';
+  const textState = item.has_full_text ? 'full text captured' : 'full text pending';
   const recommendation = item.scout_recommendation ? `scout lane set to ${item.scout_recommendation}` : 'awaiting scout recommendation';
-  return `${formatSourceLabel(item.source)} ${item.kind} in ${domain}; ${pdf}, ${fullText}, ${recommendation}.`;
+  return `${formatSourceLabel(item.source)} ${item.kind} in ${domain}. ${capture}, ${textState}, ${recommendation}.`;
 }

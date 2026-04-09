@@ -279,7 +279,7 @@ export function DiscoveryCommandCenterPage() {
                     </span>
                     <span className="font-body text-[10px] text-text-muted">{formatWorkflowLabel(entry.source_workflow)} · {formatRelativeTime(entry.created_at)}</span>
                   </div>
-                  <p className="font-body text-xs text-text-primary leading-relaxed line-clamp-3">
+                  <p className="font-body text-xs text-text-primary leading-relaxed line-clamp-2">
                     {formatDiscoveryEntrySummary(entry)}
                   </p>
                 </div>
@@ -420,13 +420,28 @@ function selectDiscoveryStream(entries: DiscoveryEntry[]): DiscoveryEntry[] {
   const results: DiscoveryEntry[] = [];
 
   entries.forEach((entry) => {
-    const key = [entry.source_workflow, entry.entry_type, entry.title, entry.body].join('|');
+    const key = normalizeDiscoveryEntryKey(entry);
     if (seen.has(key)) return;
     seen.add(key);
     results.push(entry);
   });
 
   return results.slice(0, 5);
+}
+
+function normalizeDiscoveryEntryKey(entry: DiscoveryEntry): string {
+  const summary = [entry.title, entry.body]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (entry.source_workflow === 'council' && entry.entry_type === 'warning' && summary.includes('blocked')) {
+    return 'council|warning|blocked-configuration';
+  }
+
+  return [entry.source_workflow, entry.entry_type, summary].join('|');
 }
 
 function selectDiscoveryTasks(tasks: DiscoveryTask[]): DiscoveryTask[] {
