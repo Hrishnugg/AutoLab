@@ -4,6 +4,7 @@ import { deleteApi, fetchApi, postApi, putApi } from '@/lib/api-client';
 import { formatRelativeTime } from '@/lib/format';
 import { EmptyState } from '@/components/ui/empty-state';
 import type { ControlPlaneOverview } from '@/types/overview';
+import type { ThreadListItem } from '@/types/entities';
 import type {
   PortfolioPolicy,
   StrategicCouncilSession,
@@ -69,10 +70,16 @@ export function StrategicCouncilPage() {
     queryFn: () => fetchApi<{ items: ThreadAllocationRecord[] }>('/api/v1/allocations/threads', { limit: 50 }),
   });
 
+  const { data: threadsData } = useQuery({
+    queryKey: ['threads', 'list', 'council'],
+    queryFn: () => fetchApi<{ items: ThreadListItem[] }>('/api/v1/threads', { limit: 25 }),
+  });
+
   const policy = policyData?.policy;
   const overview = overviewData?.overview;
   const sessions = sessionsData?.items ?? [];
   const allocations = allocationsData?.items ?? [];
+  const threads = threadsData?.items ?? [];
   const latestSession = sessions[0];
   const sessionsThisWeek = sessions.length;
 
@@ -95,7 +102,6 @@ export function StrategicCouncilPage() {
   const blockedSessions = sessions.filter((session) => session.status.startsWith('blocked')).length;
   const humanGateSessions = overview?.governance.human_gate_strategic_sessions
     ?? sessions.filter((session) => countHumanGateActions(session.human_gate_actions) > 0).length;
-  const totalBudgetCents = allocations.reduce((sum, allocation) => sum + allocation.target_budget_cents, 0);
   const missingProviders = latestSession ? extractMissingProviders(latestSession.summary) : [];
   const latestSessionThreadSlug = latestSessionThreadData?.thread.thread.slug;
   const latestSessionScopeLabel = latestSessionThreadSlug
@@ -104,9 +110,11 @@ export function StrategicCouncilPage() {
       ? formatScopeRef(latestSession.scope_kind, latestSession.scope_ref)
       : '';
   const editingAllocation = useMemo(
-    () => allocations.find((allocation) => allocation.thread_id === editorThreadId) ?? null,
-    [allocations, editorThreadId],
+    () => buildDisplayAllocations(allocations, threads).find((allocation) => allocation.thread_id === editorThreadId) ?? null,
+    [allocations, threads, editorThreadId],
   );
+  const displayAllocations = useMemo(() => buildDisplayAllocations(allocations, threads).slice(0, 5), [allocations, threads]);
+  const totalBudgetCents = displayAllocations.reduce((sum, allocation) => sum + allocation.target_budget_cents, 0);
 
   const resetMessages = () => {
     setActionFeedback(null);
@@ -361,31 +369,13 @@ export function StrategicCouncilPage() {
                   ))}
                 </div>
 
-                <div className="grid gap-4 lg:grid-cols-[1.1fr,0.9fr]">
-                  <div className="glass-card p-4">
-                    <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-2">
-                      Provider Readiness
-                    </p>
-                    <p className="font-body text-sm text-text-secondary leading-relaxed">
-                      Strategic voting is blocked until the missing council providers are configured for this environment.
-                    </p>
-                    <div className="flex flex-wrap gap-2 mt-3">
-                      {missingProviders.map((provider) => (
-                        <span key={provider} className="glass-pill text-[11px] font-medium text-coral">
-                          {provider}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="glass-card p-4">
-                    <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-2">
-                      Operator Note
-                    </p>
-                    <p className="font-body text-sm text-text-secondary leading-relaxed">
-                      Once providers are available, the council can resume multi-axis scoring and emit allocation changes or human-gated actions.
-                    </p>
-                  </div>
+                <div className="glass-card px-4 py-3">
+                  <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-2">
+                    Provider Readiness
+                  </p>
+                  <p className="font-body text-sm text-text-secondary leading-relaxed">
+                    Strategic voting is blocked until the missing provider seats are configured. Once available, the council can resume scoring and emit allocation changes or human-gated actions.
+                  </p>
                 </div>
               </div>
             )}
@@ -400,7 +390,7 @@ export function StrategicCouncilPage() {
       <div className="flex items-center justify-between gap-4 mt-3 mb-3">
         <SectionLabel>Thread Allocations</SectionLabel>
         <span className="font-body text-xs text-text-muted">
-          {allocations.length} threads · {formatCents(totalBudgetCents)} total budget
+          {displayAllocations.length} threads · {formatCents(totalBudgetCents)} total budget
         </span>
       </div>
 
@@ -417,7 +407,7 @@ export function StrategicCouncilPage() {
           <div className="py-16 text-center">
             <p className="font-body text-sm text-text-muted">Loading allocations...</p>
           </div>
-        ) : allocations.length === 0 ? (
+        ) : displayAllocations.length === 0 ? (
           <EmptyState message="No thread allocations" />
         ) : (
           <table className="w-full">
@@ -434,7 +424,7 @@ export function StrategicCouncilPage() {
               </tr>
             </thead>
             <tbody>
-              {allocations.map((allocation) => (
+              {displayAllocations.map((allocation) => (
                 <tr key={allocation.thread_id} className="border-b border-white/20 hover:bg-white/30 transition-colors">
                   <td className="px-4 py-3">
                     <p
@@ -653,6 +643,40 @@ function compactSlug(value: string): string {
   const normalized = value.replace(/^thread:\s*/i, '');
   const withoutHash = normalized.replace(/-[a-f0-9]{8}$/i, '');
   return withoutHash;
+}
+
+function buildDisplayAllocations(
+  allocations: ThreadAllocationRecord[],
+  threads: ThreadListItem[],
+): ThreadAllocationRecord[] {
+  const allocationMap = new Map(allocations.map((allocation) => [allocation.thread_id, allocation]));
+
+  const merged = threads.map((thread) => {
+    const existing = allocationMap.get(thread.id);
+    if (existing) return existing;
+
+    return {
+      thread_id: thread.id,
+      thread_slug: thread.slug,
+      thread_title: thread.title,
+      portfolio_tier: thread.allocation.portfolio_tier,
+      queue_priority: thread.allocation.queue_priority,
+      dispatch_policy: thread.allocation.dispatch_policy,
+      target_budget_cents: thread.allocation.target_budget_cents,
+      max_parallel_experiments: thread.allocation.max_parallel_experiments,
+      source_kind: 'strategic',
+      override_id: null,
+      created_at: thread.updated_at,
+      updated_at: thread.updated_at,
+    } satisfies ThreadAllocationRecord;
+  });
+
+  return merged.sort((left, right) => {
+    if (right.queue_priority !== left.queue_priority) {
+      return right.queue_priority - left.queue_priority;
+    }
+    return right.updated_at.localeCompare(left.updated_at);
+  });
 }
 
 function getSessionStatusClass(status: string): string {

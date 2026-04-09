@@ -122,7 +122,7 @@ export function LLMObservabilityPage() {
     const totalOut = scopedRuns.reduce((s, r) => s + r.output_tokens, 0);
     const succeeded = scopedRuns.filter((r) => r.status === 'succeeded').length;
     const successRate = totalRuns > 0 ? ((succeeded / totalRuns) * 100).toFixed(1) : '0';
-    return { totalRuns, totalIn, totalOut, successRate };
+    return { totalRuns, totalIn, totalOut, successRate, hasTokenVolume: totalIn > 0 || totalOut > 0 };
   }, [scopedRuns, promptVersions]);
 
   const roleOptions = useMemo(() => {
@@ -154,6 +154,7 @@ export function LLMObservabilityPage() {
       const versions = promptVersions.filter((pv) => pv.role === role);
       const active = pickDisplayPromptVersion(versions);
       const roleRuns = scopedRuns.filter((r) => r.prompt_role === role);
+      const activePromptCount = versions.filter((version) => version.status === 'active').length;
       const avgLatency = roleRuns.length > 0
         ? roleRuns.reduce((s, r) => s + r.latency_ms, 0) / roleRuns.length
         : 0;
@@ -161,10 +162,32 @@ export function LLMObservabilityPage() {
         role,
         version: active?.version ?? '—',
         count: roleRuns.length,
+        activePromptCount,
         avgLatency,
       };
     });
   }, [promptVersions, scopedRuns]);
+
+  const coverageStats = useMemo(() => {
+    const activePromptVersions = promptVersions.filter((version) => version.status === 'active');
+    const catalogRoles = new Set(promptVersions.map((version) => version.role).filter(Boolean));
+    const observedRoles = new Set(scopedRuns.map((run) => run.prompt_role).filter(Boolean));
+    return {
+      activePromptVersions: activePromptVersions.length,
+      catalogRoles: catalogRoles.size,
+      observedRoles: observedRoles.size,
+    };
+  }, [promptVersions, scopedRuns]);
+
+  const middleMetrics = stats.hasTokenVolume
+    ? [
+        { value: formatTokens(stats.totalIn), label: 'input tokens' },
+        { value: formatTokens(stats.totalOut), label: 'output tokens' },
+      ]
+    : [
+        { value: coverageStats.activePromptVersions.toLocaleString(), label: 'active prompts' },
+        { value: coverageStats.catalogRoles.toLocaleString(), label: 'roles in catalog' },
+      ];
 
   const tableRuns = scopedRuns.slice(0, 7);
 
@@ -177,22 +200,20 @@ export function LLMObservabilityPage() {
             LLM Observability
           </p>
           <div className="flex items-baseline gap-2">
-            <span className="font-editorial text-[56px] font-light leading-none text-text-primary">
+            <span className="font-editorial tabular-nums text-[56px] font-light leading-none text-text-primary">
               {stats.totalRuns.toLocaleString()}
             </span>
             <span className="font-body text-base text-text-secondary">runs</span>
           </div>
         </div>
-        <div>
-          <span className="font-editorial text-[28px] font-light text-text-primary">{formatTokens(stats.totalIn)}</span>
-          <p className="font-body text-xs text-text-muted">input tokens</p>
-        </div>
-        <div>
-          <span className="font-editorial text-[28px] font-light text-text-primary">{formatTokens(stats.totalOut)}</span>
-          <p className="font-body text-xs text-text-muted">output tokens</p>
-        </div>
+        {middleMetrics.map((metric) => (
+          <div key={metric.label}>
+            <span className="font-editorial tabular-nums text-[28px] font-light text-text-primary">{metric.value}</span>
+            <p className="font-body text-xs text-text-muted">{metric.label}</p>
+          </div>
+        ))}
         <div className="glass-card px-5 py-3 ml-4">
-          <span className="font-editorial text-[24px] font-light text-text-primary">{stats.successRate}%</span>
+          <span className="font-editorial tabular-nums text-[24px] font-light text-text-primary">{stats.successRate}%</span>
           <p className="font-body text-[10px] font-medium uppercase tracking-[0.06em] text-text-secondary">Success Rate</p>
         </div>
       </div>
@@ -230,10 +251,10 @@ export function LLMObservabilityPage() {
               ) : null}
             </div>
             <p className="font-editorial text-[24px] font-light text-text-primary leading-none mb-1">
-              {card.count}
+              {card.count > 0 ? card.count : card.activePromptCount}
             </p>
             <p className="font-body text-[11px] text-text-muted">
-              {describeRoleCardLine(card.count, card.avgLatency)}
+              {describeRoleCardLine(card.count, card.avgLatency, card.activePromptCount)}
             </p>
           </div>
         ))}
@@ -386,9 +407,12 @@ function filterRunsByWindow(
   });
 }
 
-function describeRoleCardLine(count: number, latencyMs: number): string {
-  if (count === 0) return 'catalog only';
-  if (latencyMs <= 0) return 'event-only';
+function describeRoleCardLine(count: number, latencyMs: number, activePromptCount: number): string {
+  if (count === 0 && activePromptCount > 0) {
+    return `${activePromptCount} prompt${activePromptCount === 1 ? '' : 's'} ready`;
+  }
+  if (count === 0) return 'no recent trace';
+  if (latencyMs <= 0) return 'recent events only';
   return `${formatLatency(latencyMs)} avg`;
 }
 

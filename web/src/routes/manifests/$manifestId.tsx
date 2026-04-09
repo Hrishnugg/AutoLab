@@ -35,7 +35,10 @@ function readRecordArray(record: Record<string, unknown> | null, key: string): R
 
 function compactTitle(value: string | null | undefined): string {
   if (!value) return 'Untitled';
-  return value.replace(/^Thread:\s*/i, '').trim();
+  return value
+    .replace(/^Thread:\s*/i, '')
+    .replace(/^Reproduce and extend:\s*/i, '')
+    .trim();
 }
 
 function titleCaseScope(scope: string): string {
@@ -242,24 +245,26 @@ export function ManifestDetailPage() {
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          {(['global', 'thread', 'proposal'] as const).map((scope) => (
-            <Link
-              key={scope}
-              to="/manifests"
-              search={{ scope }}
-              className={`glass-pill font-body text-xs font-medium transition-colors ${
-                manifest.scope === scope
-                  ? 'bg-white/75 text-coral'
-                  : 'text-text-secondary hover:text-text-primary'
-              }`}
-            >
-              {titleCaseScope(scope)}
-            </Link>
-          ))}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            {(['global', 'thread', 'proposal'] as const).map((scope) => (
+              <Link
+                key={scope}
+                to="/manifests"
+                search={{ scope }}
+                className={`glass-pill font-body text-xs font-medium transition-colors ${
+                  manifest.scope === scope
+                    ? 'bg-white/75 text-coral'
+                    : 'text-text-secondary hover:text-text-primary'
+                }`}
+              >
+                {titleCaseScope(scope)}
+              </Link>
+            ))}
+          </div>
           <Link
             to="/manifests"
-            className="font-body text-xs text-text-secondary underline underline-offset-2"
+            className="font-body text-xs text-text-secondary underline underline-offset-2 hover:text-text-primary"
           >
             Back to explorer
           </Link>
@@ -268,7 +273,7 @@ export function ManifestDetailPage() {
 
       <section>
         <div className="glass-panel border border-white/60 p-8">
-          <p className="max-w-[840px] font-editorial text-[18px] font-light leading-[1.78] text-text-primary">
+          <p className="max-w-[860px] font-editorial text-[18px] font-light leading-[1.82] text-text-primary">
             {content.summaryPanel}
           </p>
         </div>
@@ -284,7 +289,7 @@ export function ManifestDetailPage() {
                   <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-white/50 font-data text-[11px] text-text-muted">
                     {index + 1}
                   </span>
-                  <p className="font-body text-sm leading-relaxed text-text-primary">{fact}</p>
+                  <p className="font-body text-sm leading-[1.65] text-text-primary">{fact}</p>
                 </div>
               ))}
             </div>
@@ -296,7 +301,7 @@ export function ManifestDetailPage() {
               {content.recentLearnings.map((learning) => (
                 <div key={learning} className="flex items-start gap-3">
                   <span className="font-body text-sm text-text-muted">→</span>
-                  <p className="font-body text-sm leading-relaxed text-text-primary">{learning}</p>
+                  <p className="font-body text-sm leading-[1.65] text-text-primary">{learning}</p>
                 </div>
               ))}
             </div>
@@ -309,7 +314,7 @@ export function ManifestDetailPage() {
             <div className="mt-4 space-y-3">
               {content.risks.map((risk) => (
                 <div key={risk} className="glass-card border-l-[3px] border-coral px-5 py-4">
-                  <p className="font-body text-sm leading-relaxed text-text-primary">{risk}</p>
+                  <p className="font-body text-sm leading-[1.65] text-text-primary">{risk}</p>
                 </div>
               ))}
             </div>
@@ -321,7 +326,7 @@ export function ManifestDetailPage() {
               {content.openQuestions.map((question) => (
                 <div key={question} className="flex items-start gap-3">
                   <span className="font-editorial text-sm text-coral">?</span>
-                  <p className="font-body text-sm italic leading-relaxed text-text-primary">{question}</p>
+                  <p className="font-body text-sm italic leading-[1.7] text-text-primary">{question}</p>
                 </div>
               ))}
             </div>
@@ -333,7 +338,7 @@ export function ManifestDetailPage() {
         <SectionLabel>Next Actions</SectionLabel>
         <div className="mt-4 grid gap-4 lg:grid-cols-3">
           {content.nextActions.map((action) => (
-            <div key={action.text} className="glass-card p-5">
+            <div key={action.text} className="glass-card flex min-h-[104px] flex-col justify-between p-5">
               <p className="font-body text-sm leading-relaxed text-text-primary">{action.text}</p>
               <span className="mt-4 inline-flex rounded-full bg-white/55 px-3 py-1 font-data text-[10px] text-text-muted">
                 {action.tag}

@@ -1,4 +1,4 @@
-import { useNavigate, useSearch } from '@tanstack/react-router';
+import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { useCallback } from 'react';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { fetchApi } from '@/lib/api-client';
@@ -74,7 +74,7 @@ export function AuditPage() {
           Audit
         </p>
         <div className="flex items-baseline gap-3">
-          <h1 className="font-editorial text-[56px] font-light leading-none text-text-primary">
+          <h1 className="font-editorial tabular-nums text-[56px] font-light leading-none text-text-primary text-balance">
             {items.length.toLocaleString()}
           </h1>
           <span className="font-body text-sm text-text-secondary">events recorded</span>
@@ -155,12 +155,12 @@ export function AuditPage() {
                   <p className="font-body text-sm text-text-secondary">
                     {hasActiveFilters ? 'No events match your filters' : 'No audit events recorded'}
                   </p>
-                  <p className="font-body text-[12px] text-text-muted mt-2">
+                  <p className="font-body text-[12px] text-text-muted text-pretty mt-2">
                     {hasActiveFilters
                       ? 'Try widening the actor or event scope.'
                       : 'Overrides, replans, reruns, approvals, and workflow transitions will appear here as the control plane becomes active.'}
                   </p>
-                  {hasActiveFilters && (
+                  {hasActiveFilters ? (
                     <button
                       type="button"
                       onClick={clearFilters}
@@ -168,6 +168,13 @@ export function AuditPage() {
                     >
                       Clear filters
                     </button>
+                  ) : (
+                    <Link
+                      to="/jobs"
+                      className="glass-pill mt-4 inline-flex font-body text-xs font-medium text-text-secondary hover:text-text-primary transition-colors"
+                    >
+                      Open jobs
+                    </Link>
                   )}
                 </td>
               </tr>

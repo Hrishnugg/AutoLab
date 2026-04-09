@@ -42,7 +42,23 @@ function toTitleCase(value: string): string {
 
 function compactTitle(value: string | null | undefined): string {
   if (!value) return 'Untitled';
-  return value.replace(/^Thread:\s*/i, '').trim();
+  return value
+    .replace(/^Thread:\s*/i, '')
+    .replace(/^Reproduce and extend:\s*/i, '')
+    .trim();
+}
+
+function compactSlug(value: string | null | undefined): string {
+  if (!value) return '—';
+  return value.replace(/-[a-f0-9]{8,}$/i, '').trim();
+}
+
+function formatSourceLabel(record: Record<string, unknown> | null, fallback: string): string {
+  if (!record) return fallback;
+  const source = readString(record, 'source');
+  const title = compactTitle(readString(record, 'title'));
+  if (source && title) return `${source}:${title}`;
+  return title || fallback;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -204,10 +220,8 @@ export function ProposalReviewPage() {
   const sourceRecord = asRecord(manifestRecords?.source_research_item);
   const tasteRecord = asRecord(manifestRecords?.taste_score);
   const hasHydratedSource = Boolean(sourceRecord?.has_full_text) || Boolean(sourceRecord?.has_pdf_artifact);
-  const sourceLabel = sourceRecord
-    ? `${readString(sourceRecord, 'source')}:${compactTitle(readString(sourceRecord, 'title'))}`
-    : truncateId(proposal.source_research_item_id ?? '');
-  const threadLabel = compactTitle(readString(threadRecord, 'slug') ?? proposal.thread_id);
+  const sourceLabel = formatSourceLabel(sourceRecord, truncateId(proposal.source_research_item_id ?? ''));
+  const threadLabel = compactSlug(readString(threadRecord, 'slug') ?? proposal.thread_id);
   const tasteScore = readNumber(tasteRecord, 'final_score');
   const reviewCards = buildReviewCards({
     reviews,
@@ -245,8 +259,8 @@ export function ProposalReviewPage() {
           <span className="font-data text-xs text-text-muted">PRO-{truncateId(proposal.id)}</span>
         </div>
 
-        <h1 className="mb-3 font-editorial text-[42px] font-light leading-tight text-text-primary">
-          {proposal.title}
+        <h1 className="mb-3 max-w-[980px] font-editorial text-[42px] font-light leading-tight text-text-primary">
+          {compactTitle(proposal.title)}
         </h1>
 
         {proposal.hypothesis && (
@@ -255,9 +269,9 @@ export function ProposalReviewPage() {
           </p>
         )}
 
-        <div className="flex flex-wrap items-center gap-6">
-          <MetaPair label="Thread" value={threadLabel} />
-          <MetaPair label="Source" value={sourceLabel} />
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+          <MetaPair label="Thread" value={threadLabel} truncate />
+          <MetaPair label="Source" value={sourceLabel} truncate />
           {computeSummary && <MetaPair label="Compute" value={computeSummary} />}
           <MetaPair label="Risk" value={risk.label} coral={risk.className === 'text-coral'} amber={risk.className === 'text-amber'} />
         </div>
@@ -270,7 +284,7 @@ export function ProposalReviewPage() {
           </h2>
           <div className="grid grid-cols-3 gap-4">
             {reviewCards.map((review) => (
-              <div key={review.axis} className="glass-card p-5">
+              <div key={review.axis} className="glass-card flex min-h-[176px] flex-col p-5">
                 <p className="mb-3 font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary">
                   {toTitleCase(review.axis)}
                 </p>
@@ -287,7 +301,7 @@ export function ProposalReviewPage() {
                   </span>
                 </div>
                 <p className="font-body text-sm leading-relaxed text-text-primary">{review.summary}</p>
-                <p className="mt-4 font-body text-[11px] text-text-muted">
+                <p className="mt-auto pt-4 font-body text-[11px] text-text-muted">
                   confidence {review.confidence}% · {review.modelLabel}
                 </p>
               </div>
@@ -345,17 +359,21 @@ function MetaPair({
   value,
   coral,
   amber,
+  truncate,
 }: {
   label: string;
   value: string;
   coral?: boolean;
   amber?: boolean;
+  truncate?: boolean;
 }) {
   const valueClass = coral ? 'text-coral' : amber ? 'text-amber' : 'text-text-primary';
   return (
     <div className="flex items-center gap-1.5">
       <span className="font-body text-xs text-text-muted">{label}</span>
-      <span className={`font-body text-xs font-medium ${valueClass}`}>{value}</span>
+      <span className={`font-body text-xs font-medium ${truncate ? 'max-w-[240px] truncate' : ''} ${valueClass}`}>
+        {value}
+      </span>
     </div>
   );
 }

@@ -38,6 +38,8 @@ const STATUS_PILL: Record<string, string> = {
   draft: 'bg-white/40 text-text-secondary',
 };
 
+const ENTITY_HUB_ROW_LIMIT = 7;
+
 function formatCents(cents: number): string {
   return `$${(cents / 100).toFixed(2)}`;
 }
@@ -178,6 +180,7 @@ function ThreadsTab({
   experimentCountByThread: Map<string, number>;
 }) {
   const navigate = useNavigate();
+  const visibleItems = items.slice(0, ENTITY_HUB_ROW_LIMIT);
 
   if (isLoading) return <Loading />;
   if (items.length === 0) return <div className="glass-panel p-1"><EmptyState message="No threads found" /></div>;
@@ -199,7 +202,7 @@ function ThreadsTab({
           </tr>
         </thead>
         <tbody>
-          {items.map((t) => (
+          {visibleItems.map((t) => (
             <tr
               key={t.id}
               onClick={() => navigate({ to: '/threads/$threadId', params: { threadId: t.id } })}
@@ -235,6 +238,13 @@ function ThreadsTab({
           ))}
         </tbody>
       </table>
+      {items.length > visibleItems.length && (
+        <div className="flex justify-end px-4 py-3">
+          <p className="font-body text-xs text-text-muted">
+            Showing {visibleItems.length} of {items.length} threads
+          </p>
+        </div>
+      )}
     </div>
   );
 }
@@ -249,6 +259,7 @@ function ProposalsTab({
   isLoading: boolean;
 }) {
   const navigate = useNavigate();
+  const visibleItems = items.slice(0, ENTITY_HUB_ROW_LIMIT);
 
   if (isLoading) return <Loading />;
   if (items.length === 0) return <div className="glass-panel p-1"><EmptyState message="No proposals found" /></div>;
@@ -265,7 +276,7 @@ function ProposalsTab({
           </tr>
         </thead>
         <tbody>
-          {items.map((p) => (
+          {visibleItems.map((p) => (
             <tr
               key={p.id}
               onClick={() => navigate({ to: '/proposals/$proposalId', params: { proposalId: p.id } })}
@@ -290,6 +301,13 @@ function ProposalsTab({
           ))}
         </tbody>
       </table>
+      {items.length > visibleItems.length && (
+        <div className="flex justify-end px-4 py-3">
+          <p className="font-body text-xs text-text-muted">
+            Showing {visibleItems.length} of {items.length} proposals
+          </p>
+        </div>
+      )}
     </div>
   );
 }
@@ -304,6 +322,7 @@ function ExperimentsTab({
   isLoading: boolean;
 }) {
   const navigate = useNavigate();
+  const visibleItems = items.slice(0, ENTITY_HUB_ROW_LIMIT);
 
   if (isLoading) return <Loading />;
   if (items.length === 0) return <div className="glass-panel p-1"><EmptyState message="No experiments found" /></div>;
@@ -321,7 +340,7 @@ function ExperimentsTab({
           </tr>
         </thead>
         <tbody>
-          {items.map((exp) => (
+          {visibleItems.map((exp) => (
             <tr
               key={exp.id}
               onClick={() => navigate({ to: '/experiments/$experimentId', params: { experimentId: exp.id } })}
@@ -337,6 +356,13 @@ function ExperimentsTab({
           ))}
         </tbody>
       </table>
+      {items.length > visibleItems.length && (
+        <div className="flex justify-end px-4 py-3">
+          <p className="font-body text-xs text-text-muted">
+            Showing {visibleItems.length} of {items.length} experiments
+          </p>
+        </div>
+      )}
     </div>
   );
 }
@@ -350,6 +376,7 @@ function ReportsTab({
   items: ReportListItem[];
   isLoading: boolean;
 }) {
+  const visibleItems = items.slice(0, ENTITY_HUB_ROW_LIMIT);
 
   if (isLoading) return <Loading />;
   if (items.length === 0) return <div className="glass-panel p-1"><EmptyState message="No reports found" /></div>;
@@ -365,7 +392,7 @@ function ReportsTab({
           </tr>
         </thead>
         <tbody>
-          {items.map((r) => (
+          {visibleItems.map((r) => (
             <tr key={r.id} className="border-b border-white/20 hover:bg-white/30 transition-colors">
               <td className="px-4 py-3">
                 <p className="font-body text-sm text-text-primary">{r.title}</p>
@@ -381,6 +408,13 @@ function ReportsTab({
           ))}
         </tbody>
       </table>
+      {items.length > visibleItems.length && (
+        <div className="flex justify-end px-4 py-3">
+          <p className="font-body text-xs text-text-muted">
+            Showing {visibleItems.length} of {items.length} reports
+          </p>
+        </div>
+      )}
     </div>
   );
 }
