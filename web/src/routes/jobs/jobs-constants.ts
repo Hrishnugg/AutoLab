@@ -22,6 +22,10 @@ export const WORKFLOW_KIND_META: Record<WorkflowKind, WorkflowKindMeta> = {
   // Governance
   council: { label: 'Council', group: 'Governance' },
   strategic_council: { label: 'Strategic Council', group: 'Governance' },
+  // Execution
+  engineer_dispatch: { label: 'Dispatch', group: 'Execution' },
+  engineer_sync: { label: 'Sync', group: 'Execution' },
+  chronicler: { label: 'Chronicler', group: 'Execution' },
   // Manifest
   manifest_refresh: { label: 'Manifest Refresh', group: 'Manifest' },
   // Taste

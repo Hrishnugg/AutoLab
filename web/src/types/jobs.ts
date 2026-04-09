@@ -10,6 +10,8 @@ export type WorkflowKind =
   | 'review'
   // Governance
   | 'council' | 'strategic_council'
+  // Execution
+  | 'engineer_dispatch' | 'engineer_sync' | 'chronicler'
   // Manifest
   | 'manifest_refresh'
   // Taste

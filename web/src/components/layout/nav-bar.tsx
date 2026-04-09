@@ -92,25 +92,21 @@ export function NavBar() {
   const currentRoute =
     ROUTE_CONTEXTS.find((route) => matchesRoute(currentPath, route.prefix)) ??
     { prefix: '/dashboard', label: 'Pipeline', activeTo: '/dashboard' };
-  const currentLabel = currentRoute.label;
   const activeTo = currentRoute.activeTo;
 
   return (
-    <nav className="flex items-center justify-between py-6">
+    <nav className="relative flex items-center justify-between py-4">
       <div className="relative" ref={ref}>
         <button
           onClick={() => setOpen(!open)}
-          className="glass-pill font-body text-xs font-medium tracking-wider text-text-primary cursor-pointer hover:bg-white/70 transition-colors flex items-center gap-2"
+          aria-label="Open navigation"
+          className="flex cursor-pointer items-center gap-2 rounded-full border border-white/60 bg-white/50 px-[18px] py-2 font-body text-xs font-medium tracking-[0.04em] text-text-primary transition-colors hover:bg-white/70"
         >
           AUTOLAB <span className="text-text-muted">||</span>
-          <span className="text-text-secondary font-normal ml-1">{currentLabel}</span>
-          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={`text-text-muted transition-transform ${open ? 'rotate-180' : ''}`}>
-            <path d="m6 9 6 6 6-6" />
-          </svg>
         </button>
 
         {open && (
-          <div className="absolute top-full left-0 mt-2 w-[280px] glass-panel p-3 z-50 shadow-lg">
+          <div className="absolute top-full left-0 z-50 mt-2 w-[280px] rounded-2xl border border-white/60 bg-white/72 p-3 shadow-lg backdrop-blur-xl">
             {NAV_GROUPS.map((group) => (
               <div key={group.label} className="mb-2 last:mb-0">
                 <p className="font-body text-[10px] font-medium uppercase tracking-[0.06em] text-text-muted px-2 py-1.5">
@@ -136,11 +132,14 @@ export function NavBar() {
         )}
       </div>
 
-      <div className="flex items-center gap-3">
-        <div className="glass-pill font-body text-[10px] font-medium tracking-wider text-text-muted">
-          V 1.0
+      <div className="pointer-events-none absolute left-1/2 -translate-x-1/2">
+        <div className="rounded-full border border-white/60 bg-white/50 px-5 py-2 font-body text-[10px] font-medium tracking-[0.08em] text-text-muted backdrop-blur-xl">
+          V 1.0 2483-2121-XR
         </div>
-        <div className="glass-pill font-body text-[10px] font-medium tracking-wider text-forest">
+      </div>
+
+      <div className="flex items-center gap-3">
+        <div className="rounded-full border border-white/60 bg-white/50 px-[18px] py-2 font-body text-[10px] font-medium tracking-[0.08em] text-forest/85 backdrop-blur-xl">
           SYSTEM NOMINAL
         </div>
       </div>

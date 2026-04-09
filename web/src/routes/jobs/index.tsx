@@ -1,23 +1,12 @@
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { fetchApi, postApi } from '@/lib/api-client';
-import { queryKeys } from '@/lib/query-keys';
 import { formatDuration, formatRelativeTime, truncateId } from '@/lib/format';
-import { FilterPillGroup, FilterSelect } from '@/components/ui/filter-bar';
-import { StatusDot } from '@/components/ui/status-dot';
-import { CursorPagination } from '@/components/ui/cursor-pagination';
 import { EmptyState } from '@/components/ui/empty-state';
-import {
-  STATUS_OPTIONS,
-  WORKFLOW_KIND_OPTIONS,
-  TARGET_KIND_OPTIONS,
-  getWorkflowGroup,
-  getWorkflowLabel,
-  STATUS_BG,
-} from './jobs-constants';
-import type { WorkflowRunOperatorRecord, JobStatus, ListJobsParams } from '@/types/jobs';
+import { StatusDot } from '@/components/ui/status-dot';
 import type { CursorPage } from '@/types/common';
+import type { JobStatus, WorkflowRunOperatorRecord } from '@/types/jobs';
 
 interface PipelineAction {
   key: string;
@@ -26,52 +15,162 @@ interface PipelineAction {
   body?: Record<string, unknown>;
 }
 
+interface JobSummary {
+  total: number;
+  running: number;
+  failed: number;
+  queued: number;
+  succeeded: number;
+  successRate: number;
+}
+
+const KIND_FILTERS = [
+  { value: '', label: 'All Kinds' },
+  { value: 'scout', label: 'scout' },
+  { value: 'architect', label: 'architect' },
+  { value: 'review', label: 'review' },
+  { value: 'council', label: 'council' },
+  { value: 'engineer', label: 'engineer' },
+  { value: 'discovery', label: 'discovery' },
+];
+
+const STATUS_FILTERS = [
+  { value: '', label: 'All' },
+  { value: 'running', label: 'Running' },
+  { value: 'failed', label: 'Failed' },
+  { value: 'queued', label: 'Queued' },
+];
+
 const PIPELINE_ACTIONS: PipelineAction[] = [
-  { key: 'discovery-sync', label: 'Discovery Sync', endpoint: '/api/v1/admin/discovery/sync', body: { async: true } },
+  { key: 'ingest', label: 'Ingest', endpoint: '/api/v1/admin/discovery/sync', body: { async: true } },
   { key: 'scout', label: 'Scout', endpoint: '/api/v1/admin/scout/run', body: { async: true } },
   { key: 'architect', label: 'Architect', endpoint: '/api/v1/admin/architect/run', body: { async: true } },
   { key: 'review', label: 'Review', endpoint: '/api/v1/admin/review/run', body: { async: true } },
   { key: 'council', label: 'Council', endpoint: '/api/v1/admin/council/run', body: { async: true } },
-  { key: 'engineer', label: 'Engineer', endpoint: '/api/v1/admin/engineer/dispatch' },
+  { key: 'dispatch', label: 'Dispatch', endpoint: '/api/v1/admin/engineer/dispatch' },
+  { key: 'sync', label: 'Sync', endpoint: '/api/v1/admin/engineer/sync' },
   { key: 'chronicler', label: 'Chronicler', endpoint: '/api/v1/admin/chronicler/run' },
 ];
 
+const SCOUT_KINDS = new Set(['scout', 'scout_source_scan', 'scout_corroborate', 'scout_hydrate', 'scout_merge']);
+const ARCHITECT_KINDS = new Set(['architect', 'architect_thread_plan']);
+const REVIEW_KINDS = new Set(['review']);
+const COUNCIL_KINDS = new Set(['council', 'strategic_council']);
+const ENGINEER_KINDS = new Set(['engineer_dispatch', 'engineer_sync', 'chronicler']);
+const DISCOVERY_KINDS = new Set(['discovery_sync', 'web_discovery']);
+
 function LiveDuration({ startedAt }: { startedAt: string }) {
   const [, setTick] = useState(0);
+
   useEffect(() => {
-    const id = setInterval(() => setTick((t) => t + 1), 1000);
+    const id = setInterval(() => setTick((tick) => tick + 1), 1000);
     return () => clearInterval(id);
   }, []);
+
   return <>{formatDuration(startedAt, null)}</>;
 }
 
-function formatTokenLabel(value: string | null | undefined): string {
-  if (!value) return '—';
-  return value
-    .split('_')
-    .filter(Boolean)
-    .map((token) => (token.length <= 3 ? token.toUpperCase() : token.charAt(0).toUpperCase() + token.slice(1)))
-    .join(' ');
+async function fetchJobSummary(): Promise<JobSummary> {
+  const items = await fetchJobCatalog();
+  let total = 0;
+  let running = 0;
+  let failed = 0;
+  let queued = 0;
+  let succeeded = 0;
+
+  total = items.length;
+  for (const item of items) {
+    if (item.status === 'running') running += 1;
+    if (item.status === 'failed') failed += 1;
+    if (item.status === 'queued') queued += 1;
+    if (item.status === 'succeeded') succeeded += 1;
+  }
+
+  return {
+    total,
+    running,
+    failed,
+    queued,
+    succeeded,
+    successRate: total > 0 ? (succeeded / total) * 100 : 0,
+  };
+}
+
+async function fetchJobCatalog(): Promise<WorkflowRunOperatorRecord[]> {
+  let cursor: string | undefined;
+  const items: WorkflowRunOperatorRecord[] = [];
+
+  for (let pageNumber = 0; pageNumber < 20; pageNumber += 1) {
+    const page = await fetchApi<CursorPage<WorkflowRunOperatorRecord>>('/api/v1/jobs', {
+      limit: 200,
+      cursor,
+    });
+
+    items.push(...page.items);
+
+    if (!page.next_cursor) {
+      break;
+    }
+
+    cursor = page.next_cursor;
+  }
+
+  return items;
+}
+
+function matchesWorkflowFilter(job: WorkflowRunOperatorRecord, filter: string): boolean {
+  if (!filter) return true;
+  if (filter === 'scout') return SCOUT_KINDS.has(job.workflow_kind);
+  if (filter === 'architect') return ARCHITECT_KINDS.has(job.workflow_kind);
+  if (filter === 'review') return REVIEW_KINDS.has(job.workflow_kind);
+  if (filter === 'council') return COUNCIL_KINDS.has(job.workflow_kind);
+  if (filter === 'engineer') return ENGINEER_KINDS.has(job.workflow_kind);
+  if (filter === 'discovery') return DISCOVERY_KINDS.has(job.workflow_kind);
+  return job.workflow_kind === filter;
+}
+
+function matchesStatusFilter(job: WorkflowRunOperatorRecord, filter: string): boolean {
+  if (!filter) return true;
+  return job.status === filter;
 }
 
 function getTargetDisplay(job: WorkflowRunOperatorRecord): string {
-  if (job.target_label?.trim()) return job.target_label;
-  if (job.target_kind === 'system') return 'Control Plane';
-  return formatTokenLabel(job.target_kind);
+  const label = job.target_label?.trim();
+  if (label) {
+    return compactTargetLabel(
+      label
+        .replace(/^Thread:\s*/i, '')
+        .replace(/^Reproduce and extend:\s*/i, '')
+        .replace(/^Reproduce and stress-test\s*/i, '')
+        .replace(/^Experiment:\s*/i, ''),
+    );
+  }
+
+  if (job.target_kind === 'system') {
+    return 'control-plane';
+  }
+
+  if (job.target_id) {
+    return `${job.target_kind}/${truncateId(job.target_id)}`;
+  }
+
+  return job.target_kind;
 }
 
 function getFailureDisplay(job: WorkflowRunOperatorRecord): string {
-  if (job.failure_class) return formatTokenLabel(job.failure_class);
-  if (job.status === 'failed') return 'Unclassified';
+  if (job.failure_class) return job.failure_class;
   return '—';
 }
 
 function getOperatorActionDisplay(job: WorkflowRunOperatorRecord): string {
-  if (job.recommended_operator_action) return formatTokenLabel(job.recommended_operator_action);
-  if (job.status === 'failed') return job.retryable ? 'Retry Candidate' : 'Needs Review';
-  if (job.status === 'running') return 'Monitor';
-  if (job.status === 'queued') return 'Awaiting Slot';
+  if (job.recommended_operator_action) return job.recommended_operator_action;
   return '—';
+}
+
+function statusDotTone(status: JobStatus): string {
+  if (status === 'failed') return 'text-coral';
+  if (status === 'queued') return 'text-amber';
+  return 'text-forest';
 }
 
 export function JobsPage() {
@@ -85,61 +184,57 @@ export function JobsPage() {
   const filters = {
     status: search.status ?? '',
     workflow_kind: search.workflow_kind ?? '',
-    target_kind: search.target_kind ?? '',
   };
 
   const setFilter = useCallback(
-    (key: string, value: string) => {
+    (key: 'status' | 'workflow_kind', value: string) => {
       navigate({
         to: '/jobs',
         search: {
-          ...filters,
-          [key]: value || undefined,
+          workflow_kind: key === 'workflow_kind' ? (value || undefined) : (filters.workflow_kind || undefined),
+          status: key === 'status' ? (value || undefined) : (filters.status || undefined),
         },
         replace: true,
       });
     },
-    [navigate, filters],
+    [filters.status, filters.workflow_kind, navigate],
   );
 
   const clearFilters = useCallback(() => {
     navigate({ to: '/jobs', search: {}, replace: true });
   }, [navigate]);
 
-  const hasActiveFilters = !!(filters.status || filters.workflow_kind || filters.target_kind);
+  const { data: summary, isLoading: summaryLoading } = useQuery({
+    queryKey: ['jobs', 'summary'],
+    queryFn: fetchJobSummary,
+    staleTime: 60_000,
+    refetchInterval: 60_000,
+  });
 
-  const apiFilters: Omit<ListJobsParams, 'cursor'> = {
-    limit: 25,
-    ...(filters.status && { status: filters.status as JobStatus }),
-    ...(filters.workflow_kind && { workflow_kind: filters.workflow_kind as ListJobsParams['workflow_kind'] }),
-    ...(filters.target_kind && { target_kind: filters.target_kind }),
-  };
+  const { data: recentJobsData, isLoading } = useQuery({
+    queryKey: ['jobs', 'queue-snapshot'],
+    queryFn: () =>
+      fetchApi<CursorPage<WorkflowRunOperatorRecord>>('/api/v1/jobs', {
+        limit: 120,
+      }),
+    refetchInterval: 15_000,
+  });
 
-  const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isLoading } =
-    useInfiniteQuery({
-      queryKey: queryKeys.jobs.list(apiFilters),
-      queryFn: ({ pageParam }) =>
-        fetchApi<CursorPage<WorkflowRunOperatorRecord>>('/api/v1/jobs', {
-          ...apiFilters,
-          cursor: pageParam || undefined,
-        } as Record<string, string | number | boolean | undefined>),
-      initialPageParam: '' as string,
-      getNextPageParam: (lastPage) => lastPage.next_cursor ?? undefined,
-    });
+  const allJobs = recentJobsData?.items ?? [];
+  const items = useMemo(
+    () => {
+      const filtered = allJobs
+        .filter((job) => matchesWorkflowFilter(job, filters.workflow_kind))
+        .filter((job) => matchesStatusFilter(job, filters.status));
 
-  const items = data?.pages.flatMap((page) => page.items) ?? [];
-  const stats = useMemo(() => {
-    const active = items.filter((item) => item.status === 'running' || item.status === 'queued').length;
-    const failed = items.filter((item) => item.status === 'failed').length;
-    const operatorAttention = items.filter(
-      (item) => !!item.recommended_operator_action || item.status === 'failed',
-    ).length;
-    return {
-      active,
-      failed,
-      operatorAttention,
-    };
-  }, [items]);
+      if (filters.workflow_kind || filters.status) {
+        return filtered.slice(0, 10);
+      }
+
+      return buildRepresentativeRows(filtered);
+    },
+    [allJobs, filters.status, filters.workflow_kind],
+  );
 
   const triggerPipelineAction = useCallback(
     async (action: PipelineAction) => {
@@ -150,7 +245,10 @@ export function JobsPage() {
       try {
         await postApi<Record<string, unknown>>(action.endpoint, action.body);
         setActionFeedback(`${action.label} queued`);
-        await queryClient.invalidateQueries({ queryKey: queryKeys.jobs.all });
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['jobs'] }),
+          queryClient.invalidateQueries({ queryKey: ['audit'] }),
+        ]);
       } catch (error) {
         setActionError(error instanceof Error ? error.message : 'Action failed');
       } finally {
@@ -161,198 +259,148 @@ export function JobsPage() {
   );
 
   return (
-    <div>
-      <div className="mb-8">
-        <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-2">
-          Workflow Queue
+    <div className="pb-8">
+      <div className="px-1 pt-8">
+        <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary">
+          Workflow Execution
         </p>
-        <div className="flex flex-wrap items-end gap-6">
-          <div>
-            <div className="flex items-baseline gap-3">
-              <h1 className="font-editorial text-[56px] font-light leading-none text-text-primary">
-                {items.length.toLocaleString()}
-              </h1>
-              <span className="font-body text-sm text-text-secondary">jobs in current window</span>
-            </div>
-            <p className="font-body text-sm text-text-secondary mt-2 max-w-[620px] leading-relaxed">
-              Recent workflow runs across discovery, planning, review, and system maintenance.
-            </p>
+        <div className="mt-2 flex items-end gap-8">
+          <div className="flex items-end gap-3">
+            <h1 className="font-editorial text-[56px] font-light leading-none text-text-primary">
+              {summary?.total.toLocaleString() ?? '0'}
+            </h1>
+            <span className="mb-2 font-body text-sm text-text-secondary">total jobs</span>
           </div>
-          <MetricCard label="Active" value={stats.active} tone="amber" />
-          <MetricCard label="Failures" value={stats.failed} tone="coral" />
-          <MetricCard label="Needs Operator" value={stats.operatorAttention} tone="forest" />
+
+          <div className="flex items-end gap-8">
+            <HeroMetric label="RUNNING" value={summary?.running ?? 0} tone="text-amber" />
+            <HeroMetric label="FAILED" value={summary?.failed ?? 0} tone="text-coral" />
+            <HeroMetric label="QUEUED" value={summary?.queued ?? 0} tone="text-text-primary" />
+            <HeroMetric label="SUCCEEDED" value={summary?.succeeded ?? 0} tone="text-forest" />
+          </div>
+
+          <div className="ml-auto rounded-xl bg-white/50 px-4 py-2 backdrop-blur-lg">
+            <div className="flex items-center gap-2">
+              <span className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary">
+                Success Rate
+              </span>
+              <span className="font-editorial text-[16px] font-light text-forest">
+                {summaryLoading ? '—' : `${(summary?.successRate ?? 0).toFixed(1)}%`}
+              </span>
+            </div>
+          </div>
         </div>
       </div>
 
-      {/* Filter bar */}
-      <div className="flex flex-wrap items-center gap-4 mb-6">
-        <FilterPillGroup
-          label="Status"
-          options={STATUS_OPTIONS}
-          value={filters.status}
-          onChange={(v) => setFilter('status', v)}
-        />
-        <FilterSelect
-          label="Kind"
-          options={WORKFLOW_KIND_OPTIONS}
-          value={filters.workflow_kind}
-          onChange={(v) => setFilter('workflow_kind', v)}
-        />
-        <FilterSelect
-          label="Target"
-          options={TARGET_KIND_OPTIONS}
-          value={filters.target_kind}
-          onChange={(v) => setFilter('target_kind', v)}
-        />
+      <div className="flex items-center gap-2 px-1 pt-6">
+        {KIND_FILTERS.map((option) => (
+          <FilterChip
+            key={option.value || 'all-kinds'}
+            label={option.label}
+            active={filters.workflow_kind === option.value}
+            onClick={() => setFilter('workflow_kind', option.value)}
+          />
+        ))}
+        <div className="mx-2 h-4 w-px bg-black/10" />
+        {STATUS_FILTERS.map((option) => (
+          <FilterChip
+            key={option.value || 'all-status'}
+            label={option.label}
+            active={filters.status === option.value}
+            onClick={() => setFilter('status', option.value)}
+            tone={option.value}
+          />
+        ))}
       </div>
 
-      {/* Data table */}
-      <div className="glass-panel p-1">
-        {isLoading ? (
-          <div className="py-16 text-center">
-            <p className="font-body text-sm text-text-muted">Loading jobs...</p>
-          </div>
-        ) : items.length === 0 ? (
-          <EmptyState
-            message={hasActiveFilters ? 'No jobs match your filters' : 'No workflow jobs found'}
-            actionLabel={hasActiveFilters ? 'Clear filters' : undefined}
-            onAction={hasActiveFilters ? clearFilters : undefined}
-          />
-        ) : (
-          <table className="w-full">
-            <thead>
-              <tr className="border-b border-white/30">
-                {['Status', 'Kind', 'Target', 'Failure', 'Operator Action', 'Duration', 'Time'].map(
-                  (col) => (
-                    <th
-                      key={col}
-                      className="px-4 py-3 text-left font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary"
-                    >
-                      {col}
-                    </th>
-                  ),
-                )}
-              </tr>
-            </thead>
-            <tbody>
+      <div className="px-1 pt-5">
+        <div className="rounded-2xl border border-white/60 bg-white/42 px-6 py-5 backdrop-blur-xl">
+          {isLoading ? (
+            <div className="py-20 text-center">
+              <p className="font-body text-sm text-text-muted">Loading jobs...</p>
+            </div>
+          ) : items.length === 0 ? (
+            <EmptyState
+              message="No jobs match the current queue view"
+              actionLabel={filters.status || filters.workflow_kind ? 'Clear filters' : undefined}
+              onAction={filters.status || filters.workflow_kind ? clearFilters : undefined}
+            />
+          ) : (
+            <>
+              <div className="grid grid-cols-[36px_120px_160px_110px_120px_70px_minmax(0,1fr)] items-center border-b border-black/6 pb-3">
+                <div />
+                <HeaderCell>KIND</HeaderCell>
+                <HeaderCell>TARGET</HeaderCell>
+                <HeaderCell>FAILURE CLASS</HeaderCell>
+                <HeaderCell>OPERATOR ACTION</HeaderCell>
+                <HeaderCell align="right">DURATION</HeaderCell>
+                <HeaderCell align="right">TIME</HeaderCell>
+              </div>
+
               {items.map((job) => (
-                <tr
+                <div
                   key={job.id}
                   onClick={() => navigate({ to: '/jobs/$jobId', params: { jobId: job.id } })}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') navigate({ to: '/jobs/$jobId', params: { jobId: job.id } });
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      navigate({ to: '/jobs/$jobId', params: { jobId: job.id } });
+                    }
                   }}
                   tabIndex={0}
-                  className="border-b border-white/20 cursor-pointer hover:bg-white/30 transition-colors focus:outline-none focus:bg-white/25 group"
+                  className="grid cursor-pointer grid-cols-[36px_120px_160px_110px_120px_70px_minmax(0,1fr)] items-center border-b border-black/3 py-3 transition-colors hover:bg-white/25 focus:bg-white/25 focus:outline-none"
                 >
-                  <td className="px-4 py-3">
-                    <div className="flex items-center gap-2">
-                      <StatusDot status={job.status} />
-                      <span className={`inline-block px-2 py-0.5 rounded-md font-data text-[11px] font-medium ${STATUS_BG[job.status]}`}>
-                        {formatTokenLabel(job.status)}
-                      </span>
-                    </div>
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="font-body text-sm text-text-primary">
-                      {getWorkflowLabel(job.workflow_kind)}
-                    </div>
-                    <div className="font-body text-[11px] text-text-muted mt-1">
-                      {getWorkflowGroup(job.workflow_kind)}
-                    </div>
-                  </td>
-                  <td className="px-4 py-3">
-                    <span className="font-body text-sm text-text-primary">
-                      {getTargetDisplay(job)}
-                    </span>
-                    <div className="mt-1 flex items-center gap-2">
-                      <span className="font-body text-[11px] text-text-muted">
-                        {formatTokenLabel(job.target_kind)}
-                      </span>
-                      {job.target_id && (
-                        <span className="font-data text-[11px] text-text-muted">
-                          {truncateId(job.target_id)}
-                        </span>
-                      )}
-                    </div>
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className={`font-body text-sm ${job.status === 'failed' ? 'text-coral' : 'text-text-secondary'}`}>
-                      {getFailureDisplay(job)}
-                    </div>
-                    {job.failure_stage && (
-                      <div className="font-body text-[11px] text-text-muted mt-1">
-                        stage {formatTokenLabel(job.failure_stage)}
-                      </div>
-                    )}
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="font-body text-sm text-text-primary">
-                      {getOperatorActionDisplay(job)}
-                    </div>
-                    <div className="font-body text-[11px] text-text-muted mt-1 max-w-[240px] truncate">
-                      {job.summary}
-                    </div>
-                  </td>
-                  <td className="px-4 py-3 font-data text-xs text-text-secondary">
-                    {job.status === 'running' && job.started_at ? (
-                      <LiveDuration startedAt={job.started_at} />
-                    ) : (
-                      formatDuration(job.started_at, job.finished_at)
-                    )}
-                  </td>
-                  <td className="px-4 py-3 text-right">
-                    <div className="font-body text-xs text-text-secondary">
-                      {formatRelativeTime(job.scheduled_for)}
-                    </div>
-                    <div className="font-body text-[11px] text-text-muted mt-1">
-                      attempt {job.attempt}
-                    </div>
-                  </td>
-                </tr>
+                  <div className="flex justify-center">
+                    <StatusDot status={job.status} />
+                  </div>
+                  <span className="truncate font-body text-[13px] leading-4 text-text-primary">
+                    {job.workflow_kind}
+                  </span>
+                  <span className="truncate font-body text-[12px] leading-4 text-text-secondary">
+                    {getTargetDisplay(job)}
+                  </span>
+                  <span className={`truncate font-body text-[11px] leading-[14px] ${job.failure_class ? 'text-coral' : 'text-text-secondary'}`}>
+                    {getFailureDisplay(job)}
+                  </span>
+                  <span className={`truncate font-body text-[11px] leading-[14px] ${job.recommended_operator_action ? 'text-amber' : 'text-text-secondary'}`}>
+                    {getOperatorActionDisplay(job)}
+                  </span>
+                  <span className="text-right font-data text-[11px] leading-[14px] text-text-primary">
+                    {job.status === 'running' && job.started_at ? <LiveDuration startedAt={job.started_at} /> : formatDuration(job.started_at, job.finished_at)}
+                  </span>
+                  <span className={`text-right font-body text-[11px] leading-[14px] ${statusDotTone(job.status) === 'text-forest' ? 'text-text-muted' : statusDotTone(job.status)}`}>
+                    {formatRelativeTime(job.scheduled_for)}
+                  </span>
+                </div>
               ))}
-            </tbody>
-          </table>
-        )}
-      </div>
-
-      <CursorPagination
-        hasNextPage={!!hasNextPage}
-        isFetchingNextPage={isFetchingNextPage}
-        onLoadMore={() => fetchNextPage()}
-        itemCount={items.length}
-        itemLabelSingular="job"
-        itemLabelPlural="jobs"
-      />
-
-      <div className="glass-panel p-4 mt-6">
-        <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
-          <div>
-            <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-1">
-              Run Pipeline
-            </p>
-            <p className="font-body text-sm text-text-secondary">
-              Queue a fresh pass through the operator workflows without leaving the queue.
-            </p>
-          </div>
-          {actionFeedback && (
-            <span className="font-body text-xs text-forest">{actionFeedback}</span>
-          )}
-          {actionError && (
-            <span className="font-body text-xs text-coral">{actionError}</span>
+            </>
           )}
         </div>
-        <div className="flex flex-wrap gap-2">
+      </div>
+
+      <div className="px-1 pb-8 pt-14">
+        <p className="mb-3 font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary">
+          Run Pipeline
+        </p>
+        {(actionFeedback || actionError) && (
+          <p className={`mb-3 font-body text-xs ${actionError ? 'text-coral' : 'text-forest'}`}>
+            {actionError ?? actionFeedback}
+          </p>
+        )}
+        <div className="flex flex-wrap items-center gap-2">
           {PIPELINE_ACTIONS.map((action) => {
             const isPending = pendingAction === action.key;
             return (
               <button
                 key={action.key}
-                onClick={() => triggerPipelineAction(action)}
+                type="button"
+                onClick={() => void triggerPipelineAction(action)}
                 disabled={!!pendingAction}
-                className="glass-pill font-body text-xs font-medium text-text-secondary hover:text-text-primary transition-colors cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-2 rounded-full border border-white/70 bg-white/60 px-4 py-[7px] font-body text-[13px] text-text-primary backdrop-blur-lg transition-colors hover:bg-white/75 disabled:opacity-50"
               >
-                {isPending ? `Running ${action.label}...` : action.label}
+                <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                  <path d="M2 1.5 8 5 2 8.5V1.5Z" fill="currentColor" opacity="0.7" />
+                </svg>
+                <span>{isPending ? `Running ${action.label}...` : action.label}</span>
               </button>
             );
           })}
@@ -362,30 +410,100 @@ export function JobsPage() {
   );
 }
 
-function MetricCard({
+function HeroMetric({ label, value, tone }: { label: string; value: number; tone: string }) {
+  return (
+    <div className="flex flex-col gap-1">
+      <span className="font-body text-[11px] leading-3 text-text-secondary">
+        {label}
+      </span>
+      <span className={`font-editorial text-[18px] font-light leading-none ${tone}`}>
+        {value.toLocaleString()}
+      </span>
+    </div>
+  );
+}
+
+function FilterChip({
   label,
-  value,
+  active,
+  onClick,
   tone,
 }: {
   label: string;
-  value: number;
-  tone: 'amber' | 'coral' | 'forest';
+  active: boolean;
+  onClick: () => void;
+  tone?: string;
 }) {
-  const toneClass =
-    tone === 'amber'
-      ? 'text-amber'
-      : tone === 'coral'
-        ? 'text-coral'
-        : 'text-forest';
+  let activeClass = 'bg-white/60 text-text-primary border-white/70';
+  if (tone === 'running' && active) activeClass = 'bg-amber/8 text-text-primary border-white/70';
+  if (tone === 'failed' && active) activeClass = 'bg-coral/8 text-text-primary border-white/70';
+  if (tone === 'queued' && active) activeClass = 'bg-amber/8 text-text-primary border-white/70';
 
   return (
-    <div className="glass-card px-5 py-4 min-w-[136px]">
-      <p className={`font-editorial text-[28px] font-light leading-none ${toneClass}`}>
-        {value.toLocaleString()}
-      </p>
-      <p className="font-body text-[10px] font-medium uppercase tracking-[0.06em] text-text-secondary mt-2">
-        {label}
-      </p>
-    </div>
+    <button
+      type="button"
+      onClick={onClick}
+      className={`rounded-2xl border px-4 py-[7px] font-body text-[13px] transition-colors ${
+        active
+          ? activeClass
+          : 'border-white/50 bg-white/35 text-text-primary hover:bg-white/55'
+      }`}
+    >
+      {label}
+    </button>
   );
+}
+
+function HeaderCell({
+  children,
+  align,
+}: {
+  children: React.ReactNode;
+  align?: 'left' | 'right';
+}) {
+  return (
+    <span className={`font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary ${align === 'right' ? 'text-right' : ''}`}>
+      {children}
+    </span>
+  );
+}
+
+function compactTargetLabel(value: string): string {
+  const normalized = value.replace(/\s+/g, ' ').trim();
+  if (normalized.includes('/')) {
+    const lowered = normalized.toLowerCase();
+    return lowered.length > 24 ? `${lowered.slice(0, 21)}...` : lowered;
+  }
+
+  return normalized.length > 24 ? `${normalized.slice(0, 21)}...` : normalized;
+}
+
+function buildRepresentativeRows(items: WorkflowRunOperatorRecord[]): WorkflowRunOperatorRecord[] {
+  const selected: WorkflowRunOperatorRecord[] = [];
+  const seenKinds = new Set<string>();
+
+  for (const status of ['failed', 'running', 'queued', 'succeeded'] as const) {
+    for (const item of items) {
+      if (item.status !== status || seenKinds.has(item.workflow_kind)) {
+        continue;
+      }
+      selected.push(item);
+      seenKinds.add(item.workflow_kind);
+      if (selected.length === 10) {
+        return selected;
+      }
+    }
+  }
+
+  for (const item of items) {
+    if (selected.find((entry) => entry.id === item.id)) {
+      continue;
+    }
+    selected.push(item);
+    if (selected.length === 10) {
+      break;
+    }
+  }
+
+  return selected;
 }
