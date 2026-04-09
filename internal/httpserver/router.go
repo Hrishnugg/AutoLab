@@ -2,10 +2,13 @@ package httpserver
 
 import (
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/go-chi/cors"
 
 	"github.com/Hrishnugg/AutoLab/internal/api"
 )
@@ -13,6 +16,21 @@ import (
 func NewRouter(handler *api.Handler, timeout time.Duration) http.Handler {
 	router := chi.NewRouter()
 
+	router.Use(cors.Handler(cors.Options{
+		AllowOriginFunc: func(r *http.Request, origin string) bool {
+			parsed, err := url.Parse(origin)
+			if err != nil {
+				return false
+			}
+
+			host := strings.Trim(parsed.Hostname(), "[]")
+			return host == "localhost" || host == "127.0.0.1" || host == "::1"
+		},
+		AllowedMethods:   []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
+		AllowedHeaders:   []string{"Content-Type", "Authorization"},
+		AllowCredentials: true,
+		MaxAge:           300,
+	}))
 	router.Use(middleware.RequestID)
 	router.Use(middleware.RealIP)
 	router.Use(middleware.Recoverer)

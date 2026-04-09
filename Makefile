@@ -1,6 +1,6 @@
 APP_NAME=lab
 
-.PHONY: run build fmt test tidy db-up db-down migrate smoke-live-planning test-db-integration
+.PHONY: run build fmt test tidy db-up db-down migrate smoke-live-planning test-db-integration web-install web-dev web-build
 
 run:
 	go run ./cmd/$(APP_NAME)
@@ -41,3 +41,12 @@ smoke-live-planning:
 
 test-db-integration:
 	AUTOLAB_RUN_DB_INTEGRATION=1 go test ./internal/integration -v $${TEST_ARGS}
+
+web-install:
+	cd web && npm install
+
+web-dev:
+	cd web && npm run dev
+
+web-build:
+	cd web && npm run build

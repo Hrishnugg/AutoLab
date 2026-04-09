@@ -9,3 +9,7 @@ dist/
 coverage.out
 __pycache__/
 *.pyc
+
+# Frontend
+web/node_modules/
+web/dist/
