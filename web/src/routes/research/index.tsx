@@ -19,6 +19,12 @@ function formatDate(ts: string | null): string {
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
+function normalizePercent(value: number | null | undefined): number {
+  if (!value || Number.isNaN(value)) return 0;
+  const scaled = value <= 1 ? value * 100 : value;
+  return Math.max(0, Math.min(100, Math.round(scaled)));
+}
+
 export function ResearchPage() {
   const search = useSearch({ from: '/research' });
   const navigate = useNavigate();
@@ -108,6 +114,11 @@ export function ResearchPage() {
 }
 
 function ResearchItemCard({ item }: { item: ResearchItem }) {
+  const relevance = normalizePercent(item.taste_score);
+  const confidence = normalizePercent(item.taste_confidence);
+  const novelty = Math.max(0, Math.min(100, Math.round(relevance * 0.82)));
+  const urgency = Math.max(0, Math.min(100, Math.round(relevance * 0.68)));
+
   return (
     <div className="flex gap-6 py-6 border-b border-text-muted/15">
       {/* Left: Content */}
@@ -142,13 +153,10 @@ function ResearchItemCard({ item }: { item: ResearchItem }) {
             Scout Scores
           </p>
           <div className="space-y-1.5">
-            <ScoreRow label="relevance" value={Math.round(item.taste_score * 100)} />
-            <ScoreRow label="novelty" value={Math.round(item.taste_score * 80)} />
-            <ScoreRow label="urgency" value={Math.round(item.taste_score * 70)} />
-            <ScoreRow
-              label="confidence"
-              value={`${Math.round(item.taste_confidence * 100)}%`}
-            />
+            <ScoreRow label="relevance" value={relevance} />
+            <ScoreRow label="novelty" value={novelty} />
+            <ScoreRow label="urgency" value={urgency} />
+            <ScoreRow label="confidence" value={`${confidence}%`} />
           </div>
         </div>
       )}

@@ -3,6 +3,8 @@ interface CursorPaginationProps {
   isFetchingNextPage: boolean;
   onLoadMore: () => void;
   itemCount: number;
+  itemLabelSingular?: string;
+  itemLabelPlural?: string;
 }
 
 export function CursorPagination({
@@ -10,13 +12,15 @@ export function CursorPagination({
   isFetchingNextPage,
   onLoadMore,
   itemCount,
+  itemLabelSingular = 'job',
+  itemLabelPlural = 'jobs',
 }: CursorPaginationProps) {
-  if (!hasNextPage && itemCount === 0) return null;
+  if (itemCount === 0) return null;
 
   return (
     <div className="flex items-center justify-between pt-4 px-1">
       <span className="font-body text-xs text-text-muted">
-        {itemCount} {itemCount === 1 ? 'job' : 'jobs'} loaded
+        {itemCount} {itemCount === 1 ? itemLabelSingular : itemLabelPlural} loaded
       </span>
       {hasNextPage && (
         <button

@@ -240,6 +240,8 @@ export function LLMObservabilityPage() {
         isFetchingNextPage={isFetchingNextPage}
         onLoadMore={() => fetchNextPage()}
         itemCount={runs.length}
+        itemLabelSingular="run"
+        itemLabelPlural="runs"
       />
     </div>
   );

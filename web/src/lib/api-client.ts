@@ -10,9 +10,17 @@ export class ApiError extends Error {
   }
 }
 
-export async function fetchApi<T>(
+async function requestApi<T>(
   endpoint: string,
-  params?: Record<string, string | number | boolean | undefined | null>,
+  {
+    method = 'GET',
+    params,
+    body,
+  }: {
+    method?: 'GET' | 'POST';
+    params?: Record<string, string | number | boolean | undefined | null>;
+    body?: unknown;
+  } = {},
 ): Promise<T> {
   const url = new URL(`${BASE_URL}${endpoint}`, window.location.origin);
 
@@ -24,7 +32,11 @@ export async function fetchApi<T>(
     }
   }
 
-  const response = await fetch(url.toString());
+  const response = await fetch(url.toString(), {
+    method,
+    headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
 
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
@@ -35,4 +47,15 @@ export async function fetchApi<T>(
   }
 
   return response.json();
+}
+
+export async function fetchApi<T>(
+  endpoint: string,
+  params?: Record<string, string | number | boolean | undefined | null>,
+): Promise<T> {
+  return requestApi<T>(endpoint, { params });
+}
+
+export async function postApi<T>(endpoint: string, body?: unknown): Promise<T> {
+  return requestApi<T>(endpoint, { method: 'POST', body });
 }

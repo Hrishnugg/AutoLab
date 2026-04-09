@@ -145,6 +145,8 @@ export function AuditPage() {
         isFetchingNextPage={isFetchingNextPage}
         onLoadMore={() => fetchNextPage()}
         itemCount={items.length}
+        itemLabelSingular="event"
+        itemLabelPlural="events"
       />
     </div>
   );

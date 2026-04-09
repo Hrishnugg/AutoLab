@@ -155,6 +155,8 @@ export function ArtifactsPage() {
         isFetchingNextPage={isFetchingNextPage}
         onLoadMore={() => fetchNextPage()}
         itemCount={items.length}
+        itemLabelSingular="artifact"
+        itemLabelPlural="artifacts"
       />
     </div>
   );

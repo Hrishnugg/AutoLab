@@ -64,6 +64,42 @@ const TASK_STATUS_DOT: Record<string, string> = {
   failed: 'bg-coral',
 };
 
+function titleCaseToken(token: string): string {
+  if (!token) return '';
+  if (token.length <= 3) return token.toUpperCase();
+  return token.charAt(0).toUpperCase() + token.slice(1);
+}
+
+function formatTopicShard(value: string): string {
+  return value
+    .split('_')
+    .filter(Boolean)
+    .map(titleCaseToken)
+    .join(' ');
+}
+
+function formatDirectionLabel(directionKey: string): string {
+  const [, rawTerms = directionKey] = directionKey.split('__');
+  const terms = rawTerms.split('_').filter(Boolean);
+  const preview = terms.slice(0, 4).map(titleCaseToken).join(' · ');
+  return preview || formatTopicShard(directionKey);
+}
+
+function getDirectionDescription(direction: DirectionWatch): string {
+  if (direction.description?.trim()) {
+    return direction.description;
+  }
+  const shard = formatTopicShard(direction.topic_shard).toLowerCase();
+  const signalCopy = direction.merged_count > 1 ? `${direction.merged_count} merged signals` : 'an emerging signal';
+  return `${signalCopy} grouped under the ${shard} frontier watch while the scout stream keeps collecting evidence.`;
+}
+
+function normalizePercent(value: number | null | undefined): number {
+  if (!value || Number.isNaN(value)) return 0;
+  const scaled = value <= 1 ? value * 100 : value;
+  return Math.max(0, Math.min(100, Math.round(scaled)));
+}
+
 export function DiscoveryCommandCenterPage() {
   const { data: directionsData } = useQuery({
     queryKey: ['discovery', 'directions'],
@@ -109,20 +145,24 @@ export function DiscoveryCommandCenterPage() {
         {directions.length === 0 ? (
           <div className="glass-panel p-1"><EmptyState message="No direction watches" /></div>
         ) : (
-          <div className="grid grid-cols-3 gap-4">
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             {directions.slice(0, 6).map((d) => (
               <div key={d.direction_key} className="glass-card p-5">
                 <div className="flex items-center justify-between mb-2">
-                  <span className="font-body text-sm font-medium text-text-primary">{d.direction_key}</span>
+                  <span className="font-body text-sm font-medium text-text-primary pr-4 line-clamp-2">
+                    {formatDirectionLabel(d.direction_key)}
+                  </span>
                   <span className={`glass-pill text-[10px] font-medium py-0.5 px-2.5 ${d.status === 'active' ? 'bg-forest/10 text-forest' : d.status === 'cooling_off' ? 'bg-amber/10 text-amber' : 'bg-white/40 text-text-secondary'}`}>
-                    {d.status}
+                    {d.status.replace('_', ' ')}
                   </span>
                 </div>
-                <p className="font-body text-xs text-text-secondary leading-relaxed mb-3 line-clamp-2">{d.description}</p>
-                <div className="flex items-center gap-3 font-body text-[10px] text-text-muted">
-                  <span>{d.topic_shard}</span>
-                  <span>score {d.score?.toFixed(2)}</span>
-                  <span>horizon {d.horizon_days}d</span>
+                <p className="font-body text-xs text-text-secondary leading-relaxed mb-3 line-clamp-3">
+                  {getDirectionDescription(d)}
+                </p>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-body text-[10px] text-text-muted">
+                  <span>{formatTopicShard(d.topic_shard)}</span>
+                  {d.score != null && <span>score {d.score.toFixed(2)}</span>}
+                  {d.horizon_days != null && <span>horizon {d.horizon_days}d</span>}
                   <span>merged {d.merged_count}</span>
                 </div>
               </div>
@@ -161,7 +201,7 @@ export function DiscoveryCommandCenterPage() {
                       <td className="px-3 py-2.5 font-body text-sm text-text-primary">{f.title}</td>
                       <td className="px-3 py-2.5 text-right font-data text-xs text-text-secondary">{Math.round(f.relevance_score)}</td>
                       <td className="px-3 py-2.5 text-right font-data text-xs text-text-secondary">{Math.round(f.novelty_score)}</td>
-                      <td className="px-3 py-2.5 text-right font-data text-xs text-forest">{Math.round(f.confidence * 100)}%</td>
+                      <td className="px-3 py-2.5 text-right font-data text-xs text-forest">{normalizePercent(f.confidence)}%</td>
                     </tr>
                   ))}
                 </tbody>
@@ -218,8 +258,12 @@ export function DiscoveryCommandCenterPage() {
                   </td>
                   <td className="px-4 py-3 font-data text-xs text-text-primary">{t.task_kind}</td>
                   <td className="px-4 py-3 font-body text-xs text-text-secondary">{t.source}</td>
-                  <td className="px-4 py-3 font-body text-xs text-text-secondary">{t.direction_key}</td>
-                  <td className="px-4 py-3 font-body text-xs text-text-secondary">{t.query || '—'}</td>
+                  <td className="px-4 py-3 font-body text-xs text-text-secondary max-w-[200px] truncate">
+                    {formatDirectionLabel(t.direction_key)}
+                  </td>
+                  <td className="px-4 py-3 font-body text-xs text-text-secondary max-w-[360px] truncate">
+                    {t.query || '—'}
+                  </td>
                   <td className="px-4 py-3 text-right font-body text-xs text-text-muted">{formatRelativeTime(t.created_at)}</td>
                 </tr>
               ))}
