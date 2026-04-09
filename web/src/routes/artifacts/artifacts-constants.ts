@@ -19,9 +19,14 @@ export const OWNER_KIND_OPTIONS: { value: string; label: string }[] = [
 ];
 
 const KIND_COLORS: Record<string, string> = {
+  report_md: 'bg-forest/10 text-forest',
   metrics_json: 'bg-amber/15 text-amber',
+  source_pdf: 'bg-forest/10 text-text-secondary',
+  checkpoint: 'bg-amber/10 text-amber',
+  stdout_log: 'bg-white/50 text-text-secondary',
   stderr_log: 'bg-coral/15 text-coral',
   run_summary: 'bg-amber/15 text-amber',
+  manifest: 'bg-forest/8 text-text-primary',
 };
 
 export function getKindPillClass(kind: string): string {
@@ -42,6 +47,13 @@ export function getArtifactReference(metadata: Record<string, unknown> | undefin
     if (typeof metadata.title === 'string') return metadata.title;
     if (typeof metadata.label === 'string') return metadata.label;
     if (typeof metadata.description === 'string') return metadata.description;
+    if (ownerKind === 'manifest') {
+      const scope = typeof metadata.scope === 'string' ? metadata.scope : null;
+      if (scope === 'proposal') return 'proposal manifest';
+      if (scope === 'thread') return 'thread manifest';
+      if (scope === 'global') return 'global manifest';
+      return 'manifest bundle';
+    }
   }
   return `${ownerKind} / ${ownerId.slice(0, 8)}`;
 }

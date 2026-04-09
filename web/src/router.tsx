@@ -56,6 +56,7 @@ interface MemorySearch {
 
 interface LLMSearch {
   prompt_role?: string;
+  model_provider?: string;
   status?: string;
 }
 
@@ -157,6 +158,7 @@ const llmRoute = createRoute({
   path: '/llm',
   validateSearch: (search: Record<string, unknown>): LLMSearch => ({
     prompt_role: (search.prompt_role as string) || undefined,
+    model_provider: (search.model_provider as string) || undefined,
     status: (search.status as string) || undefined,
   }),
   component: LLMObservabilityPage,

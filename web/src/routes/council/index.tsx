@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { fetchApi } from '@/lib/api-client';
 import { formatRelativeTime } from '@/lib/format';
 import { EmptyState } from '@/components/ui/empty-state';
+import type { ControlPlaneOverview } from '@/types/overview';
 import type {
   PortfolioPolicy,
   StrategicCouncilSession,
@@ -20,6 +21,12 @@ function formatCents(cents: number): string {
 }
 
 export function StrategicCouncilPage() {
+  const { data: overviewData } = useQuery({
+    queryKey: ['control-plane', 'overview'],
+    queryFn: () => fetchApi<{ overview: ControlPlaneOverview }>('/api/v1/control-plane/overview'),
+    refetchInterval: 30_000,
+  });
+
   const { data: policyData } = useQuery({
     queryKey: ['allocations', 'policy'],
     queryFn: () => fetchApi<{ policy: PortfolioPolicy | null }>('/api/v1/allocations/policy'),
@@ -36,6 +43,7 @@ export function StrategicCouncilPage() {
   });
 
   const policy = policyData?.policy;
+  const overview = overviewData?.overview;
   const sessions = sessionsData?.items ?? [];
   const allocations = allocationsData?.items ?? [];
   const latestSession = sessions[0];
@@ -48,8 +56,14 @@ export function StrategicCouncilPage() {
   });
   const votes = votesData?.items ?? [];
 
-  const pendingSessions = sessions.filter((s) => s.status === 'pending' || s.status === 'voting').length;
+  const pendingSessions = overview?.governance.pending_strategic_sessions
+    ?? sessions.filter((s) => s.status === 'pending' || s.status === 'voting').length;
   const resolvedSessions = sessions.filter((s) => s.status === 'resolved').length;
+  const blockedSessions = sessions.filter((s) => s.status.startsWith('blocked')).length;
+  const humanGateSessions = overview?.governance.human_gate_strategic_sessions
+    ?? sessions.filter((s) => countHumanGateActions(s.human_gate_actions) > 0).length;
+  const totalBudgetCents = allocations.reduce((sum, allocation) => sum + allocation.target_budget_cents, 0);
+  const missingProviders = latestSession ? extractMissingProviders(latestSession.summary) : [];
 
   return (
     <div className="pb-12">
@@ -98,32 +112,29 @@ export function StrategicCouncilPage() {
         <div className="glass-panel p-6">
           <SectionLabel>Active Sessions</SectionLabel>
           <div className="flex items-baseline gap-2 mt-3 mb-2">
-            <span className="font-editorial text-[28px] font-light text-text-primary">{sessions.length}</span>
-            <span className="font-body text-sm text-text-secondary">sessions this week</span>
+            <span className="font-editorial text-[28px] font-light text-text-primary">{pendingSessions}</span>
+            <span className="font-body text-sm text-text-secondary">pending reviews</span>
           </div>
           <div className="flex items-center gap-3">
             <span className="font-body text-[11px] text-text-muted">resolved {resolvedSessions}</span>
-            <span className="font-body text-[11px] text-text-muted">pending {pendingSessions}</span>
+            <span className="font-body text-[11px] text-text-muted">blocked {blockedSessions}</span>
           </div>
         </div>
 
         {/* Human Gates */}
         <div className="glass-panel p-6">
           <SectionLabel>Human Gates</SectionLabel>
-          {(() => {
-            const gated = sessions.filter((s) => s.human_gate_actions && (s.human_gate_actions as unknown[]).length > 0);
-            return (
-              <>
-                <div className="flex items-baseline gap-2 mt-3 mb-2">
-                  <span className="font-editorial text-[28px] font-light text-text-primary">{gated.length}</span>
-                  <span className="font-body text-sm text-text-secondary">awaiting operator</span>
-                </div>
-                {gated[0] && (
-                  <p className="font-body text-[11px] text-text-muted">{gated[0].summary.slice(0, 60)}...</p>
-                )}
-              </>
-            );
-          })()}
+          <div className="flex items-baseline gap-2 mt-3 mb-2">
+            <span className="font-editorial text-[28px] font-light text-text-primary">{humanGateSessions}</span>
+            <span className="font-body text-sm text-text-secondary">awaiting operator</span>
+          </div>
+          <p className="font-body text-[11px] text-text-muted leading-relaxed">
+            {humanGateSessions > 0
+              ? 'Human-gated strategic actions are waiting for a council decision.'
+              : blockedSessions > 0
+                ? 'Council voting is configuration-blocked, not human-blocked.'
+                : 'No active human-gated strategic actions.'}
+          </p>
         </div>
       </div>
 
@@ -136,10 +147,10 @@ export function StrategicCouncilPage() {
             <div className="flex items-center justify-between mb-3">
               <div className="flex items-center gap-3">
                 <h3 className="font-body text-[15px] font-medium text-text-primary">
-                  {latestSession.session_kind.replace(/_/g, ' ')} — {latestSession.scope_ref ?? latestSession.scope_kind}
+                  {formatSessionKind(latestSession.session_kind)} — {formatScopeRef(latestSession.scope_kind, latestSession.scope_ref)}
                 </h3>
-                <span className={`glass-pill text-[10px] font-medium ${latestSession.status === 'resolved' ? 'bg-forest/10 text-forest' : 'bg-amber/10 text-amber'}`}>
-                  {latestSession.status}
+                <span className={`glass-pill text-[10px] font-medium ${getSessionStatusClass(latestSession.status)}`}>
+                  {formatStatus(latestSession.status)}
                 </span>
               </div>
               <span className="font-body text-xs text-text-muted">
@@ -178,6 +189,35 @@ export function StrategicCouncilPage() {
                 ))}
               </div>
             )}
+
+            {votes.length === 0 && missingProviders.length > 0 && (
+              <div className="grid gap-4 lg:grid-cols-[1.3fr,0.9fr]">
+                <div className="glass-card p-4">
+                  <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-2">
+                    Provider Readiness
+                  </p>
+                  <p className="font-body text-sm text-text-secondary leading-relaxed mb-3">
+                    Strategic voting is blocked until the missing council providers are configured for this environment.
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {missingProviders.map((provider) => (
+                      <span key={provider} className="glass-pill text-[11px] font-medium text-coral">
+                        {provider}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="glass-card p-4">
+                  <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-2">
+                    Operator Note
+                  </p>
+                  <p className="font-body text-sm text-text-secondary leading-relaxed">
+                    Once providers are available, the council can resume multi-axis scoring and emit allocation changes or human-gated actions.
+                  </p>
+                </div>
+              </div>
+            )}
           </div>
         ) : (
           <div className="glass-panel p-6">
@@ -187,8 +227,13 @@ export function StrategicCouncilPage() {
       </div>
 
       {/* ── Thread Allocations ── */}
-      <SectionLabel>Thread Allocations</SectionLabel>
-      <div className="glass-panel p-1 mt-3">
+      <div className="flex items-center justify-between gap-4 mt-3 mb-3">
+        <SectionLabel>Thread Allocations</SectionLabel>
+        <span className="font-body text-xs text-text-muted">
+          {allocations.length} threads · {formatCents(totalBudgetCents)} total budget
+        </span>
+      </div>
+      <div className="glass-panel p-1">
         {allocLoading ? (
           <div className="py-16 text-center">
             <p className="font-body text-sm text-text-muted">Loading allocations...</p>
@@ -212,8 +257,13 @@ export function StrategicCouncilPage() {
             <tbody>
               {allocations.map((alloc) => (
                 <tr key={alloc.thread_id} className="border-b border-white/20 hover:bg-white/30 transition-colors">
-                  <td className="px-4 py-3 font-body text-sm text-text-primary">
-                    {alloc.thread_slug || alloc.thread_title}
+                  <td className="px-4 py-3">
+                    <p className="font-body text-sm text-text-primary leading-snug">
+                      {alloc.thread_slug || formatThreadTitle(alloc.thread_title)}
+                    </p>
+                    <p className="font-body text-[11px] text-text-muted mt-1">
+                      {formatThreadTitle(alloc.thread_title)} · {alloc.thread_id.slice(0, 8)}
+                    </p>
                   </td>
                   <td className="px-4 py-3">
                     <span className={`inline-block px-2.5 py-0.5 rounded-md font-body text-[11px] font-medium ${TIER_COLORS[alloc.portfolio_tier] ?? 'bg-white/40 text-text-secondary'}`}>
@@ -240,15 +290,30 @@ export function StrategicCouncilPage() {
                   <td className="px-4 py-3 text-right">
                     {alloc.override_id ? (
                       <div className="flex items-center justify-end gap-2">
-                        <button className="glass-pill font-body text-[11px] font-medium text-text-secondary cursor-pointer hover:text-text-primary transition-colors py-1 px-3">
+                        <button
+                          type="button"
+                          disabled
+                          title="Allocation override editing is not wired in the current frontend pass."
+                          className="glass-pill font-body text-[11px] font-medium text-text-secondary opacity-60 cursor-not-allowed py-1 px-3"
+                        >
                           Edit
                         </button>
-                        <button className="glass-pill font-body text-[11px] font-medium text-coral cursor-pointer hover:bg-coral/10 transition-colors py-1 px-3">
+                        <button
+                          type="button"
+                          disabled
+                          title="Allocation override clearing is not wired in the current frontend pass."
+                          className="glass-pill font-body text-[11px] font-medium text-coral opacity-60 cursor-not-allowed py-1 px-3"
+                        >
                           Clear
                         </button>
                       </div>
                     ) : (
-                      <button className="glass-pill font-body text-[11px] font-medium text-text-secondary cursor-pointer hover:text-text-primary transition-colors py-1 px-3">
+                      <button
+                        type="button"
+                        disabled
+                        title="Allocation override controls are not wired in the current frontend pass."
+                        className="glass-pill font-body text-[11px] font-medium text-text-secondary opacity-60 cursor-not-allowed py-1 px-3"
+                      >
                         Override
                       </button>
                     )}
@@ -269,4 +334,45 @@ function SectionLabel({ children }: { children: React.ReactNode }) {
       {children}
     </h2>
   );
+}
+
+function countHumanGateActions(actions: unknown): number {
+  if (Array.isArray(actions)) return actions.length;
+  if (actions && typeof actions === 'object') return Object.keys(actions as Record<string, unknown>).length;
+  return 0;
+}
+
+function formatStatus(status: string): string {
+  return status.replace(/_/g, ' ');
+}
+
+function formatSessionKind(kind: string): string {
+  return kind.replace(/_/g, ' ').replace(/\b\w/g, (char) => char.toUpperCase());
+}
+
+function formatScopeRef(scopeKind: string, scopeRef?: string | null): string {
+  if (!scopeRef) return scopeKind;
+  return `${scopeKind} ${scopeRef.slice(0, 8)}`;
+}
+
+function getSessionStatusClass(status: string): string {
+  if (status === 'resolved') return 'bg-forest/10 text-forest';
+  if (status.startsWith('blocked')) return 'bg-coral/10 text-coral';
+  return 'bg-amber/10 text-amber';
+}
+
+function extractMissingProviders(summary: string): string[] {
+  const marker = 'missing strategic council providers:';
+  const lower = summary.toLowerCase();
+  const markerIndex = lower.indexOf(marker);
+  if (markerIndex === -1) return [];
+  return summary
+    .slice(markerIndex + marker.length)
+    .split(',')
+    .map((provider) => provider.trim())
+    .filter(Boolean);
+}
+
+function formatThreadTitle(title: string): string {
+  return title.replace(/^Thread:\s*/i, '');
 }
