@@ -114,7 +114,16 @@ export function ProposalReviewPage() {
             <MetaPair label="Review confidence" value={reviewConfidence} />
           )}
           {detail.current_manifest_id && (
-            <MetaPair label="Manifest" value={truncateId(detail.current_manifest_id)} coral />
+            <div className="flex items-center gap-1.5">
+              <span className="font-body text-xs text-text-muted">Manifest</span>
+              <Link
+                to="/manifests/$manifestId"
+                params={{ manifestId: detail.current_manifest_id }}
+                className="font-body text-xs font-medium text-coral hover:text-coral/80 transition-colors"
+              >
+                {truncateId(detail.current_manifest_id)}
+              </Link>
+            </div>
           )}
         </div>
       </div>

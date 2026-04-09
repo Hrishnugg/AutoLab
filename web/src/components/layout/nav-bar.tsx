@@ -42,7 +42,7 @@ const NAV_GROUPS: NavGroup[] = [
     label: 'Governance',
     links: [
       { to: '/council', label: 'Strategic Council' },
-      { to: '/manifest', label: 'Manifest' },
+      { to: '/manifests', label: 'Manifests' },
       { to: '/taste', label: 'Taste Analytics' },
       { to: '/taste/deep-dive', label: 'Taste Deep Dive' },
     ],
@@ -59,7 +59,8 @@ const ROUTE_CONTEXTS: RouteContext[] = [
   { prefix: '/experiments', label: 'Experiments', activeTo: '/experiments' },
   { prefix: '/llm', label: 'LLM Observability', activeTo: '/llm' },
   { prefix: '/memory', label: 'Memory Search', activeTo: '/memory' },
-  { prefix: '/manifest', label: 'Manifest', activeTo: '/manifest' },
+  { prefix: '/manifests', label: 'Manifests', activeTo: '/manifests' },
+  { prefix: '/manifest', label: 'Manifests', activeTo: '/manifests' },
   { prefix: '/council', label: 'Strategic Council', activeTo: '/council' },
   { prefix: '/entities', label: 'Entities Hub', activeTo: '/entities' },
   { prefix: '/taste', label: 'Taste Analytics', activeTo: '/taste' },

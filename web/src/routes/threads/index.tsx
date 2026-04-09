@@ -114,7 +114,13 @@ export function ThreadOverviewPage() {
           <span className="font-data text-xs text-text-muted">thread/{thread.slug}</span>
           <span className="font-body text-xs text-text-muted">priority {allocation?.queue_priority ?? thread.priority} · {thread.domain}</span>
           {thread.current_manifest_id && (
-            <span className="font-body text-xs text-text-muted">manifest {truncateId(thread.current_manifest_id)}</span>
+            <Link
+              to="/manifests/$manifestId"
+              params={{ manifestId: thread.current_manifest_id }}
+              className="font-body text-xs text-coral hover:text-coral/80 transition-colors"
+            >
+              manifest {truncateId(thread.current_manifest_id)}
+            </Link>
           )}
         </div>
 

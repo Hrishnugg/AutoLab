@@ -24,3 +24,28 @@ export interface ManifestRecord {
   payload: ManifestPayload;
   created_at: string;
 }
+
+export interface ManifestListItem {
+  id: string;
+  scope: string;
+  thread_id?: string | null;
+  proposal_id?: string | null;
+  version: number;
+  status: string;
+  summary: string;
+  created_at: string;
+  thread_title?: string | null;
+  thread_slug?: string | null;
+  proposal_title?: string | null;
+  source_ref_count: number;
+  status_snapshot?: Record<string, unknown> | null;
+}
+
+export interface ListManifestsParams {
+  limit?: number;
+  cursor?: string;
+  scope?: string;
+  thread_id?: string;
+  proposal_id?: string;
+  latest_only?: boolean;
+}

@@ -229,6 +229,33 @@ func TestBuild5OperatorControlPlane(t *testing.T) {
 		t.Fatalf("insert discovery entry: %v", err)
 	}
 
+	globalManifest := seedManifestRecord(t, ctx, env.store, "global", nil, nil, 1, "Global manifest for integration coverage", map[string]any{
+		"active_thread_count":    1,
+		"recent_report_count":    1,
+		"recent_discovery_count": 1,
+	})
+	time.Sleep(5 * time.Millisecond)
+	_ = seedManifestRecord(t, ctx, env.store, "thread", &thread.ID, nil, 1, "Thread manifest v1", map[string]any{
+		"proposal_count":          1,
+		"report_count":            1,
+		"active_escalation_count": 0,
+	})
+	time.Sleep(5 * time.Millisecond)
+	latestThreadManifest := seedManifestRecord(t, ctx, env.store, "thread", &thread.ID, nil, 2, "Thread manifest v2", map[string]any{
+		"proposal_count":          1,
+		"report_count":            1,
+		"active_escalation_count": 1,
+	})
+	time.Sleep(5 * time.Millisecond)
+	proposalManifest := seedManifestRecord(t, ctx, env.store, "proposal", &thread.ID, &proposal.ID, 1, "Proposal manifest v1", map[string]any{
+		"proposal_status":    "approved",
+		"review_count":       1,
+		"discovery_entries":  1,
+		"thread_status":      "active",
+		"has_full_text":      true,
+		"council_vote_count": 0,
+	})
+
 	promptVersion, err := env.store.EnsurePromptVersion(ctx, research.EnsurePromptVersionParams{
 		Name:             "integration-build5-reviewer",
 		Role:             "reviewer",
@@ -320,6 +347,58 @@ func TestBuild5OperatorControlPlane(t *testing.T) {
 	overview := payload["overview"].(map[string]any)
 	if overview["generated_at"] == nil {
 		t.Fatalf("expected generated_at in overview, got %v", overview)
+	}
+
+	statusCode, payload = apiJSON(t, server, http.MethodGet, "/api/v1/manifests/current", nil)
+	if statusCode != http.StatusOK {
+		t.Fatalf("current manifest status=%d payload=%v", statusCode, payload)
+	}
+	if payload["manifest"].(map[string]any)["id"] != globalManifest.ID {
+		t.Fatalf("expected current global manifest %s, got %v", globalManifest.ID, payload)
+	}
+
+	statusCode, payload = apiJSON(t, server, http.MethodGet, "/api/v1/manifests?scope=thread", nil)
+	if statusCode != http.StatusOK {
+		t.Fatalf("thread manifest list status=%d payload=%v", statusCode, payload)
+	}
+	threadManifestItems := payload["items"].([]any)
+	if len(threadManifestItems) != 1 {
+		t.Fatalf("expected one latest thread manifest, got %v", payload)
+	}
+	if threadManifestItems[0].(map[string]any)["id"] != latestThreadManifest.ID {
+		t.Fatalf("expected latest thread manifest %s, got %v", latestThreadManifest.ID, threadManifestItems[0])
+	}
+
+	statusCode, payload = apiJSON(t, server, http.MethodGet, "/api/v1/manifests?scope=thread&latest_only=false&limit=10", nil)
+	if statusCode != http.StatusOK {
+		t.Fatalf("thread manifest history status=%d payload=%v", statusCode, payload)
+	}
+	if len(payload["items"].([]any)) != 2 {
+		t.Fatalf("expected full thread manifest history, got %v", payload)
+	}
+
+	statusCode, payload = apiJSON(t, server, http.MethodGet, "/api/v1/threads/"+thread.ID+"/manifest", nil)
+	if statusCode != http.StatusOK {
+		t.Fatalf("thread manifest detail status=%d payload=%v", statusCode, payload)
+	}
+	if payload["manifest"].(map[string]any)["id"] != latestThreadManifest.ID {
+		t.Fatalf("expected latest thread manifest detail %s, got %v", latestThreadManifest.ID, payload)
+	}
+
+	statusCode, payload = apiJSON(t, server, http.MethodGet, "/api/v1/proposals/"+proposal.ID+"/manifest", nil)
+	if statusCode != http.StatusOK {
+		t.Fatalf("proposal manifest detail status=%d payload=%v", statusCode, payload)
+	}
+	if payload["manifest"].(map[string]any)["id"] != proposalManifest.ID {
+		t.Fatalf("expected proposal manifest detail %s, got %v", proposalManifest.ID, payload)
+	}
+
+	statusCode, payload = apiJSON(t, server, http.MethodGet, "/api/v1/manifests/"+proposalManifest.ID, nil)
+	if statusCode != http.StatusOK {
+		t.Fatalf("manifest detail status=%d payload=%v", statusCode, payload)
+	}
+	if payload["manifest"].(map[string]any)["id"] != proposalManifest.ID {
+		t.Fatalf("expected manifest detail %s, got %v", proposalManifest.ID, payload)
 	}
 
 	waitForHTTPJobStatus(t, server, failedManifestJob.ID, jobs.StatusFailed)
@@ -640,4 +719,78 @@ func waitForHTTPJobStatus(t *testing.T, server *httptest.Server, jobID, wantStat
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for job %s to reach %s", jobID, wantStatus)
+}
+
+func seedManifestRecord(
+	t *testing.T,
+	ctx context.Context,
+	store *research.Store,
+	scope string,
+	threadID *string,
+	proposalID *string,
+	version int,
+	summary string,
+	statusSnapshot map[string]any,
+) research.Manifest {
+	t.Helper()
+
+	payload := map[string]any{
+		"scope":           scope,
+		"scope_ref":       manifestScopeRef(scope, threadID, proposalID),
+		"status_snapshot": statusSnapshot,
+		"source_refs": []map[string]any{
+			{"kind": "report", "id": uuid.NewString(), "title": "integration source", "status": "published"},
+		},
+		"summary":          summary,
+		"key_facts":        []string{"integration key fact"},
+		"risks":            []string{"integration risk"},
+		"open_questions":   []string{"integration question"},
+		"recent_learnings": []string{"integration learning"},
+		"next_actions":     []string{"integration next action"},
+	}
+	payloadJSON, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("marshal manifest payload: %v", err)
+	}
+
+	sourceRefsJSON, err := json.Marshal(payload["source_refs"])
+	if err != nil {
+		t.Fatalf("marshal manifest source refs: %v", err)
+	}
+
+	manifest, err := store.CreateManifest(ctx, research.CreateManifestParams{
+		Scope:          scope,
+		ThreadID:       threadID,
+		ProposalID:     proposalID,
+		Version:        version,
+		Status:         "published",
+		Summary:        summary,
+		StorageURI:     "file:///tmp/" + scope + "-manifest-" + uuid.NewString() + ".md",
+		PayloadJSON:    payloadJSON,
+		SourceRefsJSON: sourceRefsJSON,
+		MetadataJSON:   json.RawMessage(`{"seed":"integration"}`),
+	})
+	if err != nil {
+		t.Fatalf("create %s manifest: %v", scope, err)
+	}
+	return manifest
+}
+
+func manifestScopeRef(scope string, threadID, proposalID *string) map[string]string {
+	switch scope {
+	case "proposal":
+		out := map[string]string{}
+		if proposalID != nil {
+			out["proposal_id"] = *proposalID
+		}
+		if threadID != nil {
+			out["thread_id"] = *threadID
+		}
+		return out
+	case "thread":
+		if threadID != nil {
+			return map[string]string{"thread_id": *threadID}
+		}
+	}
+	return map[string]string{"scope": "global"}
 }

@@ -129,6 +129,45 @@ func (h *Handler) ListArtifacts(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *Handler) ListManifests(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "manifests")
+		return
+	}
+
+	latestOnly := true
+	if raw := strings.TrimSpace(r.URL.Query().Get("latest_only")); raw != "" {
+		parsed, err := strconv.ParseBool(raw)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_latest_only"})
+			return
+		}
+		latestOnly = parsed
+	}
+
+	items, nextCursor, err := h.research.ListManifests(r.Context(), research.ListManifestsParams{
+		Limit:      parseLimit(r),
+		Cursor:     strings.TrimSpace(r.URL.Query().Get("cursor")),
+		Scope:      strings.TrimSpace(r.URL.Query().Get("scope")),
+		ThreadID:   strings.TrimSpace(r.URL.Query().Get("thread_id")),
+		ProposalID: strings.TrimSpace(r.URL.Query().Get("proposal_id")),
+		LatestOnly: latestOnly,
+	})
+	if err != nil {
+		if strings.Contains(err.Error(), "unsupported manifest scope") {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_manifest_scope"})
+			return
+		}
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items":       items,
+		"next_cursor": nextCursor,
+	})
+}
+
 func (h *Handler) GetArtifact(w http.ResponseWriter, r *http.Request) {
 	if h.research == nil {
 		notImplemented(w, "artifacts")

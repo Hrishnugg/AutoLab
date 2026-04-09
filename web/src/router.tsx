@@ -15,7 +15,8 @@ import { ExperimentsPage } from '@/routes/experiments/index';
 import { ExperimentDetailPage } from '@/routes/experiments/$experimentId';
 import { MemorySearchPage } from '@/routes/memory/index';
 import { LLMObservabilityPage } from '@/routes/llm/index';
-import { ManifestViewerPage } from '@/routes/manifest/index';
+import { ManifestExplorerPage } from '@/routes/manifests/index';
+import { ManifestDetailPage } from '@/routes/manifests/$manifestId';
 import { StrategicCouncilPage } from '@/routes/council/index';
 import { EntityListsPage } from '@/routes/entities/index';
 import { TasteAnalyticsPage } from '@/routes/taste/index';
@@ -62,6 +63,10 @@ interface LLMSearch {
 
 interface EntitiesSearch {
   tab?: string;
+}
+
+interface ManifestsSearch {
+  scope?: string;
 }
 
 const rootRoute = createRootRoute({
@@ -164,10 +169,27 @@ const llmRoute = createRoute({
   component: LLMObservabilityPage,
 });
 
-const manifestRoute = createRoute({
+const manifestsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/manifests',
+  validateSearch: (search: Record<string, unknown>): ManifestsSearch => ({
+    scope: (search.scope as string) || undefined,
+  }),
+  component: ManifestExplorerPage,
+});
+
+const manifestDetailRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/manifests/$manifestId',
+  component: ManifestDetailPage,
+});
+
+const legacyManifestRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/manifest',
-  component: ManifestViewerPage,
+  beforeLoad: () => {
+    throw redirect({ to: '/manifests' });
+  },
 });
 
 const councilRoute = createRoute({
@@ -216,7 +238,9 @@ const routeTree = rootRoute.addChildren([
   experimentDetailRoute,
   memoryRoute,
   llmRoute,
-  manifestRoute,
+  manifestsRoute,
+  manifestDetailRoute,
+  legacyManifestRoute,
   councilRoute,
   entitiesRoute,
   tasteRoute,

@@ -94,6 +94,7 @@ func NewRouter(handler *api.Handler, timeout time.Duration) http.Handler {
 		r.Get("/experiments/{id}", handler.GetExperiment)
 		r.Get("/discovery", handler.ListDiscoveryEntries)
 		r.Get("/memory/search", handler.SearchMemory)
+		r.Get("/manifests", handler.ListManifests)
 		r.Get("/manifests/current", handler.CurrentManifest)
 		r.Get("/manifests/{id}", handler.GetManifest)
 		r.Get("/threads/{id}/manifest", handler.GetThreadManifest)

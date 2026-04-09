@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -114,6 +115,31 @@ type ManifestExperimentSummary struct {
 type ManifestTargets struct {
 	ThreadIDs   []string
 	ProposalIDs []string
+}
+
+type ListManifestsParams struct {
+	Limit      int
+	Cursor     string
+	Scope      string
+	ThreadID   string
+	ProposalID string
+	LatestOnly bool
+}
+
+type ManifestListItem struct {
+	ID             string          `json:"id"`
+	Scope          string          `json:"scope"`
+	ThreadID       *string         `json:"thread_id,omitempty"`
+	ProposalID     *string         `json:"proposal_id,omitempty"`
+	Version        int             `json:"version"`
+	Status         string          `json:"status"`
+	Summary        string          `json:"summary"`
+	CreatedAt      time.Time       `json:"created_at"`
+	ThreadTitle    *string         `json:"thread_title,omitempty"`
+	ThreadSlug     *string         `json:"thread_slug,omitempty"`
+	ProposalTitle  *string         `json:"proposal_title,omitempty"`
+	SourceRefCount int             `json:"source_ref_count"`
+	StatusSnapshot json.RawMessage `json:"status_snapshot"`
 }
 
 func (s *Store) GetManifest(ctx context.Context, manifestID string) (Manifest, bool, error) {
@@ -228,6 +254,132 @@ func (s *Store) GetLatestManifest(ctx context.Context, scope string, threadID, p
 	}
 
 	return manifest, true, nil
+}
+
+func (s *Store) ListManifests(ctx context.Context, params ListManifestsParams) ([]ManifestListItem, string, error) {
+	if s.db == nil {
+		return nil, "", fmt.Errorf("database not configured")
+	}
+
+	limit := normalizeOperatorLimit(params.Limit)
+	clauses := []string{"1=1"}
+	args := make([]any, 0)
+
+	if scope := strings.TrimSpace(params.Scope); scope != "" {
+		switch scope {
+		case "global", "thread", "proposal":
+			args = append(args, scope)
+			clauses = append(clauses, fmt.Sprintf("manifest_list.scope = $%d", len(args)))
+		default:
+			return nil, "", fmt.Errorf("unsupported manifest scope %q", scope)
+		}
+	}
+	if threadID := strings.TrimSpace(params.ThreadID); threadID != "" {
+		args = append(args, threadID)
+		clauses = append(clauses, fmt.Sprintf("manifest_list.thread_id = $%d", len(args)))
+	}
+	if proposalID := strings.TrimSpace(params.ProposalID); proposalID != "" {
+		args = append(args, proposalID)
+		clauses = append(clauses, fmt.Sprintf("manifest_list.proposal_id = $%d", len(args)))
+	}
+	if params.LatestOnly {
+		clauses = append(clauses, "manifest_list.row_rank = 1")
+	}
+	if cursorClause, err := appendCreatedCursorClause(params.Cursor, "manifest_list.created_at", "manifest_list.id", &args); err != nil {
+		return nil, "", fmt.Errorf("decode manifest cursor: %w", err)
+	} else if cursorClause != "" {
+		clauses = append(clauses, cursorClause)
+	}
+
+	query := fmt.Sprintf(`
+		WITH manifest_list AS (
+			SELECT
+				m.id::text AS id,
+				m.scope,
+				CASE WHEN m.thread_id IS NULL THEN NULL ELSE m.thread_id::text END AS thread_id,
+				CASE WHEN m.proposal_id IS NULL THEN NULL ELSE m.proposal_id::text END AS proposal_id,
+				m.version,
+				m.status,
+				m.summary,
+				m.created_at,
+				CASE WHEN t.id IS NULL THEN NULL ELSE t.title END AS thread_title,
+				CASE WHEN t.id IS NULL THEN NULL ELSE t.slug END AS thread_slug,
+				CASE WHEN p.id IS NULL THEN NULL ELSE p.title END AS proposal_title,
+				COALESCE(m.payload->'status_snapshot', '{}'::jsonb) AS status_snapshot,
+				CASE
+					WHEN jsonb_typeof(m.payload->'source_refs') = 'array' THEN jsonb_array_length(m.payload->'source_refs')
+					ELSE 0
+				END AS source_ref_count,
+				ROW_NUMBER() OVER (
+					PARTITION BY
+						m.scope,
+						COALESCE(m.thread_id::text, ''),
+						COALESCE(m.proposal_id::text, '')
+					ORDER BY m.version DESC, m.created_at DESC, m.id DESC
+				) AS row_rank
+			FROM manifests m
+			LEFT JOIN research_threads t ON t.id = m.thread_id
+			LEFT JOIN proposals p ON p.id = m.proposal_id
+			WHERE m.status = 'published'
+		)
+		SELECT
+			id,
+			scope,
+			thread_id,
+			proposal_id,
+			version,
+			status,
+			summary,
+			created_at,
+			thread_title,
+			thread_slug,
+			proposal_title,
+			source_ref_count,
+			status_snapshot
+		FROM manifest_list
+		WHERE %s
+		ORDER BY created_at DESC, id DESC
+		LIMIT $%d
+	`, strings.Join(clauses, " AND "), len(args)+1)
+	args = append(args, limit+1)
+
+	rows, err := s.db.Query(ctx, query, args...)
+	if err != nil {
+		return nil, "", fmt.Errorf("list manifests: %w", err)
+	}
+	defer rows.Close()
+
+	items := make([]ManifestListItem, 0, limit+1)
+	for rows.Next() {
+		var item ManifestListItem
+		if err := rows.Scan(
+			&item.ID,
+			&item.Scope,
+			&item.ThreadID,
+			&item.ProposalID,
+			&item.Version,
+			&item.Status,
+			&item.Summary,
+			&item.CreatedAt,
+			&item.ThreadTitle,
+			&item.ThreadSlug,
+			&item.ProposalTitle,
+			&item.SourceRefCount,
+			&item.StatusSnapshot,
+		); err != nil {
+			return nil, "", fmt.Errorf("scan manifest list item: %w", err)
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, "", fmt.Errorf("iterate manifests: %w", err)
+	}
+
+	if len(items) <= limit {
+		return items, "", nil
+	}
+	nextCursor := encodeCreatedCursor(items[limit].CreatedAt, items[limit].ID)
+	return items[:limit], nextCursor, nil
 }
 
 func (s *Store) BuildGlobalManifestBundle(ctx context.Context, limits ManifestBuildLimits) (ManifestDeterministicBundle, error) {
