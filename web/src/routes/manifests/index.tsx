@@ -37,6 +37,14 @@ export function ManifestExplorerPage() {
     queryFn: () => fetchApi<{ manifest: ManifestRecord | null }>('/api/v1/manifests/current'),
   });
 
+  const { data: refreshJobsData } = useQuery({
+    queryKey: ['jobs', 'manifest-refresh', 'summary'],
+    queryFn: () => fetchApi<CursorPage<{ status: string }>>('/api/v1/jobs', {
+      workflow_kind: 'manifest_refresh',
+      limit: 100,
+    }),
+  });
+
   const {
     data: threadData,
     fetchNextPage: fetchNextThreads,
@@ -81,6 +89,7 @@ export function ManifestExplorerPage() {
   const currentManifest = currentData?.manifest ?? null;
   const threadItems = threadData?.pages.flatMap((page) => page.items) ?? [];
   const proposalItems = proposalData?.pages.flatMap((page) => page.items) ?? [];
+  const pendingRefreshes = (refreshJobsData?.items ?? []).filter((job) => job.status !== 'succeeded').length;
 
   const proposalManifestCount = useMemo(() => {
     if (!overview) return proposalItems.length;
@@ -137,7 +146,7 @@ export function ManifestExplorerPage() {
         <SummaryCard label="Global" value={`${overview?.manifests.published_global_count ?? (currentManifest ? 1 : 0)}`} note="current canonical snapshot" />
         <SummaryCard label="Thread" value={`${overview?.manifests.published_thread_count ?? threadItems.length}`} note="active thread memory views" />
         <SummaryCard label="Proposal" value={`${proposalManifestCount}`} note="decision-scoped memory snapshots" />
-        <SummaryCard label="Published" value={`${overview?.manifests.published_count ?? (currentManifest ? 1 : 0) + threadItems.length + proposalItems.length}`} note="manifests available to inspect" accent />
+        <SummaryCard label="Refresh" value={`${pendingRefreshes}`} note="pending manifest refresh jobs" accent />
       </div>
 
       {showGlobal && (
@@ -150,8 +159,8 @@ export function ManifestExplorerPage() {
                 <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-3">
                   Current Global Manifest
                 </p>
-                <h2 className="font-editorial text-[34px] font-light leading-tight text-text-primary mb-4 max-w-[760px]">
-                  {currentManifest.summary}
+                <h2 className="font-editorial text-[34px] font-light leading-tight text-text-primary mb-4 max-w-[760px] line-clamp-4">
+                  {trimManifestSummary(currentManifest.summary)}
                 </h2>
                 <p className="font-body text-sm text-text-secondary leading-relaxed max-w-[760px] mb-5">
                   This is the broadest context layer. Operators open it when they want the current
@@ -205,6 +214,7 @@ export function ManifestExplorerPage() {
             label="Thread Manifests"
             title="Choose a thread to open its latest working memory."
             description="Use this when planning, backlog review, or portfolio governance depends on the current narrative state of a thread."
+            tags={['active only', 'has open escalations', 'latest first']}
             items={threadItems}
             isLoading={isLoadingThreads}
             hasNextPage={!!hasNextThreads}
@@ -221,6 +231,7 @@ export function ManifestExplorerPage() {
             label="Proposal Manifests"
             title="Choose a proposal when review, council, or rerun decisions need scoped memory."
             description="Proposal manifests sit closer to decisions. They carry the proposal, source paper context, reviews, votes, findings, and latest experiment/report state."
+            tags={['needs decision', 'approved', 'latest first']}
             items={proposalItems}
             isLoading={isLoadingProposals}
             hasNextPage={!!hasNextProposals}
@@ -240,6 +251,7 @@ function ManifestPanel({
   label,
   title,
   description,
+  tags,
   items,
   isLoading,
   hasNextPage,
@@ -252,6 +264,7 @@ function ManifestPanel({
   label: string;
   title: string;
   description: string;
+  tags: string[];
   items: ManifestListItem[];
   isLoading: boolean;
   hasNextPage: boolean;
@@ -272,6 +285,13 @@ function ManifestPanel({
       <p className="font-body text-sm text-text-secondary leading-relaxed max-w-[560px] mb-5">
         {description}
       </p>
+      <div className="flex flex-wrap gap-2 mb-4">
+        {tags.map((tag) => (
+          <span key={tag} className="glass-pill font-body text-xs font-medium text-text-secondary">
+            {tag}
+          </span>
+        ))}
+      </div>
 
       {isLoading ? (
         <p className="font-body text-sm text-text-muted">Loading manifests...</p>
@@ -377,6 +397,12 @@ function shortId(value: string | null | undefined): string {
 
 function numberValue(value: unknown): string {
   return typeof value === 'number' ? `${value}` : '—';
+}
+
+function trimManifestSummary(summary: string): string {
+  const sentences = summary.split(/(?<=[.!?])\s+/).filter(Boolean);
+  const compact = sentences.slice(0, 2).join(' ');
+  return compact.length > 280 ? `${compact.slice(0, 277)}...` : compact;
 }
 
 function buildThreadSubtitle(item: ManifestListItem): string {

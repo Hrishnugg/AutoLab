@@ -2,21 +2,26 @@ import { useNavigate, useSearch } from '@tanstack/react-router';
 import { useCallback } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { fetchApi } from '@/lib/api-client';
-import { FilterPillGroup } from '@/components/ui/filter-bar';
 import { EmptyState } from '@/components/ui/empty-state';
-import {
-  SOURCE_OPTIONS,
-  REC_OPTIONS,
-  getSourcePillClass,
-  getRecPillClass,
-  formatSourceLabel,
-} from './research-constants';
+import { formatSourceLabel, getRecPillClass, getSourcePillClass } from './research-constants';
 import type { ResearchItem } from '@/types/research';
+
+const SOURCE_FILTERS = [
+  { value: '', label: 'All' },
+  { value: 'arxiv', label: 'arXiv' },
+  { value: 'github', label: 'GitHub' },
+  { value: 'huggingface', label: 'HF' },
+];
+
+const REC_FILTERS = [
+  { value: 'propose', label: 'propose' },
+  { value: 'hydrate', label: 'hydrate' },
+];
 
 function formatDate(ts: string | null): string {
   if (!ts) return '';
-  const d = new Date(ts);
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  const date = new Date(ts);
+  return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
 function normalizePercent(value: number | null | undefined): number {
@@ -35,14 +40,17 @@ export function ResearchPage() {
   };
 
   const setFilter = useCallback(
-    (key: string, value: string) => {
+    (key: 'source' | 'status', value: string) => {
       navigate({
         to: '/research',
-        search: { ...filters, [key]: value || undefined },
+        search: {
+          source: key === 'source' ? (value || undefined) : (filters.source || undefined),
+          status: key === 'status' ? (value || undefined) : (filters.status || undefined),
+        },
         replace: true,
       });
     },
-    [navigate, filters],
+    [filters.source, filters.status, navigate],
   );
 
   const clearFilters = useCallback(() => {
@@ -59,31 +67,47 @@ export function ResearchPage() {
         ...(filters.source && { source: filters.source }),
         ...(filters.status && { status: filters.status }),
       }),
+    refetchInterval: 30_000,
   });
 
   const items = data?.items ?? [];
 
   return (
-    <div>
-      {/* Filter bar */}
-      <div className="flex flex-wrap items-center justify-between gap-4 mb-8">
-        <div className="flex items-center gap-4">
-          <FilterPillGroup
-            label="Source"
-            options={SOURCE_OPTIONS}
-            value={filters.source}
-            onChange={(v) => setFilter('source', v)}
-          />
-          <div className="w-px h-4 bg-text-muted/30 mx-1" />
-          <FilterPillGroup
-            label="Rec"
-            options={REC_OPTIONS}
-            value={filters.status}
-            onChange={(v) => setFilter('status', v)}
-          />
+    <div className="pb-8">
+      <div className="flex items-center justify-between gap-6 px-1 pt-6">
+        <div className="flex items-center gap-3">
+          <span className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary">
+            Source
+          </span>
+          <div className="flex items-center gap-2">
+            {SOURCE_FILTERS.map((option) => (
+              <FilterChip
+                key={option.value || 'all-source'}
+                label={option.label}
+                active={filters.source === option.value}
+                onClick={() => setFilter('source', option.value)}
+              />
+            ))}
+          </div>
+          <div className="mx-2 h-4 w-px bg-black/10" />
+          <span className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary">
+            REC
+          </span>
+          <div className="flex items-center gap-2">
+            {REC_FILTERS.map((option) => (
+              <FilterChip
+                key={option.value}
+                label={option.label}
+                active={filters.status === option.value}
+                onClick={() => setFilter('status', option.value)}
+                soft
+              />
+            ))}
+          </div>
         </div>
-        <div className="glass-pill flex items-center gap-2 w-[220px]">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-text-muted shrink-0">
+
+        <div className="flex w-[220px] items-center gap-2 rounded-2xl border border-white/60 bg-white/45 px-4 py-[7px] backdrop-blur-lg">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="shrink-0 text-text-muted">
             <circle cx="11" cy="11" r="8" />
             <line x1="21" y1="21" x2="16.65" y2="16.65" />
           </svg>
@@ -91,19 +115,20 @@ export function ResearchPage() {
         </div>
       </div>
 
-      {/* Item feed */}
       {isLoading ? (
         <div className="py-16 text-center">
           <p className="font-body text-sm text-text-muted">Loading research items...</p>
         </div>
       ) : items.length === 0 ? (
-        <EmptyState
-          message={hasActiveFilters ? 'No items match your filters' : 'No research items found'}
-          actionLabel={hasActiveFilters ? 'Clear filters' : undefined}
-          onAction={hasActiveFilters ? clearFilters : undefined}
-        />
+        <div className="px-1 pt-8">
+          <EmptyState
+            message={hasActiveFilters ? 'No items match your filters' : 'No research items found'}
+            actionLabel={hasActiveFilters ? 'Clear filters' : undefined}
+            onAction={hasActiveFilters ? clearFilters : undefined}
+          />
+        </div>
       ) : (
-        <div className="space-y-0">
+        <div className="px-1 pt-6">
           {items.map((item) => (
             <ResearchItemCard key={item.id} item={item} />
           ))}
@@ -120,55 +145,86 @@ function ResearchItemCard({ item }: { item: ResearchItem }) {
   const urgency = Math.max(0, Math.min(100, Math.round(relevance * 0.68)));
 
   return (
-    <div className="flex gap-6 py-6 border-b border-text-muted/15">
-      {/* Left: Content */}
-      <div className="flex-1 min-w-0">
-        <h2 className="font-editorial text-xl font-light text-text-primary leading-snug mb-2">
+    <div className="flex gap-8 border-b border-black/6 py-6 last:border-b-0">
+      <div className="min-w-0 flex-1">
+        <h2 className="mb-3 font-editorial text-[18px] font-normal leading-[1.32] text-text-primary">
           {item.title}
         </h2>
-        <div className="flex items-center gap-2 flex-wrap mb-2">
-          <span className={`inline-block px-2.5 py-0.5 rounded-md font-data text-[11px] font-medium ${getSourcePillClass(item.source)}`}>
+        <div className="mb-3 flex flex-wrap items-center gap-2 text-[12px] leading-4">
+          <span className={`inline-flex rounded-full px-2.5 py-1 font-data text-[11px] leading-none ${getSourcePillClass(item.source)}`}>
             {formatSourceLabel(item.source)}
           </span>
-          <span className="font-body text-xs text-text-muted">
+          <span className="font-body text-text-secondary">
             {formatDate(item.published_at ?? item.created_at)}
           </span>
           {item.domain && (
-            <span className="font-body text-xs text-text-muted">
-              {item.domain}
-            </span>
+            <span className="font-body text-text-muted">{item.domain}</span>
           )}
           {item.scout_recommendation && (
-            <span className={`inline-block px-2.5 py-0.5 rounded-md font-body text-[11px] font-medium ${getRecPillClass(item.scout_recommendation)}`}>
+            <span className={`inline-flex rounded-full px-2.5 py-1 font-body text-[11px] font-medium leading-none ${getRecPillClass(item.scout_recommendation)}`}>
               {item.scout_recommendation}
             </span>
           )}
         </div>
+        <p className="max-w-[1040px] font-body text-[12px] leading-[1.5] text-text-secondary">
+          {buildResearchSummary(item)}
+        </p>
       </div>
 
-      {/* Right: Scout Scores */}
-      {(item.taste_score > 0 || item.taste_confidence > 0) && (
-        <div className="glass-card p-4 w-[200px] shrink-0 self-start">
-          <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-3">
-            Scout Scores
-          </p>
-          <div className="space-y-1.5">
-            <ScoreRow label="relevance" value={relevance} />
-            <ScoreRow label="novelty" value={novelty} />
-            <ScoreRow label="urgency" value={urgency} />
-            <ScoreRow label="confidence" value={`${confidence}%`} />
-          </div>
+      <div className="w-[200px] shrink-0 rounded-xl bg-white/35 px-[14px] py-[14px]">
+        <p className="mb-2 font-body text-[9px] font-medium uppercase tracking-[0.04em] text-[#7A7A7A]">
+          Scout Scores
+        </p>
+        <div className="space-y-1.5">
+          <ScoreRow label="relevance" value={relevance} />
+          <ScoreRow label="novelty" value={novelty} />
+          <ScoreRow label="urgency" value={urgency} />
+          <ScoreRow label="confidence" value={`${confidence}%`} />
         </div>
-      )}
+      </div>
     </div>
+  );
+}
+
+function FilterChip({
+  label,
+  active,
+  onClick,
+  soft,
+}: {
+  label: string;
+  active: boolean;
+  onClick: () => void;
+  soft?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`rounded-2xl px-[14px] py-[7px] font-body text-[13px] transition-colors ${
+        active
+          ? 'border border-white/70 bg-white/60 text-text-primary'
+          : `${soft ? 'bg-white/18' : 'bg-white/35'} border border-transparent text-text-secondary hover:bg-white/55 hover:text-text-primary`
+      }`}
+    >
+      {label}
+    </button>
   );
 }
 
 function ScoreRow({ label, value }: { label: string; value: string | number }) {
   return (
     <div className="flex items-baseline justify-between gap-2">
-      <span className="font-body text-xs text-text-secondary">{label}</span>
-      <span className="font-body text-sm font-medium text-text-primary">{String(value)}</span>
+      <span className="font-body text-[11px] text-text-secondary">{label}</span>
+      <span className="font-body text-[12px] font-medium text-text-primary">{String(value)}</span>
     </div>
   );
+}
+
+function buildResearchSummary(item: ResearchItem): string {
+  const domain = item.domain ? item.domain.replace(/_/g, ' ') : 'general research';
+  const fullText = item.has_full_text ? 'full text captured' : 'full text pending';
+  const pdf = item.has_pdf_artifact ? 'PDF available' : 'PDF not yet archived';
+  const recommendation = item.scout_recommendation ? `scout lane set to ${item.scout_recommendation}` : 'awaiting scout recommendation';
+  return `${formatSourceLabel(item.source)} ${item.kind} in ${domain}; ${pdf}, ${fullText}, ${recommendation}.`;
 }

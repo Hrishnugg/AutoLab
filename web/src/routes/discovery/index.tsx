@@ -1,3 +1,4 @@
+import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ApiError, fetchApi } from '@/lib/api-client';
 import { formatRelativeTime } from '@/lib/format';
@@ -6,29 +7,39 @@ import { EmptyState } from '@/components/ui/empty-state';
 interface DirectionWatch {
   direction_key: string;
   status: string;
-  description: string;
+  direction_summary?: string;
   topic_shard: string;
-  score: number;
-  horizon_days: number;
+  strongest_score?: number;
+  strongest_confidence?: number;
+  strongest_recommendation?: string;
+  predicted_horizon_days?: number;
   merged_count: number;
+  metadata?: {
+    title?: string;
+    source?: string;
+    recommendation?: string;
+  };
 }
 
 interface ScoutFinding {
   id: string;
-  title: string;
-  source: string;
-  topic_shard: string;
+  research_item_id: string;
+  scout_key: string;
+  scout_label: string;
   recommendation: string;
   relevance_score: number;
   novelty_score: number;
   confidence: number;
+  rationale: string;
+  created_at: string;
 }
 
 interface DiscoveryEntry {
   id: string;
   source_workflow: string;
   entry_type: string;
-  summary: string;
+  title?: string;
+  body?: string;
   created_at: string;
 }
 
@@ -36,6 +47,7 @@ interface DiscoveryTask {
   id: string;
   task_kind: string;
   source: string;
+  topic_shard?: string;
   direction_key: string;
   query: string;
   status: string;
@@ -69,6 +81,12 @@ const TASK_STATUS_DOT: Record<string, string> = {
   failed: 'bg-coral',
 };
 
+const DIRECTION_STATUS_OPTIONS = [
+  { value: 'all', label: 'All' },
+  { value: 'active', label: 'Active' },
+  { value: 'paused', label: 'Paused' },
+] as const;
+
 function titleCaseToken(token: string): string {
   if (!token) return '';
   if (token.length <= 3) return token.toUpperCase();
@@ -85,18 +103,22 @@ function formatTopicShard(value: string): string {
 
 function formatDirectionLabel(directionKey: string): string {
   const [, rawTerms = directionKey] = directionKey.split('__');
-  const terms = rawTerms.split('_').filter(Boolean);
+  const terms = rawTerms
+    .split('_')
+    .filter(Boolean)
+    .filter((term) => !COMMON_DIRECTION_TOKENS.has(term));
   const preview = terms.slice(0, 4).map(titleCaseToken).join(' · ');
   return preview || formatTopicShard(directionKey);
 }
 
 function getDirectionDescription(direction: DirectionWatch): string {
-  if (direction.description?.trim()) {
-    return direction.description;
+  const summary = direction.direction_summary?.split(': ').at(1)?.trim();
+  if (summary) {
+    return summary;
   }
-  const shard = formatTopicShard(direction.topic_shard).toLowerCase();
-  const signalCopy = direction.merged_count > 1 ? `${direction.merged_count} merged signals` : 'an emerging signal';
-  return `${signalCopy} grouped under the ${shard} frontier watch while the scout stream keeps collecting evidence.`;
+  const sourceLabel = direction.metadata?.source ? direction.metadata.source.toUpperCase() : 'the scout stream';
+  const rec = direction.strongest_recommendation ? ` Strongest recommendation ${direction.strongest_recommendation}.` : '';
+  return `Lead signal from ${sourceLabel} for the ${formatTopicShard(direction.topic_shard).toLowerCase()} frontier.${rec}`;
 }
 
 function normalizePercent(value: number | null | undefined): number {
@@ -106,26 +128,28 @@ function normalizePercent(value: number | null | undefined): number {
 }
 
 export function DiscoveryCommandCenterPage() {
+  const [directionStatus, setDirectionStatus] = useState<(typeof DIRECTION_STATUS_OPTIONS)[number]['value']>('all');
+
   const { data: directionsData } = useQuery({
     queryKey: ['discovery', 'directions'],
-    queryFn: () => fetchApi<{ items: DirectionWatch[] }>('/api/v1/discovery/directions', { limit: 10 }),
+    queryFn: () => fetchApi<{ items: DirectionWatch[] }>('/api/v1/discovery/directions', { limit: 30 }),
   });
 
   const { data: findingsData } = useQuery({
     queryKey: ['scout', 'findings'],
-    queryFn: () => fetchApi<{ items: ScoutFinding[] }>('/api/v1/scout/findings', { limit: 10 }),
+    queryFn: () => fetchApi<{ items: ScoutFinding[] }>('/api/v1/scout/findings', { limit: 30 }),
   });
 
   const { data: streamData } = useQuery({
     queryKey: ['discovery', 'stream'],
-    queryFn: () => fetchApi<{ items: DiscoveryEntry[] }>('/api/v1/discovery', { limit: 10 }),
+    queryFn: () => fetchApi<{ items: DiscoveryEntry[] }>('/api/v1/discovery', { limit: 30 }),
   });
 
   const { data: tasksData } = useQuery({
     queryKey: ['discovery', 'tasks'],
     queryFn: async () => {
       try {
-        return await fetchApi<DiscoveryTaskResponse>('/api/v1/discovery/tasks', { limit: 10 });
+        return await fetchApi<DiscoveryTaskResponse>('/api/v1/discovery/tasks', { limit: 30 });
       } catch (error) {
         if (error instanceof ApiError && error.status === 501) {
           return { items: [], unavailable: true };
@@ -136,10 +160,19 @@ export function DiscoveryCommandCenterPage() {
     retry: false,
   });
 
-  const directions = directionsData?.items ?? [];
-  const findings = findingsData?.items ?? [];
-  const stream = streamData?.items ?? [];
-  const tasks = tasksData?.items ?? [];
+  const directions = useMemo(() => {
+    const items = directionsData?.items ?? [];
+    return items
+      .filter((direction) => directionStatus === 'all'
+        ? true
+        : directionStatus === 'active'
+          ? direction.status === 'active'
+          : direction.status !== 'active')
+      .slice(0, 3);
+  }, [directionStatus, directionsData?.items]);
+  const findings = useMemo(() => selectDiscoveryFindings(findingsData?.items ?? []), [findingsData?.items]);
+  const stream = useMemo(() => selectDiscoveryStream(streamData?.items ?? []), [streamData?.items]);
+  const tasks = useMemo(() => selectDiscoveryTasks(tasksData?.items ?? []), [tasksData?.items]);
   const tasksUnavailable = Boolean(tasksData?.unavailable);
 
   return (
@@ -147,7 +180,7 @@ export function DiscoveryCommandCenterPage() {
       {/* ── Header ── */}
       <div className="mb-8">
         <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-2">Discovery</p>
-        <h1 className="font-editorial text-[44px] font-light leading-tight text-text-primary mb-2">Research Frontier</h1>
+        <h1 className="font-editorial text-[56px] font-light leading-[0.92] text-text-primary mb-2">Research Frontier</h1>
         <p className="font-body text-sm text-text-secondary leading-relaxed max-w-[640px]">
           Multi-source discovery across arXiv, OpenAlex, GitHub, HuggingFace, and web search. Direction watches, scout evaluations, and evidence streams.
         </p>
@@ -157,16 +190,17 @@ export function DiscoveryCommandCenterPage() {
       <div className="mb-8">
         <div className="flex items-center justify-between mb-3">
           <SectionLabel>Direction Watches</SectionLabel>
+          <InlinePillGroup options={DIRECTION_STATUS_OPTIONS} value={directionStatus} onChange={setDirectionStatus} />
         </div>
         {directions.length === 0 ? (
           <div className="glass-panel p-1"><EmptyState message="No direction watches" /></div>
         ) : (
-          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-            {directions.slice(0, 6).map((d) => (
+          <div className="grid gap-4 xl:grid-cols-3">
+            {directions.map((d) => (
               <div key={d.direction_key} className="glass-card p-5">
                 <div className="flex items-center justify-between mb-2">
-                  <span className="font-body text-sm font-medium text-text-primary pr-4 line-clamp-2">
-                    {formatDirectionLabel(d.direction_key)}
+                  <span className="font-body text-[15px] font-medium leading-snug text-text-primary pr-4 line-clamp-2">
+                    {getDirectionHeading(d)}
                   </span>
                   <span className={`glass-pill text-[10px] font-medium py-0.5 px-2.5 ${d.status === 'active' ? 'bg-forest/10 text-forest' : d.status === 'cooling_off' ? 'bg-amber/10 text-amber' : 'bg-white/40 text-text-secondary'}`}>
                     {d.status.replace('_', ' ')}
@@ -177,8 +211,8 @@ export function DiscoveryCommandCenterPage() {
                 </p>
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-body text-[10px] text-text-muted">
                   <span>{formatTopicShard(d.topic_shard)}</span>
-                  {d.score != null && <span>score {d.score.toFixed(2)}</span>}
-                  {d.horizon_days != null && <span>horizon {d.horizon_days}d</span>}
+                  {d.strongest_score != null && <span>score {(d.strongest_score / 100).toFixed(2)}</span>}
+                  {d.predicted_horizon_days != null && <span>horizon {d.predicted_horizon_days}d</span>}
                   <span>merged {d.merged_count}</span>
                 </div>
               </div>
@@ -210,11 +244,15 @@ export function DiscoveryCommandCenterPage() {
                   {findings.map((f) => (
                     <tr key={f.id} className="border-b border-white/20">
                       <td className="px-3 py-2.5">
-                        <span className={`inline-block px-1.5 py-0.5 rounded text-[9px] font-medium ${REC_COLORS[f.recommendation] ?? 'bg-white/40 text-text-secondary'}`}>
-                          {f.recommendation}
+                        <span className={`inline-block w-[32px] whitespace-pre-line rounded px-1.5 py-0.5 text-left text-[9px] font-medium leading-[10px] ${REC_COLORS[f.recommendation] ?? 'bg-white/40 text-text-secondary'}`}>
+                          {formatRecommendationLabel(f.recommendation)}
                         </span>
                       </td>
-                      <td className="px-3 py-2.5 font-body text-sm text-text-primary">{f.title}</td>
+                      <td className="px-3 py-2.5 font-body text-sm text-text-primary max-w-[620px]">
+                        <span className="block truncate" title={extractFindingTitle(f)}>
+                          {extractFindingTitle(f)}
+                        </span>
+                      </td>
                       <td className="px-3 py-2.5 text-right font-data text-xs text-text-secondary">{Math.round(f.relevance_score)}</td>
                       <td className="px-3 py-2.5 text-right font-data text-xs text-text-secondary">{Math.round(f.novelty_score)}</td>
                       <td className="px-3 py-2.5 text-right font-data text-xs text-forest">{normalizePercent(f.confidence)}%</td>
@@ -239,9 +277,11 @@ export function DiscoveryCommandCenterPage() {
                     <span className={`inline-block px-1.5 py-0.5 rounded text-[9px] font-medium ${ENTRY_COLORS[entry.entry_type] ?? 'bg-white/40 text-text-secondary'}`}>
                       {entry.entry_type}
                     </span>
-                    <span className="font-body text-[10px] text-text-muted">{entry.source_workflow} · {formatRelativeTime(entry.created_at)}</span>
+                    <span className="font-body text-[10px] text-text-muted">{formatWorkflowLabel(entry.source_workflow)} · {formatRelativeTime(entry.created_at)}</span>
                   </div>
-                  <p className="font-body text-xs text-text-primary leading-relaxed">{entry.summary}</p>
+                  <p className="font-body text-xs text-text-primary leading-relaxed line-clamp-3">
+                    {formatDiscoveryEntrySummary(entry)}
+                  </p>
                 </div>
               ))
             )}
@@ -280,9 +320,11 @@ export function DiscoveryCommandCenterPage() {
                     <span className={`inline-block w-2 h-2 rounded-full ${TASK_STATUS_DOT[t.status] ?? 'bg-text-muted'}`} />
                   </td>
                   <td className="px-4 py-3 font-data text-xs text-text-primary">{t.task_kind}</td>
-                  <td className="px-4 py-3 font-body text-xs text-text-secondary">{t.source}</td>
+                  <td className="px-4 py-3 font-body text-xs text-text-secondary">
+                    {formatTaskSource(t)}
+                  </td>
                   <td className="px-4 py-3 font-body text-xs text-text-secondary max-w-[200px] truncate">
-                    {formatDirectionLabel(t.direction_key)}
+                    {t.direction_key ? formatDirectionLabel(t.direction_key) : '—'}
                   </td>
                   <td className="px-4 py-3 font-body text-xs text-text-secondary max-w-[360px] truncate">
                     {t.query || '—'}
@@ -300,4 +342,128 @@ export function DiscoveryCommandCenterPage() {
 
 function SectionLabel({ children }: { children: React.ReactNode }) {
   return <h2 className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary">{children}</h2>;
+}
+
+const COMMON_DIRECTION_TOKENS = new Set([
+  'ai',
+  'artificial',
+  'big',
+  'broadcasting',
+  'channel',
+  'computer',
+  'construct',
+  'cs',
+  'data',
+  'general',
+  'information',
+  'intelligence',
+  'leverage',
+  'library',
+  'ml',
+  'operationalization',
+  'partnership',
+  'ro',
+  'science',
+  'state',
+  'statistic',
+]);
+
+function getDirectionHeading(direction: DirectionWatch): string {
+  return direction.metadata?.title?.trim() || formatDirectionLabel(direction.direction_key);
+}
+
+function formatRecommendationLabel(recommendation: string): string {
+  if (recommendation === 'propose') return 'prop\nose';
+  if (recommendation === 'hydrate') return 'hydr\nate';
+  if (recommendation === 'archive') return 'arch\nive';
+  return recommendation;
+}
+
+function extractFindingTitle(finding: ScoutFinding): string {
+  const match = finding.rationale.match(/"([^"]+)"/);
+  return match?.[1] ?? finding.scout_label;
+}
+
+function formatWorkflowLabel(workflow: string): string {
+  return workflow.replace(/_/g, ' ');
+}
+
+function formatDiscoveryEntrySummary(entry: DiscoveryEntry): string {
+  if (entry.title && entry.body) return `${entry.title}. ${entry.body}`;
+  return entry.title || entry.body || 'No summary available';
+}
+
+function formatTaskSource(task: DiscoveryTask): string {
+  const source = task.source || 'mesh';
+  return task.topic_shard ? `${source} · ${task.topic_shard}` : source;
+}
+
+function selectDiscoveryFindings(findings: ScoutFinding[]): ScoutFinding[] {
+  const grouped = new Map<string, ScoutFinding>();
+
+  findings.forEach((finding) => {
+    const existing = grouped.get(finding.research_item_id);
+    if (!existing) {
+      grouped.set(finding.research_item_id, finding);
+      return;
+    }
+    if (existing.scout_key !== 'merged__all' && finding.scout_key === 'merged__all') {
+      grouped.set(finding.research_item_id, finding);
+    }
+  });
+
+  return [...grouped.values()].slice(0, 5);
+}
+
+function selectDiscoveryStream(entries: DiscoveryEntry[]): DiscoveryEntry[] {
+  const seen = new Set<string>();
+  const results: DiscoveryEntry[] = [];
+
+  entries.forEach((entry) => {
+    const key = [entry.source_workflow, entry.entry_type, entry.title, entry.body].join('|');
+    if (seen.has(key)) return;
+    seen.add(key);
+    results.push(entry);
+  });
+
+  return results.slice(0, 5);
+}
+
+function selectDiscoveryTasks(tasks: DiscoveryTask[]): DiscoveryTask[] {
+  return [...tasks]
+    .sort((a, b) => {
+      const scoreA = Number(Boolean(a.query)) + Number(Boolean(a.direction_key)) + Number(Boolean(a.source));
+      const scoreB = Number(Boolean(b.query)) + Number(Boolean(b.direction_key)) + Number(Boolean(b.source));
+      return scoreB - scoreA;
+    })
+    .slice(0, 5);
+}
+
+function InlinePillGroup<T extends string>({
+  options,
+  value,
+  onChange,
+}: {
+  options: readonly { value: T; label: string }[];
+  value: T;
+  onChange: (value: T) => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-1">
+      {options.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          onClick={() => onChange(option.value)}
+          className={`glass-pill font-body text-xs font-medium transition-colors ${
+            value === option.value
+              ? 'bg-white/70 text-text-primary shadow-sm'
+              : 'text-text-secondary hover:bg-white/55 hover:text-text-primary'
+          }`}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
 }

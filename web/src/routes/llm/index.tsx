@@ -1,9 +1,8 @@
 import { useNavigate, useSearch } from '@tanstack/react-router';
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { fetchApi } from '@/lib/api-client';
 import { formatRelativeTime } from '@/lib/format';
-import { FilterPillGroup } from '@/components/ui/filter-bar';
 import { StatusDot } from '@/components/ui/status-dot';
 import { CursorPagination } from '@/components/ui/cursor-pagination';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -11,13 +10,20 @@ import type { LLMRunRecord, PromptVersionRecord } from '@/types/llm';
 import type { CursorPage } from '@/types/common';
 import type { JobStatus } from '@/types/jobs';
 
-const ROLE_ORDER = ['scout', 'architect', 'reviewer', 'chronicler', 'manifest'];
+const CANONICAL_ROLE_CARDS = ['scout', 'architect', 'reviewer', 'chronicler', 'manifest'] as const;
 
 const STATUS_OPTIONS = [
   { value: '', label: 'All' },
   { value: 'succeeded', label: 'Succeeded' },
   { value: 'failed', label: 'Failed' },
 ];
+
+const TIME_WINDOW_OPTIONS = [
+  { value: '24h', label: '24h' },
+  { value: '7d', label: '7d' },
+  { value: '30d', label: '30d' },
+  { value: 'all', label: 'All' },
+] as const;
 
 const ROLE_DOT_COLORS: Record<string, string> = {
   scout: 'bg-forest',
@@ -54,6 +60,7 @@ function formatLatency(ms: number): string {
 export function LLMObservabilityPage() {
   const search = useSearch({ from: '/llm' });
   const navigate = useNavigate();
+  const [timeWindow, setTimeWindow] = useState<(typeof TIME_WINDOW_OPTIONS)[number]['value']>('all');
 
   const filters = {
     prompt_role: search.prompt_role ?? '',
@@ -93,6 +100,7 @@ export function LLMObservabilityPage() {
     });
 
   const runs = runsData?.pages.flatMap((page) => page.items) ?? [];
+  const scopedRuns = useMemo(() => filterRunsByWindow(runs, timeWindow), [runs, timeWindow]);
 
   // Prompt Versions (separate fetch, used for the role cards)
   const { data: promptData } = useQuery({
@@ -109,14 +117,14 @@ export function LLMObservabilityPage() {
 
   // Aggregate stats from loaded runs
   const stats = useMemo(() => {
-    const totalRuns = runs.length;
-    const totalIn = runs.reduce((s, r) => s + r.input_tokens, 0);
-    const totalOut = runs.reduce((s, r) => s + r.output_tokens, 0);
-    const succeeded = runs.filter((r) => r.status === 'succeeded').length;
+    const totalRuns = scopedRuns.length;
+    const totalIn = scopedRuns.reduce((s, r) => s + r.input_tokens, 0);
+    const totalOut = scopedRuns.reduce((s, r) => s + r.output_tokens, 0);
+    const succeeded = scopedRuns.filter((r) => r.status === 'succeeded').length;
     const successRate = totalRuns > 0 ? ((succeeded / totalRuns) * 100).toFixed(1) : '0';
     const activePrompts = promptVersions.filter((prompt) => prompt.status === 'active').length;
     return { totalRuns, totalIn, totalOut, successRate, activePrompts };
-  }, [runs, promptVersions]);
+  }, [scopedRuns, promptVersions]);
 
   const roleOptions = useMemo(() => {
     const availableRoles = new Set(
@@ -124,8 +132,8 @@ export function LLMObservabilityPage() {
         .filter((role): role is string => !!role),
     );
     const orderedRoles = [
-      ...ROLE_ORDER.filter((role) => availableRoles.has(role)),
-      ...[...availableRoles].filter((role) => !ROLE_ORDER.includes(role)).sort(),
+      ...CANONICAL_ROLE_CARDS.filter((role) => availableRoles.has(role)),
+      ...[...availableRoles].filter((role) => !CANONICAL_ROLE_CARDS.includes(role as (typeof CANONICAL_ROLE_CARDS)[number])).sort(),
     ];
     return [{ value: '', label: 'All Roles' }, ...orderedRoles.map((role) => ({
       value: role,
@@ -143,30 +151,26 @@ export function LLMObservabilityPage() {
 
   // Group prompt versions by role for the role cards
   const roleCards = useMemo(() => {
-    const roles = roleOptions.slice(1).map((option) => option.value).slice(0, 5);
-    return roles.map((role) => {
+    return CANONICAL_ROLE_CARDS.map((role) => {
       const versions = promptVersions.filter((pv) => pv.role === role);
       const active = versions.find((pv) => pv.status === 'active') ?? versions[0];
-      const roleRuns = runs.filter((r) => r.prompt_role === role);
+      const roleRuns = scopedRuns.filter((r) => r.prompt_role === role);
       const avgLatency = roleRuns.length > 0
         ? roleRuns.reduce((s, r) => s + r.latency_ms, 0) / roleRuns.length
         : 0;
-      const providers = [...new Set(roleRuns.map((run) => run.model_provider).filter(Boolean))];
       return {
         role,
         version: active?.version ?? '—',
-        promptName: active?.name ?? 'No active prompt catalog',
         count: roleRuns.length,
         avgLatency,
-        providerLabel: providers.length > 0 ? providers.join(' · ') : 'catalog only',
       };
     });
-  }, [promptVersions, roleOptions, runs]);
+  }, [promptVersions, scopedRuns]);
 
   return (
     <div>
       {/* ── Overview Strip ── */}
-      <div className="flex items-end gap-8 mb-6">
+      <div className="flex flex-wrap items-end gap-x-10 gap-y-5 mb-7">
         <div>
           <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-2">
             LLM Observability
@@ -190,7 +194,7 @@ export function LLMObservabilityPage() {
           <span className="font-editorial text-[24px] font-light text-text-primary">{stats.successRate}%</span>
           <p className="font-body text-[10px] font-medium uppercase tracking-[0.06em] text-text-secondary">Success Rate</p>
         </div>
-        <div>
+        <div className="min-w-[72px]">
           <span className="font-editorial text-[28px] font-light text-text-primary">{stats.activePrompts}</span>
           <p className="font-body text-xs text-text-muted">active prompts</p>
         </div>
@@ -198,34 +202,41 @@ export function LLMObservabilityPage() {
 
       {/* ── Filter Row ── */}
       <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
-        <div className="flex items-center gap-4">
-          <FilterPillGroup label="" options={roleOptions} value={filters.prompt_role} onChange={(v) => setFilter('prompt_role', v)} />
-          <div className="w-px h-4 bg-text-muted/30 mx-1" />
-          <FilterPillGroup label="" options={providerOptions} value={filters.model_provider} onChange={(v) => setFilter('model_provider', v)} />
-          <div className="w-px h-4 bg-text-muted/30 mx-1" />
-          <FilterPillGroup label="" options={STATUS_OPTIONS} value={filters.status} onChange={(v) => setFilter('status', v)} />
+        <div className="flex flex-wrap items-center gap-3">
+          <FilterSelectPill
+            options={roleOptions}
+            value={filters.prompt_role}
+            onChange={(v) => setFilter('prompt_role', v)}
+          />
+          <FilterSelectPill
+            options={providerOptions}
+            value={filters.model_provider}
+            onChange={(v) => setFilter('model_provider', v)}
+          />
+          <div className="mx-1 h-4 w-px bg-text-muted/30" />
+          <InlinePillGroup options={STATUS_OPTIONS} value={filters.status} onChange={(v) => setFilter('status', v)} />
         </div>
+        <InlinePillGroup options={TIME_WINDOW_OPTIONS} value={timeWindow} onChange={setTimeWindow} />
       </div>
 
       {/* ── Prompt Version Cards ── */}
       <div className="grid grid-cols-5 gap-4 mb-6">
         {roleCards.map((card) => (
-          <div key={card.role} className="glass-card p-4">
+          <div key={card.role} className="glass-card min-h-[88px] p-4">
             <div className="flex items-center gap-1.5 mb-2">
               <span className={`inline-block w-1.5 h-1.5 rounded-full ${ROLE_DOT_COLORS[card.role] ?? 'bg-text-muted'}`} />
               <span className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary">
                 {formatRoleLabel(card.role)}
               </span>
-              <span className="font-data text-[10px] text-text-muted">{card.version}</span>
+              {card.version !== '—' ? (
+                <span className="font-data text-[10px] text-text-muted">{card.version}</span>
+              ) : null}
             </div>
             <p className="font-editorial text-[24px] font-light text-text-primary leading-none mb-1">
               {card.count}
             </p>
             <p className="font-body text-[11px] text-text-muted">
-              {card.promptName}
-            </p>
-            <p className="font-body text-[11px] text-text-muted mt-1">
-              {describeRoleCardMeta(card.providerLabel, card.avgLatency, card.count)}
+              {describeRoleCardLine(card.count, card.avgLatency)}
             </p>
           </div>
         ))}
@@ -237,7 +248,7 @@ export function LLMObservabilityPage() {
           <div className="py-16 text-center">
             <p className="font-body text-sm text-text-muted">Loading runs...</p>
           </div>
-        ) : runs.length === 0 ? (
+        ) : scopedRuns.length === 0 ? (
           <EmptyState message="No LLM runs found" />
         ) : (
           <table className="w-full">
@@ -253,22 +264,18 @@ export function LLMObservabilityPage() {
               </tr>
             </thead>
             <tbody>
-              {runs.map((run) => (
+              {scopedRuns.map((run) => (
                 <tr key={run.id} className="border-b border-white/20 hover:bg-white/30 transition-colors">
                   <td className="px-4 py-3">
                     <StatusDot status={(run.status === 'succeeded' ? 'succeeded' : run.status === 'failed' ? 'failed' : 'running') as JobStatus} />
                   </td>
-                  <td className="px-4 py-3 font-body text-sm text-text-primary capitalize">
-                    <p>{formatRoleLabel(run.prompt_role || 'unknown')}</p>
-                    <p className="font-data text-[10px] text-text-muted mt-1">
-                      {run.workflow_kind || 'general trace'}
-                    </p>
+                  <td className="px-4 py-3 font-body text-sm text-text-primary">
+                    {titleCaseRole(run.prompt_role || 'unknown')}
                   </td>
-                  <td className="px-4 py-3 font-data text-[11px] text-text-secondary">
-                    <p>{run.model_name}</p>
-                    <p className="font-body text-[10px] text-text-muted mt-1">
-                      {run.model_provider}
-                    </p>
+                  <td className="px-4 py-3 font-data text-[11px] text-text-secondary max-w-[140px]">
+                    <span className="block truncate" title={run.model_name}>
+                      {run.model_name}
+                    </span>
                   </td>
                   <td className="px-4 py-3 text-right font-data text-[11px] text-text-secondary">
                     {run.input_tokens > 0 ? run.input_tokens.toLocaleString() : '—'}
@@ -293,7 +300,7 @@ export function LLMObservabilityPage() {
         hasNextPage={!!hasNextPage}
         isFetchingNextPage={isFetchingNextPage}
         onLoadMore={() => fetchNextPage()}
-        itemCount={runs.length}
+        itemCount={scopedRuns.length}
         itemLabelSingular="run"
         itemLabelPlural="runs"
       />
@@ -327,11 +334,97 @@ function normalizePromptVersion(record: PromptVersionApiRecord): PromptVersionRe
 }
 
 function formatRoleLabel(role: string): string {
-  return role.replace(/_/g, ' ');
+  return role.replace(/_/g, ' ').toUpperCase();
 }
 
-function describeRoleCardMeta(providerLabel: string, latencyMs: number, count: number): string {
-  if (count === 0) return providerLabel;
-  if (latencyMs <= 0) return `${providerLabel} · event-only traces`;
-  return `${providerLabel} · ${formatLatency(latencyMs)} avg`;
+function titleCaseRole(role: string): string {
+  return role
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (match) => match.toUpperCase());
+}
+
+function filterRunsByWindow(
+  runs: LLMRunRecord[],
+  window: (typeof TIME_WINDOW_OPTIONS)[number]['value'],
+): LLMRunRecord[] {
+  if (window === 'all') return runs;
+
+  const now = Date.now();
+  const maxAgeMs = window === '24h'
+    ? 24 * 60 * 60 * 1000
+    : window === '7d'
+      ? 7 * 24 * 60 * 60 * 1000
+      : 30 * 24 * 60 * 60 * 1000;
+
+  return runs.filter((run) => {
+    const createdAt = new Date(run.created_at).getTime();
+    return Number.isFinite(createdAt) && now - createdAt <= maxAgeMs;
+  });
+}
+
+function describeRoleCardLine(count: number, latencyMs: number): string {
+  if (count === 0) return 'catalog only';
+  if (latencyMs <= 0) return 'event-only';
+  return `${formatLatency(latencyMs)} avg`;
+}
+
+function FilterSelectPill({
+  options,
+  value,
+  onChange,
+}: {
+  options: { value: string; label: string }[];
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <label className="glass-pill flex items-center pr-3">
+      <select
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        className="appearance-none bg-transparent pr-5 font-body text-xs font-medium text-text-secondary outline-none cursor-pointer"
+        style={{
+          backgroundImage:
+            "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%236A6A6A' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E\")",
+          backgroundRepeat: 'no-repeat',
+          backgroundPosition: 'right center',
+        }}
+      >
+        {options.map((option) => (
+          <option key={option.value} value={option.value}>
+            {option.label}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+function InlinePillGroup<T extends string>({
+  options,
+  value,
+  onChange,
+}: {
+  options: readonly { value: T; label: string }[];
+  value: T;
+  onChange: (value: T) => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-1">
+      {options.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          onClick={() => onChange(option.value)}
+          className={`glass-pill font-body text-xs font-medium transition-colors ${
+            value === option.value
+              ? 'bg-white/70 text-text-primary shadow-sm'
+              : 'text-text-secondary hover:bg-white/55 hover:text-text-primary'
+          }`}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
 }

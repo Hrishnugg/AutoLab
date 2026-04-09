@@ -4,8 +4,6 @@ import { useQuery } from '@tanstack/react-query';
 import { fetchApi } from '@/lib/api-client';
 import type { SearchResult, MemorySearchHit, ReportSearchHit } from '@/types/memory';
 
-type ResultTab = 'chunks' | 'reports';
-
 const SUGGESTED_QUERIES = [
   'attention routing mechanisms',
   'manifest refresh failures',
@@ -18,7 +16,6 @@ export function MemorySearchPage() {
   const queryParam = search.q ?? '';
 
   const [inputValue, setInputValue] = useState(queryParam);
-  const [activeTab, setActiveTab] = useState<ResultTab>('chunks');
 
   const doSearch = useCallback(() => {
     const trimmed = inputValue.trim();
@@ -34,6 +31,8 @@ export function MemorySearchPage() {
 
   const chunks = data?.chunks ?? [];
   const reports = data?.reports ?? [];
+  const displayChunks = chunks.slice(0, 3);
+  const displayReports = reports.slice(0, 2);
 
   return (
     <div>
@@ -82,39 +81,35 @@ export function MemorySearchPage() {
               <span>reports</span>
             </div>
             <div className="flex items-center gap-1">
-              <TabPill label="Chunks" active={activeTab === 'chunks'} onClick={() => setActiveTab('chunks')} />
-              <TabPill label="Reports" active={activeTab === 'reports'} onClick={() => setActiveTab('reports')} />
+              <TabPill label="Chunks" active onClick={() => scrollToSection('memory-chunks')} />
+              <TabPill label="Reports" active={reports.length > 0} onClick={() => scrollToSection('memory-reports')} />
             </div>
           </div>
 
-          {/* Chunk results */}
-          {activeTab === 'chunks' && (
-            <div className="space-y-4">
-              {chunks.length === 0 ? (
-                <p className="font-body text-sm text-text-muted py-8 text-center">No matching chunks</p>
-              ) : (
-                chunks.map((chunk, i) => <ChunkCard key={`${chunk.research_item_id}-${chunk.chunk_index}-${i}`} chunk={chunk} />)
-              )}
-            </div>
-          )}
+          <div id="memory-chunks" className="space-y-4">
+            {displayChunks.length === 0 ? (
+              <p className="font-body text-sm text-text-muted py-8 text-center">No matching chunks</p>
+            ) : (
+              displayChunks.map((chunk, i) => <ChunkCard key={`${chunk.research_item_id}-${chunk.chunk_index}-${i}`} chunk={chunk} />)
+            )}
+          </div>
 
-          {/* Report results */}
-          {activeTab === 'reports' && (
-            <div>
-              {reports.length === 0 ? (
-                <p className="font-body text-sm text-text-muted py-8 text-center">No matching reports</p>
-              ) : (
-                <>
-                  <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-4">
-                    Matching Reports
-                  </p>
-                  <div className="space-y-4">
-                    {reports.map((report, i) => <ReportCard key={`${report.report_id}-${i}`} report={report} />)}
-                  </div>
-                </>
-              )}
-            </div>
-          )}
+          <div id="memory-reports" className="mt-8">
+            <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-4">
+              Matching Reports
+            </p>
+            {displayReports.length === 0 ? (
+              <div className="glass-card p-5">
+                <p className="font-body text-sm text-text-muted">
+                  No report-level matches for this query yet.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {displayReports.map((report, i) => <ReportCard key={`${report.report_id}-${i}`} report={report} />)}
+              </div>
+            )}
+          </div>
         </>
       )}
 
@@ -158,6 +153,10 @@ export function MemorySearchPage() {
   );
 }
 
+function scrollToSection(id: string) {
+  document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
 function TabPill({ label, active, onClick }: { label: string; active: boolean; onClick: () => void }) {
   return (
     <button
@@ -173,10 +172,10 @@ function TabPill({ label, active, onClick }: { label: string; active: boolean; o
 
 function ChunkCard({ chunk }: { chunk: MemorySearchHit }) {
   return (
-    <div className="glass-card p-5">
+    <div className="glass-card p-6">
       {/* Title + score */}
       <div className="flex items-start justify-between gap-4 mb-2">
-        <h3 className="font-body text-[15px] font-medium text-text-primary leading-snug">
+        <h3 className="font-body text-[16px] font-medium text-text-primary leading-snug max-w-[920px]">
           {chunk.research_title}
         </h3>
         <span className="shrink-0 inline-flex items-center justify-center w-[48px] h-[26px] rounded-full bg-forest/10 text-forest font-data text-xs font-medium">
@@ -195,13 +194,13 @@ function ChunkCard({ chunk }: { chunk: MemorySearchHit }) {
       </div>
 
       {/* Body */}
-      <p className="font-body text-sm text-text-secondary leading-relaxed mb-3 line-clamp-4">
+      <p className="font-body text-[15px] text-text-secondary leading-[1.55] mb-3 line-clamp-3">
         {chunk.content}
       </p>
 
       {/* Item ID */}
       <p className="font-data text-[10px] text-text-muted">
-        {chunk.research_item_id}
+        {truncateReference(`ri-${chunk.research_item_id}`)}
       </p>
     </div>
   );
@@ -237,4 +236,8 @@ function ReportCard({ report }: { report: ReportSearchHit }) {
       </p>
     </div>
   );
+}
+
+function truncateReference(value: string, length = 28): string {
+  return value.length > length ? `${value.slice(0, length)}…` : value;
 }

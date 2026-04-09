@@ -11,9 +11,9 @@
   --color-text-secondary: #6A6A6A;
   --color-text-muted: #9A9A9A;
 
-  --font-family-editorial: 'Source Serif 4 Variable', 'Source Serif 4', serif;
-  --font-family-body: 'Inter', sans-serif;
-  --font-family-data: 'JetBrains Mono Variable', 'JetBrains Mono', monospace;
+  --font-editorial: 'Source Serif 4 Variable', 'Source Serif 4', serif;
+  --font-body: 'Inter', sans-serif;
+  --font-data: 'JetBrains Mono Variable', 'JetBrains Mono', monospace;
 }
 
 /* Glass surface utilities */
