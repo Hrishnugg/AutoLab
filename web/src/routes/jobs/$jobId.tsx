@@ -20,6 +20,133 @@ function formatDate(ts: string): string {
   return `${month} ${day} · ${time}`;
 }
 
+type StepStatus = 'done' | 'active' | 'failed' | 'pending';
+
+type DerivedFailure = {
+  summary: string;
+  failureClass: string;
+  failureStage: string;
+  recommendedAction: string;
+  operatorNote: string;
+};
+
+function humanizeToken(value: string): string {
+  return value
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (char) => char.toUpperCase());
+}
+
+function deriveFailure(job: WorkflowRunOperatorRecord): DerivedFailure {
+  const raw = `${job.error ?? ''} ${job.summary ?? ''}`.toLowerCase();
+
+  if (raw.includes('structured output')) {
+    return {
+      summary: 'Review failed before a valid structured response could be emitted.',
+      failureClass: job.failure_class || 'response_contract',
+      failureStage: job.failure_stage || 'structured_output',
+      recommendedAction: job.recommended_operator_action || 'retry with response repair',
+      operatorNote: 'The provider stopped before the structured review payload completed. Retry the run after enforcing stricter schema repair or a safer fallback parser.',
+    };
+  }
+
+  if (raw.includes('pdf url')) {
+    return {
+      summary: 'Hydration failed because the source paper does not expose a PDF URL.',
+      failureClass: job.failure_class || 'source_prerequisite',
+      failureStage: job.failure_stage || 'input_hydration',
+      recommendedAction: job.recommended_operator_action || 'add source pdf or skip hydrate',
+      operatorNote: 'This failure happened before model work began. Either attach a valid PDF source or avoid scheduling paper hydration for this item.',
+    };
+  }
+
+  if (raw.includes('manifest') && raw.includes('artifact')) {
+    return {
+      summary: 'Execution failed because the manifest artifact set was incomplete.',
+      failureClass: job.failure_class || 'artifact_gap',
+      failureStage: job.failure_stage || 'manifest_validation',
+      recommendedAction: job.recommended_operator_action || 'refresh manifest artifacts',
+      operatorNote: 'The failure occurred before the remote execution contract stabilized. Refresh the manifest artifact set, then rerun the job.',
+    };
+  }
+
+  return {
+    summary: job.summary || 'Workflow failed before the operator contract completed.',
+    failureClass: job.failure_class || (job.status === 'failed' ? 'workflow_failure' : '—'),
+    failureStage: job.failure_stage || (job.status === 'failed' ? 'execution' : '—'),
+    recommendedAction: job.recommended_operator_action || (job.retryable ? 'retry workflow' : 'inspect error excerpt'),
+    operatorNote: job.error || job.summary || 'Inspect the failure excerpt and retry only if the upstream prerequisites are intact.',
+  };
+}
+
+function getWorkflowHeadline(job: WorkflowRunOperatorRecord): string {
+  if (job.workflow_kind === 'review') return 'Proposal Review';
+  if (job.workflow_kind === 'manifest_refresh') return 'Manifest Refresh';
+  return getWorkflowLabel(job.workflow_kind);
+}
+
+function getWorkflowSummary(job: WorkflowRunOperatorRecord, failure: DerivedFailure): string {
+  if (job.status === 'failed') return failure.summary;
+  return job.summary || `${getWorkflowHeadline(job)} completed successfully.`;
+}
+
+function buildWorkflowSteps(job: WorkflowRunOperatorRecord, failure: DerivedFailure): { label: string; time: string | null; desc: string; status: StepStatus }[] {
+  if (job.status === 'failed') {
+    return [
+      {
+        label: 'queued',
+        time: job.scheduled_for,
+        desc: `awaiting ${getWorkflowLabel(job.workflow_kind).toLowerCase()} slot`,
+        status: 'done',
+      },
+      {
+        label: job.workflow_kind === 'review' ? 'response requested' : 'started',
+        time: job.started_at ?? null,
+        desc: job.workflow_kind === 'review' ? 'generating structured review' : 'execution in progress',
+        status: job.started_at ? 'done' : 'pending',
+      },
+      {
+        label: failure.failureStage === 'structured_output' ? 'output validation' : 'workflow check',
+        time: job.finished_at ?? job.started_at ?? null,
+        desc: failure.failureStage === 'structured_output' ? 'checking response contract' : humanizeToken(failure.failureStage),
+        status: job.finished_at ? 'done' : 'pending',
+      },
+      {
+        label: 'failed',
+        time: job.finished_at ?? null,
+        desc: humanizeToken(failure.failureClass),
+        status: 'failed',
+      },
+    ];
+  }
+
+  return [
+    {
+      label: 'queued',
+      time: job.scheduled_for,
+      desc: `awaiting ${getWorkflowLabel(job.workflow_kind).toLowerCase()} slot`,
+      status: 'done',
+    },
+    {
+      label: 'started',
+      time: job.started_at ?? null,
+      desc: 'execution in progress',
+      status: job.started_at ? 'done' : 'pending',
+    },
+    {
+      label: 'workflow check',
+      time: job.finished_at ?? null,
+      desc: 'assembling output contract',
+      status: job.finished_at ? 'done' : 'pending',
+    },
+    {
+      label: job.status,
+      time: job.finished_at ?? null,
+      desc: job.status === 'succeeded' ? 'completed successfully' : humanizeToken(job.status),
+      status: job.status === 'running' ? 'active' : job.status === 'succeeded' ? 'done' : 'pending',
+    },
+  ];
+}
+
 export function JobDetailPage() {
   const { jobId } = useParams({ from: '/jobs/$jobId' });
 
@@ -53,15 +180,18 @@ export function JobDetailPage() {
   }
 
   const job = data.job;
+  const failure = deriveFailure(job);
   const isFailed = job.status === 'failed';
+  const hasInputPayload = !!job.input_payload && Object.keys(job.input_payload).length > 0;
+  const hasOutputPayload = !!job.output_payload && Object.keys(job.output_payload).length > 0;
 
   return (
     <div className="pb-12">
       {/* ── Header ── */}
-      <JobHeader job={job} />
+      <JobHeader job={job} failure={failure} />
 
       {/* ── Workflow State Panel ── */}
-      <WorkflowStatePanel job={job} />
+      <WorkflowStatePanel job={job} failure={failure} />
 
       {/* ── Diagnostics + Timing + Actions ── */}
       <div className="flex gap-5 mt-6">
@@ -69,26 +199,20 @@ export function JobDetailPage() {
         <div className="glass-panel p-6 flex-1 min-w-0">
           <SectionLabel>Operator Diagnostics</SectionLabel>
           <div className="mt-4 space-y-0">
-            {job.failure_class && (
-              <DiagRow label="failure_class">
-                <span className="font-data text-sm text-coral">{job.failure_class}</span>
-              </DiagRow>
-            )}
-            {job.failure_stage && (
-              <DiagRow label="failure_stage">
-                <span className="font-body text-sm text-text-primary font-medium">{job.failure_stage}</span>
-              </DiagRow>
-            )}
+            <DiagRow label="failure_class">
+              <span className="font-data text-sm text-coral">{failure.failureClass}</span>
+            </DiagRow>
+            <DiagRow label="failure_stage">
+              <span className="font-body text-sm text-text-primary font-medium">{failure.failureStage}</span>
+            </DiagRow>
             <DiagRow label="retryable">
               <span className="font-body text-sm text-text-primary">{job.retryable ? 'yes' : 'no'}</span>
             </DiagRow>
-            {job.recommended_operator_action && (
-              <DiagRow label="recommended_operator_action">
-                <span className="font-body text-sm text-text-primary">{job.recommended_operator_action}</span>
-              </DiagRow>
-            )}
+            <DiagRow label="recommended_operator_action">
+              <span className="font-body text-sm text-text-primary">{failure.recommendedAction}</span>
+            </DiagRow>
             <DiagRow label="summary">
-              <span className="font-body text-sm text-text-primary">{job.summary}</span>
+              <span className="font-body text-sm text-text-primary">{getWorkflowSummary(job, failure)}</span>
             </DiagRow>
           </div>
 
@@ -139,25 +263,35 @@ export function JobDetailPage() {
           <div className="glass-panel p-6">
             <SectionLabel>Operator Actions</SectionLabel>
             <div className="flex flex-wrap gap-2 mt-4">
-              {job.retryable && (
-                <button className="glass-pill font-body text-sm font-medium text-text-primary cursor-pointer hover:bg-white/70 transition-colors">
-                  Retry
-                </button>
+              <Link
+                to="/jobs"
+                className="glass-pill font-body text-sm font-medium text-text-primary hover:bg-white/70 transition-colors"
+              >
+                Queue
+              </Link>
+              {hasInputPayload && (
+                <a href="#job-input-payload" className="glass-pill font-body text-sm font-medium text-text-primary hover:bg-white/70 transition-colors">
+                  Input
+                </a>
               )}
               {job.linked_experiment_ids?.length ? (
-                <button className="glass-pill font-body text-sm font-medium text-text-primary cursor-pointer hover:bg-white/70 transition-colors">
-                  Open experiment
-                </button>
+                <Link
+                  to="/experiments/$experimentId"
+                  params={{ experimentId: job.linked_experiment_ids[0] ?? '' }}
+                  className="glass-pill font-body text-sm font-medium text-text-primary hover:bg-white/70 transition-colors"
+                >
+                  Experiment
+                </Link>
               ) : null}
-              {job.linked_llm_run_ids?.length ? (
-                <button className="glass-pill font-body text-sm font-medium text-text-primary cursor-pointer hover:bg-white/70 transition-colors">
-                  Open trace
-                </button>
-              ) : null}
-              {isFailed && (
-                <button className="glass-pill font-body text-sm font-medium text-coral border-coral/30 cursor-pointer hover:bg-coral/10 transition-colors">
-                  View failure
-                </button>
+              {hasOutputPayload && (
+                <a href="#job-output-payload" className="glass-pill font-body text-sm font-medium text-text-primary hover:bg-white/70 transition-colors">
+                  Output
+                </a>
+              )}
+              {(job.error || isFailed) && (
+                <a href="#job-error-excerpt" className="glass-pill font-body text-sm font-medium text-coral border-coral/30 hover:bg-coral/10 transition-colors">
+                  Failure
+                </a>
               )}
             </div>
           </div>
@@ -165,19 +299,18 @@ export function JobDetailPage() {
       </div>
 
       {/* ── Payloads ── */}
-      {((job.input_payload && Object.keys(job.input_payload).length > 0) ||
-        (job.output_payload && Object.keys(job.output_payload).length > 0)) && (
+      {(hasInputPayload || hasOutputPayload) && (
         <div className="flex gap-5 mt-6">
-          {job.input_payload && Object.keys(job.input_payload).length > 0 && (
-            <div className="glass-panel p-6 flex-1 min-w-0">
+          {hasInputPayload && (
+            <div id="job-input-payload" className="glass-panel p-6 flex-1 min-w-0">
               <SectionLabel>Input Payload</SectionLabel>
               <pre className="mt-4 font-data text-[11px] text-text-secondary leading-relaxed whitespace-pre-wrap break-all">
                 {JSON.stringify(job.input_payload, null, 2)}
               </pre>
             </div>
           )}
-          {job.output_payload && Object.keys(job.output_payload).length > 0 && (
-            <div className="glass-panel p-6 flex-1 min-w-0">
+          {hasOutputPayload && (
+            <div id="job-output-payload" className="glass-panel p-6 flex-1 min-w-0">
               <SectionLabel>Output / Provider Response</SectionLabel>
               <pre className="mt-4 font-data text-[11px] text-text-secondary leading-relaxed whitespace-pre-wrap break-all">
                 {JSON.stringify(job.output_payload, null, 2)}
@@ -192,7 +325,7 @@ export function JobDetailPage() {
 
 /* ── Job Header ── */
 
-function JobHeader({ job }: { job: WorkflowRunOperatorRecord }) {
+function JobHeader({ job, failure }: { job: WorkflowRunOperatorRecord; failure: DerivedFailure }) {
   return (
     <div className="mb-8">
       {/* Top row */}
@@ -208,37 +341,33 @@ function JobHeader({ job }: { job: WorkflowRunOperatorRecord }) {
             workflow run &bull; {job.workflow_kind}
           </span>
         </div>
-        {job.recommended_operator_action && (
+        {failure.recommendedAction && (
           <div className="glass-pill flex items-center gap-2">
             <span className="font-body text-[11px] text-text-muted">recommended operator action</span>
-            <span className="font-body text-[11px] text-coral font-medium">{job.recommended_operator_action}</span>
+            <span className="font-body text-[11px] text-coral font-medium">{failure.recommendedAction}</span>
           </div>
         )}
       </div>
 
       {/* Hero title */}
       <h1 className="font-editorial text-[48px] font-light leading-tight text-text-primary mb-3">
-        {getWorkflowLabel(job.workflow_kind)}
+        {getWorkflowHeadline(job)}
       </h1>
 
       {/* Summary */}
-      {job.summary && (
+      {getWorkflowSummary(job, failure) && (
         <p className="font-body text-sm text-text-secondary leading-relaxed max-w-[920px] mb-4">
-          {job.summary}
+          {getWorkflowSummary(job, failure)}
         </p>
       )}
 
       {/* Metadata row */}
       <div className="flex items-center gap-6 flex-wrap">
-        {(job.target_label || job.target_id) && (
-          <MetaPair label="Target" value={job.target_label || truncateId(job.target_id ?? '')} bold />
-        )}
+        <MetaPair label={job.target_kind === 'system' ? 'Scope' : 'Target'} value={job.target_kind === 'system' ? 'System' : job.target_label || truncateId(job.target_id ?? '')} bold />
         {job.target_kind && job.target_kind !== 'system' && (
           <MetaPair label={job.target_kind.charAt(0).toUpperCase() + job.target_kind.slice(1)} value={job.target_label || truncateId(job.target_id ?? '')} bold />
         )}
-        {job.failure_class && (
-          <MetaPair label="Failure class" value={job.failure_class} coral />
-        )}
+        <MetaPair label="Failure class" value={humanizeToken(failure.failureClass)} coral />
         <MetaPair label="Scheduled" value={formatDate(job.scheduled_for)} />
       </div>
     </div>
@@ -258,36 +387,9 @@ function MetaPair({ label, value, bold, coral }: { label: string; value: string;
 
 /* ── Workflow State Panel ── */
 
-function WorkflowStatePanel({ job }: { job: WorkflowRunOperatorRecord }) {
+function WorkflowStatePanel({ job, failure }: { job: WorkflowRunOperatorRecord; failure: DerivedFailure }) {
   const isFailed = job.status === 'failed';
-  const isSucceeded = job.status === 'succeeded';
-  const isRunning = job.status === 'running';
-
-  // Derive steps from available data
-  type StepStatus = 'done' | 'active' | 'failed' | 'pending';
-
-  const finalStatus: StepStatus = isFailed ? 'failed' : (job.finished_at ? 'done' : (isRunning ? 'active' : 'pending'));
-
-  const steps: { label: string; time: string | null; desc: string; status: StepStatus }[] = [
-    {
-      label: 'queued',
-      time: job.scheduled_for,
-      desc: 'awaiting dispatch',
-      status: 'done',
-    },
-    {
-      label: 'started',
-      time: job.started_at ?? null,
-      desc: 'execution in progress',
-      status: job.started_at ? 'done' : 'pending',
-    },
-    {
-      label: isFailed ? 'failed' : (isSucceeded ? 'succeeded' : isRunning ? 'running' : 'finished'),
-      time: job.finished_at ?? null,
-      desc: isFailed ? (job.failure_stage || 'execution failed') : (isSucceeded ? 'completed successfully' : isRunning ? 'in progress' : job.status),
-      status: finalStatus,
-    },
-  ];
+  const steps = buildWorkflowSteps(job, failure);
 
   return (
     <div className="glass-panel p-6">
@@ -329,21 +431,21 @@ function WorkflowStatePanel({ job }: { job: WorkflowRunOperatorRecord }) {
       </div>
 
       {/* Error excerpt + operator note (for failed jobs) */}
-      {isFailed && (job.error || job.recommended_operator_action) && (
+      {isFailed && (job.error || failure.operatorNote) && (
         <div className="flex gap-4">
           {job.error && (
-            <div className="glass-card p-5 flex-1 min-w-0">
+            <div id="job-error-excerpt" className="glass-card p-5 flex-1 min-w-0">
               <SectionLabel>Error Excerpt</SectionLabel>
               <p className="font-data text-[12px] text-text-primary leading-relaxed mt-3">
                 {job.error}
               </p>
             </div>
           )}
-          {job.recommended_operator_action && (
+          {failure.operatorNote && (
             <div className="glass-card p-5 flex-1 min-w-0">
               <SectionLabel>Operator Note</SectionLabel>
               <p className="font-body text-sm text-text-primary leading-relaxed mt-3">
-                {job.recommended_operator_action}
+                {failure.operatorNote}
               </p>
             </div>
           )}

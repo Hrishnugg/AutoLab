@@ -111,7 +111,7 @@ export function ManifestExplorerPage() {
         <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-2">
           Working Memory Index
         </p>
-        <h1 className="font-editorial text-[42px] font-light leading-tight text-text-primary mb-4 max-w-[980px]">
+        <h1 className="font-editorial text-[42px] font-light leading-[1.06] tracking-[-0.02em] text-text-primary mb-4 max-w-[1220px] text-balance">
           Working memory is scoped across the lab, not singular.
         </h1>
         <p className="font-body text-sm text-text-secondary leading-relaxed max-w-[820px]">
@@ -159,8 +159,8 @@ export function ManifestExplorerPage() {
                 <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-3">
                   Current Global Manifest
                 </p>
-                <h2 className="font-editorial text-[34px] font-light leading-tight text-text-primary mb-4 max-w-[760px] line-clamp-4">
-                  {trimManifestSummary(currentManifest.summary)}
+                <h2 className="font-editorial text-[34px] font-light leading-[1.12] text-text-primary mb-4 max-w-[760px]">
+                  {buildGlobalHeadline(currentManifest)}
                 </h2>
                 <p className="font-body text-sm text-text-secondary leading-relaxed max-w-[760px] mb-5">
                   This is the broadest context layer. Operators open it when they want the current
@@ -221,7 +221,7 @@ export function ManifestExplorerPage() {
             isFetchingNextPage={isFetchingNextThreads}
             onLoadMore={() => fetchNextThreads()}
             emptyMessage="No thread manifests published yet."
-            renderTitle={(item) => item.thread_title || item.thread_slug || `thread/${shortId(item.thread_id)}`}
+            renderTitle={(item) => item.thread_slug || compactEntityName(item.thread_title || `thread/${shortId(item.thread_id)}`)}
             renderSubtitle={(item) => buildThreadSubtitle(item)}
           />
         )}
@@ -238,7 +238,7 @@ export function ManifestExplorerPage() {
             isFetchingNextPage={isFetchingNextProposals}
             onLoadMore={() => fetchNextProposals()}
             emptyMessage="No proposal manifests published yet."
-            renderTitle={(item) => item.proposal_title || `proposal/${shortId(item.proposal_id)}`}
+            renderTitle={(item) => `PRO-${shortId(item.proposal_id)} · ${compactProposalTitle(item.proposal_title || 'untitled proposal')}`}
             renderSubtitle={(item) => buildProposalSubtitle(item)}
           />
         )}
@@ -274,6 +274,8 @@ function ManifestPanel({
   renderTitle: (item: ManifestListItem) => string;
   renderSubtitle: (item: ManifestListItem) => string;
 }) {
+  const visibleItems = items.slice(0, 4);
+
   return (
     <div className="glass-panel p-6">
       <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-3">
@@ -299,7 +301,7 @@ function ManifestPanel({
         <p className="font-body text-sm text-text-muted">{emptyMessage}</p>
       ) : (
         <div className="space-y-3">
-          {items.map((item, index) => (
+          {visibleItems.map((item, index) => (
             <Link
               key={item.id}
               to="/manifests/$manifestId"
@@ -405,6 +407,19 @@ function trimManifestSummary(summary: string): string {
   return compact.length > 280 ? `${compact.slice(0, 277)}...` : compact;
 }
 
+function buildGlobalHeadline(manifest: ManifestRecord): string {
+  const snapshot = manifest.payload?.status_snapshot ?? {};
+  const activeThreads = numberFromSnapshot(snapshot, 'active_thread_count');
+  const reports = numberFromSnapshot(snapshot, 'recent_report_count');
+  const discoveries = numberFromSnapshot(snapshot, 'recent_discovery_count');
+
+  if (activeThreads !== null && reports !== null && discoveries !== null) {
+    return `Portfolio memory for the whole lab, rebuilt from ${activeThreads} active threads, ${reports} reports, and ${discoveries} discovery signals.`;
+  }
+
+  return trimManifestSummary(manifest.summary);
+}
+
 function buildThreadSubtitle(item: ManifestListItem): string {
   const snapshot = item.status_snapshot ?? {};
   const parts = [
@@ -419,11 +434,20 @@ function buildProposalSubtitle(item: ManifestListItem): string {
   const snapshot = item.status_snapshot ?? {};
   const status = stringFromSnapshot(snapshot, 'proposal_status') || item.status;
   const parts = [
-    item.thread_title || 'unlinked thread',
+    compactEntityName(item.thread_title || 'unlinked thread'),
     formatEnumLabel(status),
     `version ${item.version}`,
   ].filter(Boolean);
   return parts.join(' · ');
+}
+
+function compactEntityName(value: string): string {
+  return value.replace(/^Thread:\s*/i, '');
+}
+
+function compactProposalTitle(value: string): string {
+  const compact = value.replace(/^Reproduce and extend:\s*/i, '');
+  return compact.length > 34 ? `${compact.slice(0, 33).trimEnd()}…` : compact;
 }
 
 function numberFromSnapshot(snapshot: Record<string, unknown> | null | undefined, key: string): number | null {

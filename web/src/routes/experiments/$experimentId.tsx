@@ -22,6 +22,59 @@ function formatTokenLabel(value: string | null | undefined): string {
   return value.replace(/_/g, ' ');
 }
 
+function compactExperimentTitle(name: string, fallback?: string): string {
+  const source = fallback || name;
+  return source.replace(/^Experiment:\s*/i, '').trim();
+}
+
+function getRunMoment(run: ExperimentDetail['runs'][number]): string {
+  return run.started_at ?? run.created_at ?? run.finished_at;
+}
+
+function getRunResourceLabel(run: ExperimentDetail['runs'][number]): string {
+  if (!run.environment_ref || run.environment_ref === run.provider_name) {
+    return run.provider_name;
+  }
+  return `${run.provider_name} / ${run.environment_ref}`;
+}
+
+function formatMetricValue(value: unknown): string {
+  if (typeof value === 'number') {
+    return Number.isInteger(value) ? `${value}` : value.toFixed(2);
+  }
+  return String(value);
+}
+
+function truncateText(value: string, maxLength: number): string {
+  if (value.length <= maxLength) return value;
+  return `${value.slice(0, maxLength - 1).trimEnd()}…`;
+}
+
+function describeRun(run: ExperimentDetail['runs'][number]): string {
+  const launchPhase = run.provider_metadata && typeof run.provider_metadata === 'object'
+    ? run.provider_metadata.launch_phase
+    : null;
+
+  if (typeof launchPhase === 'string' && launchPhase === 'replaced_before_provider_launch') {
+    return 'Queued launch replaced';
+  }
+
+  if (run.failure_summary) {
+    return truncateText(run.failure_summary, 56);
+  }
+
+  const metricPrimary = run.metrics && typeof run.metrics === 'object' ? run.metrics.primary_metric : null;
+  if (typeof metricPrimary === 'number') {
+    return `Primary metric ${metricPrimary.toFixed(2)}`;
+  }
+
+  if (run.status === 'succeeded') return 'Run completed';
+  if (run.status === 'running') return 'Metrics streaming';
+  if (run.status === 'queued' || run.status === 'pending') return 'Pending launch';
+  if (run.status === 'failed') return 'Operator review advised';
+  return 'Awaiting update';
+}
+
 export function ExperimentDetailPage() {
   const { experimentId } = useParams({ from: '/experiments/$experimentId' });
   const queryClient = useQueryClient();
@@ -53,10 +106,38 @@ export function ExperimentDetailPage() {
   }
 
   const exp = data.experiment;
-  const totalCostCents = exp.runs.reduce((sum, run) => sum + run.cost_cents, 0);
-  const latestRun = exp.runs.length > 0 ? exp.runs[exp.runs.length - 1] : null;
-  const metrics = latestRun?.metrics && typeof latestRun.metrics === 'object' ? latestRun.metrics : null;
-  const hasActiveRun = latestRun ? ACTIVE_RUN_STATUSES.has(latestRun.status) : false;
+  const orderedRuns = [...exp.runs].sort((left, right) => (
+    new Date(getRunMoment(left)).getTime() - new Date(getRunMoment(right)).getTime()
+  ));
+  const totalCostCents = orderedRuns.reduce((sum, run) => sum + run.cost_cents, 0);
+  const latestRun = orderedRuns.length > 0 ? orderedRuns[orderedRuns.length - 1] : null;
+  const metricRun = [...orderedRuns].reverse().find((run) => (
+    !!run.metrics && typeof run.metrics === 'object' && Object.keys(run.metrics).length > 0
+  )) ?? latestRun;
+  const rawMetrics = metricRun?.metrics && typeof metricRun.metrics === 'object' ? metricRun.metrics : null;
+  const displayMetrics = [
+    ...Object.entries(rawMetrics ?? {}).map(([key, value]) => ({
+      label: formatTokenLabel(key),
+      value: formatMetricValue(value),
+    })),
+    {
+      label: 'budget used',
+      value: `${Math.round((totalCostCents / Math.max(exp.budget_cents, 1)) * 100)}%`,
+    },
+    {
+      label: 'recorded attempts',
+      value: `${orderedRuns.length}`,
+    },
+  ].slice(0, 6);
+  const metricRunNumber = metricRun ? orderedRuns.findIndex((run) => run.id === metricRun.id) + 1 : null;
+  const hasActiveRun = orderedRuns.some((run) => ACTIVE_RUN_STATUSES.has(run.status));
+  const displayTitle = compactExperimentTitle(
+    exp.name,
+    exp.spec && typeof exp.spec.title === 'string' ? exp.spec.title : undefined,
+  );
+  const displayObjective = truncateText(exp.objective, 220);
+  const budgetUsedPercent = Math.round((totalCostCents / Math.max(exp.budget_cents, 1)) * 100);
+  const costCaption = `${orderedRuns.length} recorded attempt${orderedRuns.length === 1 ? '' : 's'} · ${budgetUsedPercent}% of budget consumed`;
 
   const invalidateExperimentData = async () => {
     await Promise.all([
@@ -94,13 +175,13 @@ export function ExperimentDetailPage() {
           <span className="font-data text-xs text-text-muted">EXP-{truncateId(exp.id)}</span>
         </div>
 
-        <h1 className="font-editorial text-[42px] font-light leading-tight text-text-primary mb-3">
-          {exp.name}
+        <h1 className="font-editorial text-[42px] font-light leading-[1.04] tracking-[-0.02em] text-text-primary mb-3 max-w-[1180px] text-balance">
+          {displayTitle}
         </h1>
 
-        {exp.objective && (
-          <p className="font-body text-sm text-text-secondary leading-relaxed max-w-[720px] mb-4">
-            {exp.objective}
+        {displayObjective && (
+          <p className="font-body text-sm text-text-secondary leading-[1.55] max-w-[760px] mb-4">
+            {displayObjective}
           </p>
         )}
 
@@ -121,8 +202,8 @@ export function ExperimentDetailPage() {
         {exp.runs.length === 0 ? (
           <p className="font-body text-sm text-text-muted py-4">No runs yet</p>
         ) : (
-          <div className="flex items-start justify-between px-4">
-            {exp.runs.map((run, index) => (
+          <div className="flex items-start justify-between gap-4 px-4">
+            {orderedRuns.map((run, index) => (
               <div key={run.id} className="flex items-start flex-1">
                 <div className="flex flex-col items-center text-center flex-1">
                   <div className={`w-10 h-10 rounded-full flex items-center justify-center font-editorial text-lg font-light mb-3 border ${getRunCircleClass(run.status)}`}>
@@ -132,16 +213,16 @@ export function ExperimentDetailPage() {
                     {run.status}
                   </span>
                   <span className="font-body text-xs text-text-muted mb-0.5">
-                    {run.provider_name}{run.environment_ref ? ` / ${run.environment_ref}` : ''}
+                    {getRunResourceLabel(run)}
                   </span>
                   <span className="font-body text-xs text-text-muted mb-0.5">
-                    {formatRunTime(run.started_at)}
+                    {formatRunTime(getRunMoment(run))}
                   </span>
-                  <span className="font-body text-xs text-text-secondary">
-                    {run.failure_summary || (run.status === 'succeeded' ? 'Completed' : run.status === 'running' ? 'In progress' : '')}
+                  <span className="font-body text-xs leading-[1.45] text-text-secondary max-w-[220px]">
+                    {describeRun(run)}
                   </span>
                 </div>
-                {index < exp.runs.length - 1 && (
+                {index < orderedRuns.length - 1 && (
                   <div className="flex items-center pt-5 px-2 shrink-0">
                     <div className={`w-16 h-px ${run.status === 'succeeded' || run.status === 'failed' ? 'bg-text-muted/30' : 'border-t border-dashed border-text-muted/30'}`} />
                   </div>
@@ -155,14 +236,14 @@ export function ExperimentDetailPage() {
       <div className="flex gap-5">
         <div className="glass-panel p-6 flex-1 min-w-0">
           <h2 className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-4">
-            Live Metrics{latestRun ? ` — Run ${exp.runs.length}` : ''}
+            Live Metrics{metricRunNumber ? ` — Run ${metricRunNumber}` : ''}
           </h2>
-          {metrics && Object.keys(metrics).length > 0 ? (
+          {displayMetrics.length > 0 ? (
             <div className="space-y-0">
-              {Object.entries(metrics).map(([key, value]) => (
-                <div key={key} className="flex items-baseline justify-between gap-4 py-2.5 border-b border-white/20 last:border-0">
-                  <span className="font-body text-sm text-text-secondary">{key}</span>
-                  <span className="font-data text-sm font-medium text-text-primary">{String(value)}</span>
+              {displayMetrics.map((metric) => (
+                <div key={metric.label} className="flex items-baseline justify-between gap-4 py-2.5 border-b border-white/20 last:border-0">
+                  <span className="font-body text-sm text-text-secondary capitalize">{metric.label}</span>
+                  <span className="font-data text-sm font-medium text-text-primary">{metric.value}</span>
                 </div>
               ))}
             </div>
@@ -182,26 +263,10 @@ export function ExperimentDetailPage() {
               </span>
               <span className="font-body text-sm text-text-muted">of {formatCents(exp.budget_cents)}</span>
             </div>
-            {exp.runs.length > 0 && (
-              <p className="font-body text-xs text-text-muted">
-                {exp.runs.length} run{exp.runs.length > 1 ? 's' : ''}
-              </p>
-            )}
+            <p className="font-body text-xs text-text-muted">
+              {costCaption}
+            </p>
           </div>
-
-          {latestRun && (
-            <div className="glass-panel p-6">
-              <h2 className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-3">
-                Run Diagnostics
-              </h2>
-              <div className="space-y-3">
-                <StatRow label="Run status" value={latestRun.status} />
-                <StatRow label="Failure class" value={formatTokenLabel(latestRun.failure_class)} />
-                <StatRow label="Failure stage" value={formatTokenLabel(latestRun.failure_stage)} />
-                <StatRow label="Operator action" value={formatTokenLabel(latestRun.recommended_operator_action || (hasActiveRun ? 'monitor' : ''))} />
-              </div>
-            </div>
-          )}
 
           <div className="glass-panel p-6">
             <h2 className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-4">
@@ -250,6 +315,13 @@ export function ExperimentDetailPage() {
               >
                 {pendingAction === 'sync' ? 'Syncing…' : 'Sync'}
               </button>
+              <Link
+                to="/proposals/$proposalId"
+                params={{ proposalId: exp.proposal_id }}
+                className="glass-pill font-body text-sm font-medium text-text-primary hover:bg-white/70 transition-colors"
+              >
+                Proposal
+              </Link>
             </div>
           </div>
         </div>
@@ -288,15 +360,6 @@ function MetaLink({
       >
         {value}
       </Link>
-    </div>
-  );
-}
-
-function StatRow({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex items-baseline justify-between gap-4 border-b border-white/20 pb-2 last:border-0 last:pb-0">
-      <span className="font-body text-sm text-text-secondary">{label}</span>
-      <span className="font-body text-sm text-text-primary text-right">{value}</span>
     </div>
   );
 }
