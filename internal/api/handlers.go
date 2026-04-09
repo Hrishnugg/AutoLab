@@ -1934,12 +1934,7 @@ func (h *Handler) GetDiscoveryBatch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) ListDiscoveryTasks(w http.ResponseWriter, r *http.Request) {
-	if h.discoveryMesh == nil {
-		notImplemented(w, "discovery mesh")
-		return
-	}
-
-	items, err := h.discoveryMesh.ListTasks(r.Context(), research.ListDiscoveryTasksParams{
+	params := research.ListDiscoveryTasksParams{
 		Limit:        parseLimit(r),
 		BatchID:      strings.TrimSpace(r.URL.Query().Get("batch_id")),
 		Status:       strings.TrimSpace(r.URL.Query().Get("status")),
@@ -1947,7 +1942,21 @@ func (h *Handler) ListDiscoveryTasks(w http.ResponseWriter, r *http.Request) {
 		TargetKind:   strings.TrimSpace(r.URL.Query().Get("target_kind")),
 		TargetID:     strings.TrimSpace(r.URL.Query().Get("target_id")),
 		DirectionKey: strings.TrimSpace(r.URL.Query().Get("direction_key")),
-	})
+	}
+
+	var (
+		items []research.DiscoveryTask
+		err   error
+	)
+	switch {
+	case h.discoveryMesh != nil:
+		items, err = h.discoveryMesh.ListTasks(r.Context(), params)
+	case h.research != nil:
+		items, err = h.research.ListDiscoveryTasks(r.Context(), params)
+	default:
+		notImplemented(w, "discovery tasks")
+		return
+	}
 	if err != nil {
 		h.serverError(w, err)
 		return
@@ -1959,11 +1968,6 @@ func (h *Handler) ListDiscoveryTasks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) GetDiscoveryTask(w http.ResponseWriter, r *http.Request) {
-	if h.discoveryMesh == nil {
-		notImplemented(w, "discovery mesh")
-		return
-	}
-
 	taskID := chi.URLParam(r, "id")
 	if taskID == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{
@@ -1972,7 +1976,20 @@ func (h *Handler) GetDiscoveryTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	task, ok, err := h.discoveryMesh.GetTask(r.Context(), taskID)
+	var (
+		task research.DiscoveryTask
+		ok   bool
+		err  error
+	)
+	switch {
+	case h.discoveryMesh != nil:
+		task, ok, err = h.discoveryMesh.GetTask(r.Context(), taskID)
+	case h.research != nil:
+		task, ok, err = h.research.GetDiscoveryTask(r.Context(), taskID)
+	default:
+		notImplemented(w, "discovery task")
+		return
+	}
 	if err != nil {
 		h.serverError(w, err)
 		return
@@ -1990,18 +2007,27 @@ func (h *Handler) GetDiscoveryTask(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) ListScoutEvidence(w http.ResponseWriter, r *http.Request) {
-	if h.discoveryMesh == nil {
-		notImplemented(w, "scout evidence")
-		return
-	}
-
-	items, err := h.discoveryMesh.ListScoutEvidence(r.Context(), research.ListScoutEvidenceParams{
+	params := research.ListScoutEvidenceParams{
 		Limit:           parseLimit(r),
 		ResearchItemID:  strings.TrimSpace(r.URL.Query().Get("research_item_id")),
 		DiscoveryTaskID: strings.TrimSpace(r.URL.Query().Get("discovery_task_id")),
 		Source:          strings.TrimSpace(r.URL.Query().Get("source")),
 		TopicShard:      strings.TrimSpace(r.URL.Query().Get("topic_shard")),
-	})
+	}
+
+	var (
+		items []research.ScoutEvidence
+		err   error
+	)
+	switch {
+	case h.discoveryMesh != nil:
+		items, err = h.discoveryMesh.ListScoutEvidence(r.Context(), params)
+	case h.research != nil:
+		items, err = h.research.ListScoutEvidence(r.Context(), params)
+	default:
+		notImplemented(w, "scout evidence")
+		return
+	}
 	if err != nil {
 		h.serverError(w, err)
 		return

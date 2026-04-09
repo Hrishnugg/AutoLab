@@ -17,7 +17,7 @@ async function requestApi<T>(
     params,
     body,
   }: {
-    method?: 'GET' | 'POST';
+    method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
     params?: Record<string, string | number | boolean | undefined | null>;
     body?: unknown;
   } = {},
@@ -46,7 +46,16 @@ async function requestApi<T>(
     );
   }
 
-  return response.json();
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  const text = await response.text();
+  if (!text) {
+    return undefined as T;
+  }
+
+  return JSON.parse(text) as T;
 }
 
 export async function fetchApi<T>(
@@ -58,4 +67,12 @@ export async function fetchApi<T>(
 
 export async function postApi<T>(endpoint: string, body?: unknown): Promise<T> {
   return requestApi<T>(endpoint, { method: 'POST', body });
+}
+
+export async function putApi<T>(endpoint: string, body?: unknown): Promise<T> {
+  return requestApi<T>(endpoint, { method: 'PUT', body });
+}
+
+export async function deleteApi<T>(endpoint: string): Promise<T> {
+  return requestApi<T>(endpoint, { method: 'DELETE' });
 }

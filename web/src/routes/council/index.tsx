@@ -1,5 +1,6 @@
-import { useQuery } from '@tanstack/react-query';
-import { fetchApi } from '@/lib/api-client';
+import { useMemo, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { deleteApi, fetchApi, postApi, putApi } from '@/lib/api-client';
 import { formatRelativeTime } from '@/lib/format';
 import { EmptyState } from '@/components/ui/empty-state';
 import type { ControlPlaneOverview } from '@/types/overview';
@@ -16,11 +17,27 @@ const TIER_COLORS: Record<string, string> = {
   micro: 'bg-forest/10 text-forest',
 };
 
+interface AllocationOverrideDraft {
+  portfolio_tier: string;
+  queue_priority: string;
+  dispatch_policy: string;
+  target_budget_dollars: string;
+  max_parallel_experiments: string;
+  rationale: string;
+}
+
 function formatCents(cents: number): string {
   return `$${(cents / 100).toFixed(2)}`;
 }
 
 export function StrategicCouncilPage() {
+  const queryClient = useQueryClient();
+  const [editorThreadId, setEditorThreadId] = useState<string | null>(null);
+  const [draft, setDraft] = useState<AllocationOverrideDraft | null>(null);
+  const [actionState, setActionState] = useState<string | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
   const { data: overviewData } = useQuery({
     queryKey: ['control-plane', 'overview'],
     queryFn: () => fetchApi<{ overview: ControlPlaneOverview }>('/api/v1/control-plane/overview'),
@@ -48,7 +65,6 @@ export function StrategicCouncilPage() {
   const allocations = allocationsData?.items ?? [];
   const latestSession = sessions[0];
 
-  // Fetch votes for latest session
   const { data: votesData } = useQuery({
     queryKey: ['strategic-council', 'votes', latestSession?.id],
     queryFn: () => fetchApi<{ items: StrategicCouncilVote[] }>('/api/v1/strategic-council/votes', { session_id: latestSession!.id }),
@@ -57,17 +73,130 @@ export function StrategicCouncilPage() {
   const votes = votesData?.items ?? [];
 
   const pendingSessions = overview?.governance.pending_strategic_sessions
-    ?? sessions.filter((s) => s.status === 'pending' || s.status === 'voting').length;
-  const resolvedSessions = sessions.filter((s) => s.status === 'resolved').length;
-  const blockedSessions = sessions.filter((s) => s.status.startsWith('blocked')).length;
+    ?? sessions.filter((session) => session.status === 'pending' || session.status === 'voting').length;
+  const resolvedSessions = sessions.filter((session) => session.status === 'resolved').length;
+  const blockedSessions = sessions.filter((session) => session.status.startsWith('blocked')).length;
   const humanGateSessions = overview?.governance.human_gate_strategic_sessions
-    ?? sessions.filter((s) => countHumanGateActions(s.human_gate_actions) > 0).length;
+    ?? sessions.filter((session) => countHumanGateActions(session.human_gate_actions) > 0).length;
   const totalBudgetCents = allocations.reduce((sum, allocation) => sum + allocation.target_budget_cents, 0);
   const missingProviders = latestSession ? extractMissingProviders(latestSession.summary) : [];
+  const editingAllocation = useMemo(
+    () => allocations.find((allocation) => allocation.thread_id === editorThreadId) ?? null,
+    [allocations, editorThreadId],
+  );
+
+  const resetMessages = () => {
+    setActionFeedback(null);
+    setActionError(null);
+  };
+
+  const invalidateCouncilData = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['allocations'] }),
+      queryClient.invalidateQueries({ queryKey: ['control-plane', 'overview'] }),
+      queryClient.invalidateQueries({ queryKey: ['strategic-council'] }),
+      queryClient.invalidateQueries({ queryKey: ['jobs'] }),
+      queryClient.invalidateQueries({ queryKey: ['threads'] }),
+      queryClient.invalidateQueries({ queryKey: ['audit'] }),
+    ]);
+  };
+
+  const closeEditor = () => {
+    setEditorThreadId(null);
+    setDraft(null);
+  };
+
+  const openEditor = (allocation: ThreadAllocationRecord) => {
+    resetMessages();
+    setEditorThreadId(allocation.thread_id);
+    setDraft({
+      portfolio_tier: allocation.portfolio_tier,
+      queue_priority: String(allocation.queue_priority),
+      dispatch_policy: allocation.dispatch_policy,
+      target_budget_dollars: centsToDollarsInput(allocation.target_budget_cents),
+      max_parallel_experiments: String(allocation.max_parallel_experiments),
+      rationale: allocation.override_id ? 'Adjusting manual override' : 'Operator override',
+    });
+  };
+
+  const handleSaveOverride = async () => {
+    if (!editingAllocation || !draft) return;
+
+    const queuePriority = Number.parseInt(draft.queue_priority, 10);
+    const maxParallel = Number.parseInt(draft.max_parallel_experiments, 10);
+    const targetBudgetCents = dollarsInputToCents(draft.target_budget_dollars);
+
+    if (!Number.isFinite(queuePriority) || queuePriority < 0) {
+      setActionError('Queue priority must be a non-negative integer.');
+      return;
+    }
+    if (!Number.isFinite(maxParallel) || maxParallel <= 0) {
+      setActionError('Max parallel must be at least 1.');
+      return;
+    }
+    if (targetBudgetCents < 0) {
+      setActionError('Budget must be zero or greater.');
+      return;
+    }
+
+    setActionState(`save:${editingAllocation.thread_id}`);
+    resetMessages();
+
+    try {
+      await putApi(`/api/v1/admin/allocations/threads/${editingAllocation.thread_id}/override`, {
+        portfolio_tier: draft.portfolio_tier,
+        queue_priority: queuePriority,
+        dispatch_policy: draft.dispatch_policy,
+        target_budget_cents: targetBudgetCents,
+        max_parallel_experiments: maxParallel,
+        rationale: draft.rationale.trim(),
+        updated_by: 'operator-ui',
+      });
+      await invalidateCouncilData();
+      setActionFeedback(`Override saved for ${formatThreadTitle(editingAllocation.thread_title)}.`);
+      closeEditor();
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Failed to save override');
+    } finally {
+      setActionState(null);
+    }
+  };
+
+  const handleClearOverride = async (allocation: ThreadAllocationRecord) => {
+    setActionState(`clear:${allocation.thread_id}`);
+    resetMessages();
+
+    try {
+      await deleteApi(`/api/v1/admin/allocations/threads/${allocation.thread_id}/override`);
+      await invalidateCouncilData();
+      setActionFeedback(`Override cleared for ${formatThreadTitle(allocation.thread_title)}.`);
+      if (editorThreadId === allocation.thread_id) {
+        closeEditor();
+      }
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Failed to clear override');
+    } finally {
+      setActionState(null);
+    }
+  };
+
+  const handleReplan = async (allocation: ThreadAllocationRecord) => {
+    setActionState(`replan:${allocation.thread_id}`);
+    resetMessages();
+
+    try {
+      await postApi(`/api/v1/admin/threads/${allocation.thread_id}/replan`);
+      await invalidateCouncilData();
+      setActionFeedback(`Replan queued for ${formatThreadTitle(allocation.thread_title)}.`);
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Failed to queue replan');
+    } finally {
+      setActionState(null);
+    }
+  };
 
   return (
     <div className="pb-12">
-      {/* ── Header ── */}
       <div className="mb-8">
         <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-2">
           Portfolio Governance
@@ -80,9 +209,7 @@ export function StrategicCouncilPage() {
         </p>
       </div>
 
-      {/* ── Summary Cards ── */}
       <div className="grid grid-cols-3 gap-5 mb-8">
-        {/* Allocation Policy */}
         <div className="glass-panel p-6">
           <SectionLabel>Allocation Policy</SectionLabel>
           {policy ? (
@@ -108,7 +235,6 @@ export function StrategicCouncilPage() {
           )}
         </div>
 
-        {/* Active Sessions */}
         <div className="glass-panel p-6">
           <SectionLabel>Active Sessions</SectionLabel>
           <div className="flex items-baseline gap-2 mt-3 mb-2">
@@ -121,7 +247,6 @@ export function StrategicCouncilPage() {
           </div>
         </div>
 
-        {/* Human Gates */}
         <div className="glass-panel p-6">
           <SectionLabel>Human Gates</SectionLabel>
           <div className="flex items-baseline gap-2 mt-3 mb-2">
@@ -138,12 +263,10 @@ export function StrategicCouncilPage() {
         </div>
       </div>
 
-      {/* ── Recent Sessions ── */}
       <SectionLabel>Recent Sessions</SectionLabel>
       <div className="mt-3 mb-8">
         {latestSession ? (
           <div className="glass-panel p-6">
-            {/* Session header */}
             <div className="flex items-center justify-between mb-3">
               <div className="flex items-center gap-3">
                 <h3 className="font-body text-[15px] font-medium text-text-primary">
@@ -158,14 +281,12 @@ export function StrategicCouncilPage() {
               </span>
             </div>
 
-            {/* Summary */}
             {latestSession.summary && (
               <p className="font-body text-sm text-text-secondary leading-relaxed mb-4 max-w-[800px]">
                 {latestSession.summary}
               </p>
             )}
 
-            {/* Vote cards */}
             {votes.length > 0 && (
               <div className="grid grid-cols-4 gap-3">
                 {votes.slice(0, 4).map((vote) => (
@@ -226,13 +347,21 @@ export function StrategicCouncilPage() {
         )}
       </div>
 
-      {/* ── Thread Allocations ── */}
       <div className="flex items-center justify-between gap-4 mt-3 mb-3">
         <SectionLabel>Thread Allocations</SectionLabel>
         <span className="font-body text-xs text-text-muted">
           {allocations.length} threads · {formatCents(totalBudgetCents)} total budget
         </span>
       </div>
+
+      {(actionFeedback || actionError) && (
+        <div className={`glass-panel px-4 py-3 mb-3 ${actionError ? 'border border-coral/20' : ''}`}>
+          <p className={`font-body text-sm ${actionError ? 'text-coral' : 'text-text-secondary'}`}>
+            {actionError ?? actionFeedback}
+          </p>
+        </div>
+      )}
+
       <div className="glass-panel p-1">
         {allocLoading ? (
           <div className="py-16 text-center">
@@ -255,68 +384,67 @@ export function StrategicCouncilPage() {
               </tr>
             </thead>
             <tbody>
-              {allocations.map((alloc) => (
-                <tr key={alloc.thread_id} className="border-b border-white/20 hover:bg-white/30 transition-colors">
+              {allocations.map((allocation) => (
+                <tr key={allocation.thread_id} className="border-b border-white/20 hover:bg-white/30 transition-colors">
                   <td className="px-4 py-3">
                     <p className="font-body text-sm text-text-primary leading-snug">
-                      {alloc.thread_slug || formatThreadTitle(alloc.thread_title)}
+                      {allocation.thread_slug || formatThreadTitle(allocation.thread_title)}
                     </p>
                     <p className="font-body text-[11px] text-text-muted mt-1">
-                      {formatThreadTitle(alloc.thread_title)} · {alloc.thread_id.slice(0, 8)}
+                      {formatThreadTitle(allocation.thread_title)} · {allocation.thread_id.slice(0, 8)}
                     </p>
                   </td>
                   <td className="px-4 py-3">
-                    <span className={`inline-block px-2.5 py-0.5 rounded-md font-body text-[11px] font-medium ${TIER_COLORS[alloc.portfolio_tier] ?? 'bg-white/40 text-text-secondary'}`}>
-                      {alloc.portfolio_tier}
+                    <span className={`inline-block px-2.5 py-0.5 rounded-md font-body text-[11px] font-medium ${TIER_COLORS[allocation.portfolio_tier] ?? 'bg-white/40 text-text-secondary'}`}>
+                      {allocation.portfolio_tier}
                     </span>
                   </td>
                   <td className="px-4 py-3 text-right font-data text-xs text-text-secondary">
-                    {alloc.queue_priority}
+                    {allocation.queue_priority}
                   </td>
-                  <td className={`px-4 py-3 font-body text-xs ${alloc.dispatch_policy === 'hold' ? 'text-coral font-medium' : 'text-text-secondary'}`}>
-                    {alloc.dispatch_policy}
-                  </td>
-                  <td className="px-4 py-3 text-right font-data text-xs text-text-secondary">
-                    {formatCents(alloc.target_budget_cents)}
+                  <td className={`px-4 py-3 font-body text-xs ${allocation.dispatch_policy === 'hold' ? 'text-coral font-medium' : 'text-text-secondary'}`}>
+                    {allocation.dispatch_policy}
                   </td>
                   <td className="px-4 py-3 text-right font-data text-xs text-text-secondary">
-                    {alloc.max_parallel_experiments}
+                    {formatCents(allocation.target_budget_cents)}
+                  </td>
+                  <td className="px-4 py-3 text-right font-data text-xs text-text-secondary">
+                    {allocation.max_parallel_experiments}
                   </td>
                   <td className="px-4 py-3">
-                    <span className={`inline-block px-2 py-0.5 rounded-md font-body text-[10px] font-medium ${alloc.source_kind === 'override' ? 'bg-coral/10 text-coral' : 'bg-forest/10 text-forest'}`}>
-                      {alloc.source_kind}
+                    <span className={`inline-block px-2 py-0.5 rounded-md font-body text-[10px] font-medium ${getSourceKindClass(allocation.source_kind)}`}>
+                      {formatSourceKind(allocation.source_kind)}
                     </span>
                   </td>
                   <td className="px-4 py-3 text-right">
-                    {alloc.override_id ? (
-                      <div className="flex items-center justify-end gap-2">
-                        <button
-                          type="button"
-                          disabled
-                          title="Allocation override editing is not wired in the current frontend pass."
-                          className="glass-pill font-body text-[11px] font-medium text-text-secondary opacity-60 cursor-not-allowed py-1 px-3"
-                        >
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          disabled
-                          title="Allocation override clearing is not wired in the current frontend pass."
-                          className="glass-pill font-body text-[11px] font-medium text-coral opacity-60 cursor-not-allowed py-1 px-3"
-                        >
-                          Clear
-                        </button>
-                      </div>
-                    ) : (
+                    <div className="flex items-center justify-end gap-2">
                       <button
                         type="button"
-                        disabled
-                        title="Allocation override controls are not wired in the current frontend pass."
-                        className="glass-pill font-body text-[11px] font-medium text-text-secondary opacity-60 cursor-not-allowed py-1 px-3"
+                        onClick={() => openEditor(allocation)}
+                        disabled={!!actionState}
+                        className="glass-pill font-body text-[11px] font-medium text-text-secondary cursor-pointer hover:text-text-primary transition-colors py-1 px-3 disabled:opacity-50"
                       >
-                        Override
+                        {allocation.override_id ? 'Edit' : 'Override'}
                       </button>
-                    )}
+                      {allocation.override_id && (
+                        <button
+                          type="button"
+                          onClick={() => void handleClearOverride(allocation)}
+                          disabled={!!actionState}
+                          className="glass-pill font-body text-[11px] font-medium text-coral cursor-pointer hover:bg-coral/10 transition-colors py-1 px-3 disabled:opacity-50"
+                        >
+                          {actionState === `clear:${allocation.thread_id}` ? 'Clearing…' : 'Clear'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleReplan(allocation)}
+                        disabled={!!actionState}
+                        className="glass-pill font-body text-[11px] font-medium text-text-secondary cursor-pointer hover:text-text-primary transition-colors py-1 px-3 disabled:opacity-50"
+                      >
+                        {actionState === `replan:${allocation.thread_id}` ? 'Queued…' : 'Replan'}
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -324,6 +452,122 @@ export function StrategicCouncilPage() {
           </table>
         )}
       </div>
+
+      {editingAllocation && draft && (
+        <div className="glass-panel p-6 mt-4">
+          <div className="flex items-center justify-between gap-4 mb-5">
+            <div>
+              <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-2">
+                {editingAllocation.override_id ? 'Edit Override' : 'Create Override'}
+              </p>
+              <h3 className="font-editorial text-[28px] font-light text-text-primary">
+                {formatThreadTitle(editingAllocation.thread_title)}
+              </h3>
+              <p className="font-body text-sm text-text-secondary mt-2">
+                Manual overrides take precedence over strategic allocations until cleared.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={closeEditor}
+              className="glass-pill font-body text-xs font-medium text-text-secondary hover:text-text-primary transition-colors"
+            >
+              Close
+            </button>
+          </div>
+
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-5">
+            <FormField label="Tier">
+              <select
+                value={draft.portfolio_tier}
+                onChange={(event) => setDraft({ ...draft, portfolio_tier: event.target.value })}
+                className="w-full rounded-2xl bg-white/55 px-4 py-3 font-body text-sm text-text-primary outline-none"
+              >
+                <option value="moonshot">Moonshot</option>
+                <option value="core">Core</option>
+                <option value="micro">Micro</option>
+              </select>
+            </FormField>
+
+            <FormField label="Dispatch">
+              <select
+                value={draft.dispatch_policy}
+                onChange={(event) => setDraft({ ...draft, dispatch_policy: event.target.value })}
+                className="w-full rounded-2xl bg-white/55 px-4 py-3 font-body text-sm text-text-primary outline-none"
+              >
+                <option value="eligible">Eligible</option>
+                <option value="hold">Hold</option>
+              </select>
+            </FormField>
+
+            <FormField label="Priority">
+              <input
+                type="number"
+                min="0"
+                value={draft.queue_priority}
+                onChange={(event) => setDraft({ ...draft, queue_priority: event.target.value })}
+                className="w-full rounded-2xl bg-white/55 px-4 py-3 font-data text-sm text-text-primary outline-none"
+              />
+            </FormField>
+
+            <FormField label="Budget ($)">
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={draft.target_budget_dollars}
+                onChange={(event) => setDraft({ ...draft, target_budget_dollars: event.target.value })}
+                className="w-full rounded-2xl bg-white/55 px-4 py-3 font-data text-sm text-text-primary outline-none"
+              />
+            </FormField>
+
+            <FormField label="Max Parallel">
+              <input
+                type="number"
+                min="1"
+                value={draft.max_parallel_experiments}
+                onChange={(event) => setDraft({ ...draft, max_parallel_experiments: event.target.value })}
+                className="w-full rounded-2xl bg-white/55 px-4 py-3 font-data text-sm text-text-primary outline-none"
+              />
+            </FormField>
+          </div>
+
+          <div className="mt-4">
+            <FormField label="Rationale">
+              <textarea
+                value={draft.rationale}
+                onChange={(event) => setDraft({ ...draft, rationale: event.target.value })}
+                rows={3}
+                className="w-full rounded-3xl bg-white/55 px-4 py-3 font-body text-sm text-text-primary outline-none resize-none"
+                placeholder="Why this override is necessary"
+              />
+            </FormField>
+          </div>
+
+          <div className="flex items-center justify-between gap-4 mt-5">
+            <p className="font-body text-xs text-text-muted">
+              Current effective allocation: {formatSourceKind(editingAllocation.source_kind)} · {formatCents(editingAllocation.target_budget_cents)} · {editingAllocation.dispatch_policy}
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={closeEditor}
+                className="glass-pill font-body text-xs font-medium text-text-secondary hover:text-text-primary transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSaveOverride()}
+                disabled={actionState === `save:${editingAllocation.thread_id}`}
+                className="glass-pill bg-coral text-white font-body text-xs font-medium hover:opacity-90 transition-colors disabled:opacity-50"
+              >
+                {actionState === `save:${editingAllocation.thread_id}` ? 'Saving…' : 'Save Override'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -375,4 +619,36 @@ function extractMissingProviders(summary: string): string[] {
 
 function formatThreadTitle(title: string): string {
   return title.replace(/^Thread:\s*/i, '');
+}
+
+function formatSourceKind(sourceKind: string): string {
+  return sourceKind.replace(/_/g, ' ');
+}
+
+function getSourceKindClass(sourceKind: string): string {
+  if (sourceKind === 'manual_override') return 'bg-coral/10 text-coral';
+  return 'bg-forest/10 text-forest';
+}
+
+function centsToDollarsInput(cents: number): string {
+  return (cents / 100).toFixed(2);
+}
+
+function dollarsInputToCents(value: string): number {
+  const parsed = Number.parseFloat(value);
+  if (!Number.isFinite(parsed)) {
+    return -1;
+  }
+  return Math.round(parsed * 100);
+}
+
+function FormField({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <label className="block">
+      <span className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-2 block">
+        {label}
+      </span>
+      {children}
+    </label>
+  );
 }

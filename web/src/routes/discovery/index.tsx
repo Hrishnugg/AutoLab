@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { fetchApi } from '@/lib/api-client';
+import { ApiError, fetchApi } from '@/lib/api-client';
 import { formatRelativeTime } from '@/lib/format';
 import { EmptyState } from '@/components/ui/empty-state';
 
@@ -40,6 +40,11 @@ interface DiscoveryTask {
   query: string;
   status: string;
   created_at: string;
+}
+
+interface DiscoveryTaskResponse {
+  items: DiscoveryTask[];
+  unavailable?: boolean;
 }
 
 const REC_COLORS: Record<string, string> = {
@@ -118,13 +123,24 @@ export function DiscoveryCommandCenterPage() {
 
   const { data: tasksData } = useQuery({
     queryKey: ['discovery', 'tasks'],
-    queryFn: () => fetchApi<{ items: DiscoveryTask[] }>('/api/v1/discovery/tasks', { limit: 10 }),
+    queryFn: async () => {
+      try {
+        return await fetchApi<DiscoveryTaskResponse>('/api/v1/discovery/tasks', { limit: 10 });
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 501) {
+          return { items: [], unavailable: true };
+        }
+        throw error;
+      }
+    },
+    retry: false,
   });
 
   const directions = directionsData?.items ?? [];
   const findings = findingsData?.items ?? [];
   const stream = streamData?.items ?? [];
   const tasks = tasksData?.items ?? [];
+  const tasksUnavailable = Boolean(tasksData?.unavailable);
 
   return (
     <div className="pb-12">
@@ -234,10 +250,17 @@ export function DiscoveryCommandCenterPage() {
       </div>
 
       {/* ── Discovery Tasks ── */}
-      <SectionLabel>Discovery Tasks</SectionLabel>
+      <div className="flex items-center justify-between gap-4 mt-3">
+        <SectionLabel>Discovery Tasks</SectionLabel>
+        {tasksUnavailable && (
+          <span className="font-body text-xs text-text-muted">
+            task feed unavailable in this backend mode
+          </span>
+        )}
+      </div>
       <div className="glass-panel p-1 mt-3">
         {tasks.length === 0 ? (
-          <EmptyState message="No discovery tasks" />
+          <EmptyState message={tasksUnavailable ? 'Discovery task feed is not enabled in this environment' : 'No discovery tasks'} />
         ) : (
           <table className="w-full">
             <thead>
