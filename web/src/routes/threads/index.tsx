@@ -1,7 +1,7 @@
 import { Link, useParams } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import { fetchApi } from '@/lib/api-client';
-import { truncateId } from '@/lib/format';
+import type { ManifestRecord } from '@/types/manifest';
 
 interface ThreadDetailResponse {
   thread: {
@@ -46,6 +46,16 @@ const STATUS_BG: Record<string, string> = {
   completed: 'bg-text-muted/60 text-white',
 };
 
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  return value as Record<string, unknown>;
+}
+
+function readString(record: Record<string, unknown> | null, key: string): string | null {
+  const value = record?.[key];
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
 function formatThreadStatus(status: string): string {
   return status.charAt(0).toUpperCase() + status.slice(1);
 }
@@ -71,6 +81,11 @@ function getSeedReference(thread: ThreadRecord): string | null {
   return getMetadataValue(thread, 'seed_research_item_id');
 }
 
+function compactTitle(value: string | null | undefined): string {
+  if (!value) return 'Untitled';
+  return value.replace(/^Thread:\s*/i, '').trim();
+}
+
 export function ThreadOverviewPage() {
   const { threadId } = useParams({ from: '/threads/$threadId' });
 
@@ -79,20 +94,38 @@ export function ThreadOverviewPage() {
     queryFn: () => fetchApi<ThreadDetailResponse>(`/api/v1/threads/${threadId}`),
   });
 
-  if (isLoading) {
-    return <div className="py-24 text-center"><p className="font-body text-sm text-text-muted">Loading thread...</p></div>;
-  }
+  const detail = data?.thread;
 
-  if (isError || !data) {
+  const { data: manifestData } = useQuery({
+    queryKey: ['thread-manifest', detail?.thread.current_manifest_id],
+    queryFn: () =>
+      fetchApi<{ manifest: ManifestRecord }>(`/api/v1/manifests/${detail?.thread.current_manifest_id}`),
+    enabled: Boolean(detail?.thread.current_manifest_id),
+  });
+
+  if (isLoading) {
     return (
       <div className="py-24 text-center">
-        <p className="font-body text-sm text-coral">Failed to load thread</p>
-        <Link to="/entities" search={{ tab: 'threads' }} className="font-body text-xs text-text-secondary underline mt-2 inline-block">Back to threads</Link>
+        <p className="font-body text-sm text-text-muted">Loading thread...</p>
       </div>
     );
   }
 
-  const detail = data.thread;
+  if (isError || !detail) {
+    return (
+      <div className="py-24 text-center">
+        <p className="font-body text-sm text-coral">Failed to load thread</p>
+        <Link
+          to="/entities"
+          search={{ tab: 'threads' }}
+          className="mt-2 inline-block font-body text-xs text-text-secondary underline"
+        >
+          Back to threads
+        </Link>
+      </div>
+    );
+  }
+
   const thread = detail.thread;
   const allocation = detail.allocation ?? null;
   const latestProposal = detail.latest_proposal ?? null;
@@ -104,58 +137,93 @@ export function ThreadOverviewPage() {
   const readyBacklog = backlogStatusCounts.ready ?? 0;
   const seedReference = getSeedReference(thread);
 
+  const manifestPayload = asRecord(manifestData?.manifest.payload as unknown);
+  const manifestRecords = asRecord(manifestPayload?.records);
+  const sourceItem = asRecord(manifestRecords?.source_research_item);
+  const recentDiscoveries = Array.isArray(manifestRecords?.recent_discoveries)
+    ? (manifestRecords?.recent_discoveries as unknown[]).map((item) => asRecord(item)).filter((item): item is Record<string, unknown> => !!item)
+    : [];
+  const sourceLabel = sourceItem
+    ? `${readString(sourceItem, 'source') ?? 'source'} · ${compactTitle(readString(sourceItem, 'title'))}`
+    : `${thread.domain} · seed`;
+
+  const relatedCards = [
+    activeProgram?.summary
+      ? {
+          title: 'Active program',
+          subtitle: activeProgram.summary,
+          tone: 'text-text-muted',
+        }
+      : null,
+    totalBacklog > 0
+      ? {
+          title: 'Backlog pulse',
+          subtitle: `${readyBacklog} ready · ${totalBacklog} tracked items`,
+          tone: 'text-text-muted',
+        }
+      : recentDiscoveries[0]
+        ? {
+            title: compactTitle(readString(recentDiscoveries[0], 'title')),
+            subtitle: readString(recentDiscoveries[0], 'body') ?? 'Recent discovery',
+            tone: 'text-text-muted',
+          }
+        : null,
+  ].filter(Boolean) as Array<{ title: string; subtitle: string; tone: string }>;
+
+  const researchItemCount = seedReference ? 1 : 0;
+  const proposalCount = latestProposal ? 1 : 0;
+  const experimentCount = latestExperiment ? 1 : 0;
+  const reportCount = latestReport ? 1 : 0;
+  const ownerLabel = activeProgram?.trigger_kind ? activeProgram.trigger_kind : 'architect';
+
   return (
     <div className="pb-12">
       <div className="mb-8">
-        <div className="flex items-center gap-3 mb-3 flex-wrap">
-          <span className={`px-4 py-1.5 rounded-full font-body text-xs font-medium ${STATUS_BG[thread.status] ?? 'bg-white/50 text-text-secondary'}`}>
+        <div className="mb-3 flex items-center gap-3 flex-wrap">
+          <span
+            className={`rounded-full px-4 py-1.5 font-body text-xs font-medium ${
+              STATUS_BG[thread.status] ?? 'bg-white/50 text-text-secondary'
+            }`}
+          >
             {formatThreadStatus(thread.status)}
           </span>
           <span className="font-data text-xs text-text-muted">thread/{thread.slug}</span>
-          <span className="font-body text-xs text-text-muted">priority {allocation?.queue_priority ?? thread.priority} · {thread.domain}</span>
-          {thread.current_manifest_id && (
-            <Link
-              to="/manifests/$manifestId"
-              params={{ manifestId: thread.current_manifest_id }}
-              className="font-body text-xs text-coral hover:text-coral/80 transition-colors"
-            >
-              manifest {truncateId(thread.current_manifest_id)}
-            </Link>
-          )}
+          <span className="font-body text-xs text-text-muted">
+            priority {allocation?.queue_priority ?? thread.priority} · {thread.domain}
+          </span>
         </div>
 
-        <h1 className="font-editorial text-[42px] font-light leading-tight text-text-primary mb-3">
-          {thread.title}
+        <h1 className="mb-3 font-editorial text-[42px] font-light leading-tight text-text-primary">
+          {compactTitle(thread.title)}
         </h1>
 
         {thread.goal && (
-          <p className="font-body text-sm text-text-secondary leading-relaxed max-w-[760px]">
+          <p className="max-w-[780px] font-body text-sm leading-relaxed text-text-secondary">
             {thread.goal}
           </p>
         )}
       </div>
 
-      <div className="glass-panel p-6 mb-6">
-        <h2 className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-5">
+      <div className="glass-panel mb-6 p-6">
+        <h2 className="mb-5 font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary">
           Research Lineage
         </h2>
-        <div className="grid gap-4 lg:grid-cols-[1fr_1.15fr_1fr_1fr]">
+        <div className="grid gap-4 lg:grid-cols-[1.08fr_1.04fr_0.92fr_0.92fr_0.92fr]">
           <LineageColumn label="Seed">
             {seedReference ? (
-              <LineageCard title={seedReference} subtitle={thread.domain} />
+              <LineageCard title={seedReference} subtitle={sourceLabel} dashed />
             ) : (
-              <p className="font-body text-xs text-text-muted py-2">Seed metadata unavailable</p>
+              <p className="py-2 font-body text-xs text-text-muted">Seed metadata unavailable</p>
             )}
           </LineageColumn>
 
-          <LineageColumn label="Program">
-            {activeProgram?.summary ? (
-              <LineageCard
-                title="Active program"
-                subtitle={activeProgram.summary}
-              />
+          <LineageColumn label="Related">
+            {relatedCards.length > 0 ? (
+              relatedCards.map((card) => (
+                <LineageCard key={card.title} title={card.title} subtitle={card.subtitle} subtitleColor={card.tone} />
+              ))
             ) : (
-              <p className="font-body text-xs text-text-muted py-2">No active program summary</p>
+              <p className="py-2 font-body text-xs text-text-muted">No related context yet</p>
             )}
           </LineageColumn>
 
@@ -163,88 +231,112 @@ export function ThreadOverviewPage() {
             {latestProposal ? (
               <Link to="/proposals/$proposalId" params={{ proposalId: latestProposal.id }} className="block">
                 <LineageCard
-                  title={latestProposal.title}
+                  title={compactTitle(latestProposal.title)}
                   subtitle={`revision ${latestProposal.revision_number} · ${latestProposal.status}`}
-                  subtitleColor={latestProposal.status === 'approved' ? 'text-forest' : latestProposal.status === 'council_required' ? 'text-coral' : undefined}
+                  subtitleColor={
+                    latestProposal.status === 'approved'
+                      ? 'text-forest'
+                      : latestProposal.status === 'council_required'
+                        ? 'text-coral'
+                        : 'text-text-muted'
+                  }
                 />
               </Link>
             ) : (
-              <p className="font-body text-xs text-text-muted py-2">None</p>
+              <p className="py-2 font-body text-xs text-text-muted">No proposal yet</p>
             )}
           </LineageColumn>
 
-          <LineageColumn label="Experiments / Reports">
+          <LineageColumn label="Experiments">
             {latestExperiment ? (
               <Link to="/experiments/$experimentId" params={{ experimentId: latestExperiment.id }} className="block">
                 <LineageCard
                   title={latestExperiment.name}
                   subtitle={`${latestExperiment.status} · $${(latestExperiment.cost_cents / 100).toFixed(2)}`}
-                  subtitleColor={latestExperiment.status === 'running' ? 'text-forest' : latestExperiment.status === 'failed' ? 'text-coral' : undefined}
+                  subtitleColor={
+                    latestExperiment.status === 'running'
+                      ? 'text-forest'
+                      : latestExperiment.status === 'failed'
+                        ? 'text-coral'
+                        : 'text-text-muted'
+                  }
                 />
               </Link>
-            ) : latestReport ? (
+            ) : (
+              <p className="py-2 font-body text-xs text-text-muted">No experiment yet</p>
+            )}
+          </LineageColumn>
+
+          <LineageColumn label="Reports">
+            {latestReport ? (
               <LineageCard
                 title={latestReport.title}
                 subtitle={`${latestReport.status} · ${latestReport.created_at}`}
+                subtitleColor={latestReport.status === 'published' ? 'text-forest' : 'text-text-muted'}
               />
             ) : (
-              <p className="font-body text-xs text-text-muted py-2">No experiment or report yet</p>
+              <p className="py-2 font-body text-xs text-text-muted">No report yet</p>
             )}
           </LineageColumn>
         </div>
       </div>
 
       <div className="flex gap-5 max-lg:flex-col">
-        <div className="glass-panel p-6 flex-1 min-w-0">
-          <h2 className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-4">
+        <div className="glass-panel flex-1 min-w-0 p-6">
+          <h2 className="mb-4 font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary">
             {latestReport ? 'Latest Report' : 'Program Summary'}
           </h2>
           {latestReport ? (
             <>
-              <h3 className="font-editorial text-xl font-light text-text-primary leading-snug mb-3">
+              <h3 className="mb-3 font-editorial text-[26px] font-light leading-snug text-text-primary">
                 {latestReport.title}
               </h3>
-              <p className="font-body text-sm text-text-secondary leading-relaxed mb-4">
+              <p className="mb-4 font-body text-sm leading-relaxed text-text-secondary">
                 {latestReport.summary}
               </p>
               <div className="flex items-center gap-3 flex-wrap">
-                <span className="glass-pill font-body text-[10px] font-medium bg-forest/10 text-forest">
+                <span className="glass-pill bg-forest/10 font-body text-[10px] font-medium text-forest">
                   {latestReport.status}
+                </span>
+                <span className="font-body text-xs text-text-muted">
+                  via chronicler
                 </span>
               </div>
             </>
           ) : activeProgram?.summary ? (
             <>
-              <p className="font-body text-sm text-text-secondary leading-relaxed mb-4">
+              <p className="mb-4 font-body text-sm leading-relaxed text-text-secondary">
                 {activeProgram.summary}
               </p>
-              {activeProgram.trigger_kind && (
-                <span className="glass-pill font-body text-[10px] font-medium text-text-secondary">
-                  trigger · {activeProgram.trigger_kind}
-                </span>
-              )}
+              <div className="flex items-center gap-3 flex-wrap">
+                {activeProgram.trigger_kind && (
+                  <span className="glass-pill font-body text-[10px] font-medium text-text-secondary">
+                    trigger · {activeProgram.trigger_kind}
+                  </span>
+                )}
+              </div>
             </>
           ) : (
-            <p className="font-body text-sm text-text-muted py-4">No report or program summary available for this thread</p>
+            <p className="py-4 font-body text-sm text-text-muted">
+              No report or program summary available for this thread.
+            </p>
           )}
         </div>
 
-        <div className="glass-panel p-6 w-[340px] shrink-0 max-lg:w-full">
-          <h2 className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-4">
+        <div className="glass-panel w-[340px] shrink-0 p-6 max-lg:w-full">
+          <h2 className="mb-4 font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary">
             Thread Stats
           </h2>
           <div className="space-y-3">
-            <StatRow label="Backlog items" value={totalBacklog} />
-            <StatRow label="Ready items" value={readyBacklog} />
-            <StatRow label="Program revisions" value={detail.program_revision_count ?? 0} />
-            <StatRow label="Revision requests" value={detail.active_revision_request_count ?? 0} />
-            {allocation && (
-              <>
-                <StatRow label="Tier" value={allocation.portfolio_tier} />
-                <StatRow label="Budget" value={`$${(allocation.target_budget_cents / 100).toFixed(2)}`} />
-                <StatRow label="Dispatch" value={allocation.dispatch_policy} />
-              </>
-            )}
+            <StatRow label="Research items" value={researchItemCount} />
+            <StatRow label="Proposals" value={proposalCount} />
+            <StatRow label="Experiments" value={experimentCount} />
+            <StatRow label="Reports" value={reportCount} />
+            <StatRow
+              label="Total cost"
+              value={`$${((latestExperiment?.cost_cents ?? allocation?.target_budget_cents ?? 0) / 100).toFixed(2)}`}
+            />
+            <StatRow label="Owner" value={ownerLabel} />
           </div>
         </div>
       </div>
@@ -255,17 +347,33 @@ export function ThreadOverviewPage() {
 function LineageColumn({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="min-w-0">
-      <p className="font-body text-[10px] font-medium uppercase tracking-[0.06em] text-text-muted mb-2">{label}</p>
+      <p className="mb-2 font-body text-[10px] font-medium uppercase tracking-[0.06em] text-text-muted">
+        {label}
+      </p>
       <div className="space-y-2">{children}</div>
     </div>
   );
 }
 
-function LineageCard({ title, subtitle, subtitleColor }: { title: string; subtitle: string; subtitleColor?: string }) {
+function LineageCard({
+  title,
+  subtitle,
+  subtitleColor,
+  dashed,
+}: {
+  title: string;
+  subtitle: string;
+  subtitleColor?: string;
+  dashed?: boolean;
+}) {
   return (
-    <div className="glass-card p-3 border border-dashed border-white/40">
-      <p className="font-body text-sm font-medium text-text-primary leading-snug mb-1">{title}</p>
-      <p className={`font-body text-[11px] leading-relaxed ${subtitleColor ?? 'text-text-muted'}`}>{subtitle}</p>
+    <div
+      className={`glass-card p-3 ${dashed ? 'border border-dashed border-black/12' : ''}`}
+    >
+      <p className="mb-1 font-body text-sm font-medium leading-snug text-text-primary">{title}</p>
+      <p className={`font-body text-[11px] leading-relaxed ${subtitleColor ?? 'text-text-muted'}`}>
+        {subtitle}
+      </p>
     </div>
   );
 }

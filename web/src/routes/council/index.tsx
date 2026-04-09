@@ -26,6 +26,16 @@ interface AllocationOverrideDraft {
   rationale: string;
 }
 
+interface ThreadBadgeResponse {
+  thread: {
+    thread: {
+      id: string;
+      slug: string;
+      title: string;
+    };
+  };
+}
+
 function formatCents(cents: number): string {
   return `$${(cents / 100).toFixed(2)}`;
 }
@@ -64,6 +74,7 @@ export function StrategicCouncilPage() {
   const sessions = sessionsData?.items ?? [];
   const allocations = allocationsData?.items ?? [];
   const latestSession = sessions[0];
+  const sessionsThisWeek = sessions.length;
 
   const { data: votesData } = useQuery({
     queryKey: ['strategic-council', 'votes', latestSession?.id],
@@ -71,6 +82,12 @@ export function StrategicCouncilPage() {
     enabled: !!latestSession,
   });
   const votes = votesData?.items ?? [];
+
+  const { data: latestSessionThreadData } = useQuery({
+    queryKey: ['threads', 'detail', latestSession?.scope_ref, 'council'],
+    queryFn: () => fetchApi<ThreadBadgeResponse>(`/api/v1/threads/${latestSession!.scope_ref}`),
+    enabled: latestSession?.scope_kind === 'thread' && !!latestSession.scope_ref,
+  });
 
   const pendingSessions = overview?.governance.pending_strategic_sessions
     ?? sessions.filter((session) => session.status === 'pending' || session.status === 'voting').length;
@@ -80,6 +97,12 @@ export function StrategicCouncilPage() {
     ?? sessions.filter((session) => countHumanGateActions(session.human_gate_actions) > 0).length;
   const totalBudgetCents = allocations.reduce((sum, allocation) => sum + allocation.target_budget_cents, 0);
   const missingProviders = latestSession ? extractMissingProviders(latestSession.summary) : [];
+  const latestSessionThreadSlug = latestSessionThreadData?.thread.thread.slug;
+  const latestSessionScopeLabel = latestSessionThreadSlug
+    ? compactSlug(latestSessionThreadSlug)
+    : latestSession
+      ? formatScopeRef(latestSession.scope_kind, latestSession.scope_ref)
+      : '';
   const editingAllocation = useMemo(
     () => allocations.find((allocation) => allocation.thread_id === editorThreadId) ?? null,
     [allocations, editorThreadId],
@@ -238,12 +261,14 @@ export function StrategicCouncilPage() {
         <div className="glass-panel p-6">
           <SectionLabel>Active Sessions</SectionLabel>
           <div className="flex items-baseline gap-2 mt-3 mb-2">
-            <span className="font-editorial text-[28px] font-light text-text-primary">{pendingSessions}</span>
-            <span className="font-body text-sm text-text-secondary">pending reviews</span>
+            <span className="font-editorial text-[28px] font-light text-text-primary">{sessionsThisWeek}</span>
+            <span className="font-body text-sm text-text-secondary">sessions this week</span>
           </div>
           <div className="flex items-center gap-3">
             <span className="font-body text-[11px] text-text-muted">resolved {resolvedSessions}</span>
-            <span className="font-body text-[11px] text-text-muted">blocked {blockedSessions}</span>
+            <span className="font-body text-[11px] text-text-muted">
+              {blockedSessions > 0 ? `blocked ${blockedSessions}` : `pending ${pendingSessions}`}
+            </span>
           </div>
         </div>
 
@@ -253,9 +278,9 @@ export function StrategicCouncilPage() {
             <span className="font-editorial text-[28px] font-light text-text-primary">{humanGateSessions}</span>
             <span className="font-body text-sm text-text-secondary">awaiting operator</span>
           </div>
-          <p className="font-body text-[11px] text-text-muted leading-relaxed">
+          <p className="font-body text-[11px] text-text-muted leading-relaxed line-clamp-2">
             {humanGateSessions > 0
-              ? 'Human-gated strategic actions are waiting for a council decision.'
+              ? `${humanGateSessions} strategic action${humanGateSessions === 1 ? '' : 's'} still needs operator resolution.`
               : blockedSessions > 0
                 ? 'Council voting is configuration-blocked, not human-blocked.'
                 : 'No active human-gated strategic actions.'}
@@ -270,7 +295,7 @@ export function StrategicCouncilPage() {
             <div className="flex items-center justify-between mb-3">
               <div className="flex items-center gap-3">
                 <h3 className="font-body text-[15px] font-medium text-text-primary">
-                  {formatSessionKind(latestSession.session_kind)} — {formatScopeRef(latestSession.scope_kind, latestSession.scope_ref)}
+                  {formatSessionKind(latestSession.session_kind)} — {latestSessionScopeLabel}
                 </h3>
                 <span className={`glass-pill text-[10px] font-medium ${getSessionStatusClass(latestSession.status)}`}>
                   {formatStatus(latestSession.status)}
@@ -281,7 +306,7 @@ export function StrategicCouncilPage() {
               </span>
             </div>
 
-            {latestSession.summary && (
+            {latestSession.summary && missingProviders.length === 0 && (
               <p className="font-body text-sm text-text-secondary leading-relaxed mb-4 max-w-[800px]">
                 {latestSession.summary}
               </p>
@@ -387,11 +412,11 @@ export function StrategicCouncilPage() {
               {allocations.map((allocation) => (
                 <tr key={allocation.thread_id} className="border-b border-white/20 hover:bg-white/30 transition-colors">
                   <td className="px-4 py-3">
-                    <p className="font-body text-sm text-text-primary leading-snug">
-                      {allocation.thread_slug || formatThreadTitle(allocation.thread_title)}
-                    </p>
-                    <p className="font-body text-[11px] text-text-muted mt-1">
-                      {formatThreadTitle(allocation.thread_title)} · {allocation.thread_id.slice(0, 8)}
+                    <p
+                      className="max-w-[180px] truncate font-body text-sm text-text-primary leading-snug"
+                      title={allocation.thread_slug || formatThreadTitle(allocation.thread_title)}
+                    >
+                      {compactSlug(allocation.thread_slug || formatThreadTitle(allocation.thread_title))}
                     </p>
                   </td>
                   <td className="px-4 py-3">
@@ -402,7 +427,7 @@ export function StrategicCouncilPage() {
                   <td className="px-4 py-3 text-right font-data text-xs text-text-secondary">
                     {allocation.queue_priority}
                   </td>
-                  <td className={`px-4 py-3 font-body text-xs ${allocation.dispatch_policy === 'hold' ? 'text-coral font-medium' : 'text-text-secondary'}`}>
+                  <td className={`px-4 py-3 font-body text-xs ${allocation.dispatch_policy === 'hold' ? 'text-amber font-medium' : 'text-text-secondary'}`}>
                     {allocation.dispatch_policy}
                   </td>
                   <td className="px-4 py-3 text-right font-data text-xs text-text-secondary">
@@ -597,6 +622,12 @@ function formatSessionKind(kind: string): string {
 function formatScopeRef(scopeKind: string, scopeRef?: string | null): string {
   if (!scopeRef) return scopeKind;
   return `${scopeKind} ${scopeRef.slice(0, 8)}`;
+}
+
+function compactSlug(value: string): string {
+  const normalized = value.replace(/^thread:\s*/i, '');
+  const withoutHash = normalized.replace(/-[a-f0-9]{8}$/i, '');
+  return withoutHash;
 }
 
 function getSessionStatusClass(status: string): string {

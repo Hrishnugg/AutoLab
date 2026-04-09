@@ -95,6 +95,25 @@ export function EntityListsPage() {
     [threads, proposals, experiments, reports],
   );
 
+  const proposalCountByThread = useMemo(() => {
+    const counts = new Map<string, number>();
+    proposals.forEach((proposal) => {
+      counts.set(proposal.thread_id, (counts.get(proposal.thread_id) ?? 0) + 1);
+    });
+    return counts;
+  }, [proposals]);
+
+  const experimentCountByThread = useMemo(() => {
+    const proposalToThread = new Map(proposals.map((proposal) => [proposal.id, proposal.thread_id]));
+    const counts = new Map<string, number>();
+    experiments.forEach((experiment) => {
+      const threadId = proposalToThread.get(experiment.proposal_id);
+      if (!threadId) return;
+      counts.set(threadId, (counts.get(threadId) ?? 0) + 1);
+    });
+    return counts;
+  }, [experiments, proposals]);
+
   return (
     <div>
       {/* Header */}
@@ -133,7 +152,14 @@ export function EntityListsPage() {
       </div>
 
       {/* Tab content */}
-      {tab === 'threads' && <ThreadsTab items={threads} isLoading={threadsLoading} />}
+      {tab === 'threads' && (
+        <ThreadsTab
+          items={threads}
+          isLoading={threadsLoading}
+          proposalCountByThread={proposalCountByThread}
+          experimentCountByThread={experimentCountByThread}
+        />
+      )}
       {tab === 'proposals' && <ProposalsTab items={proposals} isLoading={proposalsLoading} />}
       {tab === 'experiments' && <ExperimentsTab items={experiments} isLoading={experimentsLoading} />}
       {tab === 'reports' && <ReportsTab items={reports} isLoading={reportsLoading} />}
@@ -146,9 +172,13 @@ export function EntityListsPage() {
 function ThreadsTab({
   items,
   isLoading,
+  proposalCountByThread,
+  experimentCountByThread,
 }: {
   items: ThreadListItem[];
   isLoading: boolean;
+  proposalCountByThread: Map<string, number>;
+  experimentCountByThread: Map<string, number>;
 }) {
   const navigate = useNavigate();
 
@@ -166,7 +196,8 @@ function ThreadsTab({
             <th className="px-4 py-3 text-left font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary w-[70px]">Dispatch</th>
             <th className="px-4 py-3 text-right font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary w-[50px]">Pri</th>
             <th className="px-4 py-3 text-right font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary w-[80px]">Budget</th>
-            <th className="px-4 py-3 text-right font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary w-[50px]">Max ∥</th>
+            <th className="px-4 py-3 text-right font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary w-[50px]">Props</th>
+            <th className="px-4 py-3 text-right font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary w-[50px]">Exps</th>
             <th className="px-4 py-3 text-right font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary">Updated</th>
           </tr>
         </thead>
@@ -182,8 +213,8 @@ function ThreadsTab({
               className="border-b border-white/20 hover:bg-white/30 transition-colors cursor-pointer focus:outline-none focus:bg-white/25"
             >
               <td className="px-4 py-3">
-                <p className="font-body text-sm font-medium text-text-primary">{t.slug}</p>
-                <p className="font-body text-xs text-text-muted">{t.title}</p>
+                <p className="font-body text-sm font-medium text-text-primary">{compactThreadSlug(t.slug)}</p>
+                <p className="font-body text-xs text-text-muted truncate max-w-[220px]">{stripThreadPrefix(t.title)}</p>
               </td>
               <td className="px-4 py-3">
                 <span className={`inline-block px-2.5 py-0.5 rounded-md font-body text-[11px] font-medium ${STATUS_PILL[t.status] ?? 'bg-white/40 text-text-secondary'}`}>
@@ -200,7 +231,8 @@ function ThreadsTab({
               </td>
               <td className="px-4 py-3 text-right font-data text-xs text-text-secondary">{t.allocation.queue_priority}</td>
               <td className="px-4 py-3 text-right font-data text-xs text-text-secondary">{formatCents(t.allocation.target_budget_cents)}</td>
-              <td className="px-4 py-3 text-right font-data text-xs text-text-secondary">{t.allocation.max_parallel_experiments}</td>
+              <td className="px-4 py-3 text-right font-data text-xs text-text-secondary">{proposalCountByThread.get(t.id) ?? 0}</td>
+              <td className="px-4 py-3 text-right font-data text-xs text-text-secondary">{experimentCountByThread.get(t.id) ?? 0}</td>
               <td className="px-4 py-3 text-right font-body text-xs text-text-muted">{formatRelativeTime(t.updated_at)}</td>
             </tr>
           ))}
@@ -388,4 +420,12 @@ function SummaryCard({
       <p className="font-body text-[11px] text-text-muted mt-1">{detail}</p>
     </div>
   );
+}
+
+function stripThreadPrefix(value: string): string {
+  return value.replace(/^Thread:\s*/i, '');
+}
+
+function compactThreadSlug(value: string): string {
+  return value.replace(/-[a-f0-9]{8}$/i, '');
 }

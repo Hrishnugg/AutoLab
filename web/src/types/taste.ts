@@ -52,3 +52,20 @@ export interface TasteDiagnostics {
   latest_comparison?: unknown;
   portfolio_snapshot?: TasteMetricSnapshot;
 }
+
+export interface TasteThreadRollup {
+  thread_id: string;
+  thread_slug: string;
+  thread_title: string;
+  thread_status: string;
+  version_id: string;
+  version_name: string;
+  quality_score: number;
+  calibration_confidence: number;
+  outcome_momentum: number;
+  evidence_breadth: number;
+  payload?: Record<string, unknown>;
+  allocation_hint?: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+}
