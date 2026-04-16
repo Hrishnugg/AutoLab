@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/Hrishnugg/AutoLab/internal/live"
 )
 
 type WorkflowRun struct {
@@ -123,6 +125,7 @@ func (s *Store) CreateWorkflowRun(ctx context.Context, params CreateWorkflowRunP
 		return WorkflowRun{}, fmt.Errorf("create workflow run: %w", err)
 	}
 
+	s.publishLiveUpdate("job_queued", workflowLiveTopics(run), workflowLiveRefs(run)...)
 	return run, nil
 }
 
@@ -310,6 +313,9 @@ func (s *Store) CreateUniqueWorkflowRun(ctx context.Context, params CreateUnique
 		return WorkflowRun{}, false, err
 	}
 
+	if created {
+		s.publishLiveUpdate("job_queued", workflowLiveTopics(run), workflowLiveRefs(run)...)
+	}
 	return run, created, nil
 }
 
@@ -462,6 +468,7 @@ func (s *Store) ClaimNextWorkflowRun(ctx context.Context, workflowKinds []string
 	if run.ID == "" {
 		return WorkflowRun{}, false, nil
 	}
+	s.publishLiveUpdate("job_status_changed", workflowLiveTopics(run), workflowLiveRefs(run)...)
 	return run, true, nil
 }
 
@@ -495,6 +502,9 @@ func (s *Store) CompleteWorkflowRun(ctx context.Context, params CompleteWorkflow
 		return fmt.Errorf("complete workflow run: %w", err)
 	}
 
+	if run, ok, getErr := s.GetWorkflowRun(ctx, params.ID); getErr == nil && ok {
+		s.publishLiveUpdate("job_status_changed", workflowLiveTopics(run), workflowLiveRefs(run)...)
+	}
 	return nil
 }
 
@@ -520,6 +530,9 @@ func (s *Store) RequeueWorkflowRun(ctx context.Context, id string) error {
 		return fmt.Errorf("requeue workflow run: %w", err)
 	}
 
+	if run, ok, getErr := s.GetWorkflowRun(ctx, id); getErr == nil && ok {
+		s.publishLiveUpdate("job_requeued", workflowLiveTopics(run), workflowLiveRefs(run)...)
+	}
 	return nil
 }
 
@@ -548,5 +561,6 @@ func (s *Store) RequeueRunningWorkflowRuns(ctx context.Context, workflowKinds []
 		return fmt.Errorf("requeue workflow runs: %w", err)
 	}
 
+	s.publishLiveUpdate("job_requeued", []string{live.TopicJobs, live.TopicControlPlane})
 	return nil
 }

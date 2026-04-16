@@ -2,6 +2,7 @@ import { Link, useParams } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import { fetchApi } from '@/lib/api-client';
 import { formatRelativeTime } from '@/lib/format';
+import { useLiveSubscription } from '@/lib/live-updates';
 import type { ManifestRecord } from '@/types/manifest';
 
 interface ThreadDetailResponse {
@@ -164,6 +165,21 @@ function normalizeLatestExperiment(value: ThreadDetailResponse['thread']['latest
 
 export function ThreadOverviewPage() {
   const { threadId } = useParams({ from: '/threads/$threadId' });
+  useLiveSubscription({
+    topics: ['threads', 'reports', 'experiments', 'allocations', 'manifests'],
+    refs: [{ kind: 'thread', id: threadId }],
+    queryKeys: [
+      ['threads'],
+      ['threads', 'detail', threadId],
+      ['reports'],
+      ['experiments'],
+      ['allocations'],
+      ['thread-manifest'],
+      ['manifests'],
+    ],
+    throttleMs: 15_000,
+    fallbackIntervalMs: 15_000,
+  });
 
   const { data, isLoading, isError } = useQuery({
     queryKey: ['threads', 'detail', threadId],

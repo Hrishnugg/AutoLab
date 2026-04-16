@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { fetchApi } from '@/lib/api-client';
 import { formatRelativeTime } from '@/lib/format';
+import { useLiveSubscription } from '@/lib/live-updates';
 import { EmptyState } from '@/components/ui/empty-state';
 import type {
   TasteBacktestRun,
@@ -99,6 +100,12 @@ interface ConsistencyRow {
 }
 
 export function TasteAnalyticsPage() {
+  useLiveSubscription({
+    topics: ['taste', 'experiments', 'threads'],
+    queryKeys: [['taste'], ['experiments'], ['threads']],
+    throttleMs: 30_000,
+    fallbackIntervalMs: false,
+  });
   const { data: diagnosticsData } = useQuery({
     queryKey: ['taste', 'diagnostics'],
     queryFn: () => fetchApi<TasteDiagnostics>('/api/v1/taste/diagnostics'),

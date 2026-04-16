@@ -2,7 +2,9 @@ import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { useCallback, useMemo } from 'react';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { fetchApi } from '@/lib/api-client';
+import { LiveBadge } from '@/components/ui/live-badge';
 import { formatRelativeTime } from '@/lib/format';
+import { useLiveSubscription } from '@/lib/live-updates';
 import type { CursorPage } from '@/types/common';
 import type { ManifestListItem, ManifestRecord } from '@/types/manifest';
 import type { ControlPlaneOverview } from '@/types/overview';
@@ -15,6 +17,11 @@ export function ManifestExplorerPage() {
   const search = useSearch({ from: '/manifests' });
   const navigate = useNavigate();
   const selectedScope = normalizeScope(search.scope);
+  useLiveSubscription({
+    topics: ['manifests', 'jobs', 'control-plane'],
+    queryKeys: [['manifests'], ['jobs'], ['control-plane', 'overview']],
+    fallbackIntervalMs: 30_000,
+  });
 
   const setScope = useCallback(
     (scope: ManifestScopeFilter) => {
@@ -111,9 +118,12 @@ export function ManifestExplorerPage() {
         <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-2">
           Working Memory Index
         </p>
-        <h1 className="font-editorial text-[42px] font-light leading-[1.06] tracking-[-0.02em] text-text-primary mb-4 max-w-[1220px] text-balance">
-          Working memory is scoped across the lab, not singular.
-        </h1>
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <h1 className="font-editorial text-[42px] font-light leading-[1.06] tracking-[-0.02em] text-text-primary max-w-[1220px] text-balance">
+            Working memory is scoped across the lab, not singular.
+          </h1>
+          <LiveBadge compact />
+        </div>
         <p className="font-body text-sm text-text-secondary leading-relaxed max-w-[820px]">
           Open the current global manifest, jump into the latest memory snapshot for a thread,
           or inspect proposal-scoped context before review, council, or experiment work.

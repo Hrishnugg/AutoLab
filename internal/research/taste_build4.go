@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/Hrishnugg/AutoLab/internal/live"
 )
 
 type TasteComparisonRun struct {
@@ -308,6 +310,7 @@ func (s *Store) CreateTasteComparisonRun(ctx context.Context, params CreateTaste
 	if err != nil {
 		return TasteComparisonRun{}, fmt.Errorf("create taste comparison run: %w", err)
 	}
+	s.publishLiveUpdate("taste_comparison_created", []string{live.TopicTaste})
 	return run, nil
 }
 
@@ -329,6 +332,7 @@ func (s *Store) CompleteTasteComparisonRun(ctx context.Context, params CompleteT
 	if err != nil {
 		return fmt.Errorf("complete taste comparison run: %w", err)
 	}
+	s.publishLiveUpdate("taste_comparison_completed", []string{live.TopicTaste})
 	return nil
 }
 
@@ -695,6 +699,7 @@ func (s *Store) UpsertTasteOutcomeSignal(ctx context.Context, params UpsertTaste
 	if err != nil {
 		return TasteOutcomeSignal{}, fmt.Errorf("upsert taste outcome signal: %w", err)
 	}
+	s.publishLiveUpdate("taste_outcome_updated", []string{live.TopicTaste})
 	return signal, nil
 }
 
@@ -925,6 +930,7 @@ func (s *Store) UpsertThreadTasteRollup(ctx context.Context, params UpsertThread
 	if err != nil {
 		return ThreadTasteRollup{}, fmt.Errorf("upsert thread taste rollup: %w", err)
 	}
+	s.publishLiveUpdate("thread_taste_rollup_updated", []string{live.TopicTaste, live.TopicThreads}, live.Ref{Kind: live.RefThread, ID: strings.TrimSpace(rollup.ThreadID)})
 	return rollup, nil
 }
 

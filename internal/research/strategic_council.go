@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/Hrishnugg/AutoLab/internal/live"
 )
 
 type StrategicCouncilSession struct {
@@ -274,6 +276,7 @@ func (s *Store) CreateStrategicCouncilSession(ctx context.Context, params Create
 	if err != nil {
 		return StrategicCouncilSession{}, fmt.Errorf("create strategic council session: %w", err)
 	}
+	s.publishLiveUpdate("strategic_session_created", []string{live.TopicCouncil, live.TopicAllocations, live.TopicControlPlane}, targetLiveRefs(session.ScopeKind, session.ScopeRef)...)
 	return session, nil
 }
 
@@ -298,6 +301,7 @@ func (s *Store) UpdateStrategicCouncilSession(ctx context.Context, params Update
 	if err != nil {
 		return fmt.Errorf("update strategic council session: %w", err)
 	}
+	s.publishLiveUpdate("strategic_session_updated", []string{live.TopicCouncil, live.TopicAllocations, live.TopicControlPlane})
 	return nil
 }
 
@@ -461,6 +465,7 @@ func (s *Store) UpsertStrategicCouncilVote(ctx context.Context, params UpsertStr
 	if err != nil {
 		return fmt.Errorf("upsert strategic council vote: %w", err)
 	}
+	s.publishLiveUpdate("strategic_vote_updated", []string{live.TopicCouncil, live.TopicControlPlane})
 	return nil
 }
 
@@ -742,6 +747,7 @@ func (s *Store) UpsertThreadAllocationOverride(ctx context.Context, params Upser
 		return ThreadAllocation{}, fmt.Errorf("thread allocation override not visible after upsert")
 	}
 
+	s.publishLiveUpdate("thread_allocation_override_updated", []string{live.TopicAllocations, live.TopicThreads, live.TopicCouncil, live.TopicControlPlane}, live.Ref{Kind: live.RefThread, ID: strings.TrimSpace(params.ThreadID)})
 	return allocation, nil
 }
 
@@ -757,6 +763,7 @@ func (s *Store) DeleteThreadAllocationOverride(ctx context.Context, threadID str
 		return fmt.Errorf("delete thread allocation override: %w", err)
 	}
 
+	s.publishLiveUpdate("thread_allocation_override_cleared", []string{live.TopicAllocations, live.TopicThreads, live.TopicCouncil, live.TopicControlPlane}, live.Ref{Kind: live.RefThread, ID: strings.TrimSpace(threadID)})
 	return nil
 }
 
@@ -872,6 +879,7 @@ func (s *Store) UpsertPortfolioPolicy(ctx context.Context, params UpsertPortfoli
 	if err != nil {
 		return PortfolioPolicy{}, err
 	}
+	s.publishLiveUpdate("portfolio_policy_updated", []string{live.TopicAllocations, live.TopicCouncil, live.TopicControlPlane})
 	return policy, nil
 }
 

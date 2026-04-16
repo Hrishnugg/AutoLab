@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/Hrishnugg/AutoLab/internal/live"
 	"github.com/Hrishnugg/AutoLab/internal/research"
 )
 
@@ -44,6 +45,7 @@ type workflowRunIDKey struct{}
 type Manager struct {
 	logger *slog.Logger
 	store  *research.Store
+	live   *live.Broker
 
 	pollInterval time.Duration
 	workerCount  int
@@ -75,6 +77,11 @@ func NewManager(logger *slog.Logger, stores ...*research.Store) *Manager {
 	}
 }
 
+func (m *Manager) WithLiveBroker(broker *live.Broker) *Manager {
+	m.live = broker
+	return m
+}
+
 func (m *Manager) Register(kind string, handler PersistedHandler) {
 	kind = strings.TrimSpace(kind)
 	if kind == "" || handler == nil {
@@ -99,6 +106,7 @@ func (m *Manager) Submit(kind string, run func(context.Context) (any, error)) Sn
 	m.order = append([]string{snapshot.ID}, m.order...)
 	m.mu.Unlock()
 
+	m.publishMemoryJobEvent(snapshot, "job_queued")
 	go m.executeMemory(snapshot.ID, run)
 
 	return snapshot
@@ -466,6 +474,7 @@ func (m *Manager) executeMemory(id string, run func(context.Context) (any, error
 	snapshot.StartedAt = &now
 	m.jobs[id] = snapshot
 	m.mu.Unlock()
+	m.publishMemoryJobEvent(snapshot, "job_status_changed")
 
 	result, err := run(context.Background())
 
@@ -483,6 +492,7 @@ func (m *Manager) executeMemory(id string, run func(context.Context) (any, error
 	}
 	m.jobs[id] = snapshot
 	m.mu.Unlock()
+	m.publishMemoryJobEvent(snapshot, "job_status_changed")
 
 	if m.logger != nil {
 		m.logger.Info("async job finished", "job_id", id, "kind", snapshot.Kind, "status", snapshot.Status)
@@ -527,6 +537,16 @@ func snapshotFromWorkflowRun(run research.WorkflowRun) Snapshot {
 		StartedAt:  run.StartedAt,
 		FinishedAt: run.FinishedAt,
 	}
+}
+
+func (m *Manager) publishMemoryJobEvent(snapshot Snapshot, reason string) {
+	if m == nil || m.live == nil || snapshot.ID == "" {
+		return
+	}
+	m.live.Publish(live.NewUpdate(reason, []string{live.TopicJobs, live.TopicControlPlane}, live.Ref{
+		Kind: live.RefJob,
+		ID:   snapshot.ID,
+	}))
 }
 
 func decodeJSONValue(raw json.RawMessage) any {

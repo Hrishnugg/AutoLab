@@ -2,6 +2,7 @@ import { Link, useParams } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import { fetchApi } from '@/lib/api-client';
 import { truncateId } from '@/lib/format';
+import { useLiveSubscription } from '@/lib/live-updates';
 import type { ManifestRecord } from '@/types/manifest';
 import type { CouncilEscalation, ProposalDetail, ProposalReview } from '@/types/proposals';
 
@@ -146,6 +147,21 @@ function buildReviewCards({
 
 export function ProposalReviewPage() {
   const { proposalId } = useParams({ from: '/proposals/$proposalId' });
+  useLiveSubscription({
+    topics: ['proposals', 'council', 'manifests', 'audit'],
+    refs: [{ kind: 'proposal', id: proposalId }],
+    queryKeys: [
+      ['proposals'],
+      ['proposals', 'detail', proposalId],
+      ['proposal-reviews'],
+      ['council-escalations'],
+      ['proposal-manifest'],
+      ['manifests'],
+      ['audit'],
+    ],
+    throttleMs: 15_000,
+    fallbackIntervalMs: 15_000,
+  });
 
   const { data, isLoading, isError } = useQuery({
     queryKey: ['proposals', 'detail', proposalId],

@@ -1,7 +1,9 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ApiError, fetchApi } from '@/lib/api-client';
+import { LiveBadge } from '@/components/ui/live-badge';
 import { formatRelativeTime } from '@/lib/format';
+import { useLiveSubscription } from '@/lib/live-updates';
 import { EmptyState } from '@/components/ui/empty-state';
 
 interface DirectionWatch {
@@ -129,6 +131,11 @@ function normalizePercent(value: number | null | undefined): number {
 
 export function DiscoveryCommandCenterPage() {
   const [directionStatus, setDirectionStatus] = useState<(typeof DIRECTION_STATUS_OPTIONS)[number]['value']>('all');
+  useLiveSubscription({
+    topics: ['discovery', 'research', 'jobs'],
+    queryKeys: [['discovery'], ['scout'], ['jobs']],
+    fallbackIntervalMs: 15_000,
+  });
 
   const { data: directionsData } = useQuery({
     queryKey: ['discovery', 'directions'],
@@ -180,7 +187,10 @@ export function DiscoveryCommandCenterPage() {
       {/* ── Header ── */}
       <div className="mb-8">
         <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-2">Discovery</p>
-        <h1 className="font-editorial text-[56px] font-light leading-[0.92] text-text-primary mb-2">Research Frontier</h1>
+        <div className="mb-2 flex flex-wrap items-center gap-3">
+          <h1 className="font-editorial text-[56px] font-light leading-[0.92] text-text-primary">Research Frontier</h1>
+          <LiveBadge compact />
+        </div>
         <p className="font-body text-sm text-text-secondary leading-relaxed max-w-[640px]">
           Multi-source discovery across arXiv, OpenAlex, GitHub, HuggingFace, and web search. Direction watches, scout evaluations, and evidence streams.
         </p>

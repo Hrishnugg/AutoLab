@@ -1,0 +1,1001 @@
+# Operator Screen Audit
+
+Last updated: 2026-04-09
+Branch baseline: `codex/build5-operator-control-plane`
+
+This document is a full screen-by-screen audit of the current operator app in `web/src`.
+
+## Scope
+- Covers every shipped route in `web/src/router.tsx`.
+- Includes visible screens and redirect-only routes.
+- Describes route mapping, navigation context, page actions, displayed data, refresh behavior, likely next steps, and gaps.
+
+## Global Shell
+- Shared layout: `web/src/components/layout/root-layout.tsx`
+- Shared nav: `web/src/components/layout/nav-bar.tsx`
+- App landing: `/` redirects to `/dashboard`
+- Legacy manifest route: `/manifest` redirects to `/manifests`
+
+## Global Navigation Groups
+- `Operations`
+  - `/dashboard`
+  - `/jobs`
+  - `/experiments`
+  - `/llm`
+  - `/artifacts`
+  - `/audit`
+- `Research`
+  - `/research`
+  - `/discovery`
+  - `/entities`
+  - `/memory`
+- `Governance`
+  - `/council`
+  - `/manifests`
+  - `/taste`
+  - `/taste/deep-dive`
+
+## Global Query / Refresh Behavior
+- React Query baseline is defined in `web/src/main.tsx`
+- Global defaults:
+  - `staleTime: 30_000`
+  - `refetchOnWindowFocus: true`
+- No screen currently uses SSE, WebSockets, or true incremental streaming.
+- Some screens do poll on intervals; those are called out per screen.
+
+## Live Streaming Semantics
+- `Live streaming enabled` means true push-style live updates such as SSE/WebSockets.
+- This is currently `false` for every route in the app.
+- Polling / refetch timers are documented separately because several screens do use them.
+
+---
+
+## Route Inventory
+
+### `/`
+- Screen type: redirect-only route
+- Nav point: none
+- Backward routes: browser back only
+- Forward routes: `/dashboard`
+- Actions available:
+  - automatic redirect to `/dashboard`
+- Data displayed:
+  - none
+- Live streaming enabled: `false`
+- Auto-refresh / polling:
+  - none
+- Potential additions / improvements:
+  - none required; behavior is correct
+- Important notes:
+  - This is not a real screen, just the app entry redirect.
+
+### `/dashboard`
+- Screen name: `Pipeline Dashboard`
+- Implementation: `web/src/routes/dashboard/index.tsx`
+- Nav point:
+  - `Operations > Pipeline`
+- Backward routes:
+  - `/` redirects here
+  - browser back
+  - top nav to any other section
+- Forward routes:
+  - `/experiments/$experimentId` from active experiment rows
+- Actions available:
+  - `Open experiment row`
+    - navigates to the selected experiment detail page
+- Data displayed:
+  - `GET /api/v1/control-plane/overview`
+  - `GET /api/v1/experiments?limit=5`
+  - `GET /api/v1/reports?limit=3`
+  - per displayed experiment: `GET /api/v1/experiments/{id}` for latest run/cost enrichment
+  - per displayed report: `GET /api/v1/threads/{id}` for thread slug enrichment
+  - UI shows:
+    - summary KPI cards
+    - stage counters
+    - up to 5 active experiments
+    - up to 3 recent reports
+    - overview timestamp
+- Live streaming enabled: `false`
+- Auto-refresh / polling:
+  - overview polls every 30s
+  - side queries are snapshot reads
+- Potential additions / improvements:
+  - add direct links from report rows
+  - add stage-card drill-ins into jobs/discovery/experiments
+  - poll or explicitly invalidate the experiment and report slices
+  - expose richer failure detail in the overview cards
+- Important notes:
+  - This page is intentionally partial, not exhaustive.
+  - Experiments are capped at 5 and reports at 3.
+  - Report rows are not clickable today.
+
+### `/jobs`
+- Screen name: `Jobs / Workflow Queue`
+- Implementation: `web/src/routes/jobs/index.tsx`
+- Nav point:
+  - `Operations > Jobs`
+- Backward routes:
+  - browser back
+  - likely prior operator entry was `/dashboard`
+  - top nav to sibling operations pages
+- Forward routes:
+  - `/jobs/$jobId` from queue rows
+- Actions available:
+  - `Workflow kind filters`
+    - update route search params and refilter the visible queue
+  - `Status filters`
+    - update route search params and refilter the visible queue
+  - `Clear filters`
+    - resets search state
+  - `Open job row`
+    - navigates to job detail
+  - `Ingest`
+    - `POST /api/v1/admin/discovery/sync`
+    - triggers discovery sync / ingest flow
+  - `Scout`
+    - `POST /api/v1/admin/scout/run`
+    - triggers scout workflow
+  - `Architect`
+    - `POST /api/v1/admin/architect/run`
+    - triggers architect workflow
+  - `Review`
+    - `POST /api/v1/admin/review/run`
+    - triggers review workflow
+  - `Council`
+    - `POST /api/v1/admin/council/run`
+    - triggers council workflow
+  - `Dispatch`
+    - `POST /api/v1/admin/engineer/dispatch`
+    - triggers engineer dispatch
+  - `Sync`
+    - `POST /api/v1/admin/engineer/sync`
+    - triggers engineer sync
+  - `Chronicler`
+    - `POST /api/v1/admin/chronicler/run`
+    - triggers chronicler workflow
+  - successful workflow actions invalidate `jobs` and `audit`
+- Data displayed:
+  - client-built summary by crawling `/api/v1/jobs` across multiple cursor pages
+  - recent queue snapshot from `GET /api/v1/jobs?limit=120`
+  - UI shows:
+    - total/running/failed/queued/succeeded counts
+    - success rate
+    - filter rails
+    - 10-row representative queue slice
+    - workflow kind, target, failure class, recommended operator action, duration, scheduled-relative time
+- Live streaming enabled: `false`
+- Auto-refresh / polling:
+  - summary poll every 60s
+  - queue snapshot poll every 15s
+  - local 1s timer for duration display updates
+- Potential additions / improvements:
+  - wire the currently unused `target_kind` search param
+  - expose `failure_class` as a real filter control
+  - replace client-side summary crawl with a backend summary endpoint
+  - add a true full-history / full-queue mode
+- Important notes:
+  - Without filters, the visible rows are representative, not exhaustive.
+  - The queue is curated by `buildRepresentativeRows()`, not a simple latest-first list.
+
+### `/jobs/$jobId`
+- Screen name: `Job Detail`
+- Implementation: `web/src/routes/jobs/$jobId.tsx`
+- Nav point:
+  - active nav stays under `Operations > Jobs`
+- Backward routes:
+  - `/jobs` via the `Queue` pill
+  - `/jobs` via the error-state back link
+  - browser back
+- Forward routes:
+  - `/experiments/$experimentId` when a linked experiment exists
+  - in-page anchors: `#input`, `#output`, `#failure`
+- Actions available:
+  - `Queue`
+    - returns to `/jobs`
+  - `Input`
+    - jumps to the input payload section
+  - `Output`
+    - jumps to the output payload section
+  - `Failure`
+    - jumps to the failure section
+  - `Experiment`
+    - navigates to the first linked experiment when present
+- Data displayed:
+  - `GET /api/v1/jobs/{jobId}`
+  - UI shows:
+    - status and identity header
+    - target metadata
+    - scheduled time
+    - four-step workflow timeline
+    - normalized failure diagnostics
+    - retryability and recommended operator action
+    - linked entity badges
+    - timing
+    - optional input/output JSON
+    - failure excerpt/operator note
+- Live streaming enabled: `false`
+- Auto-refresh / polling:
+  - polls every 5s only while job status is `queued` or `running`
+- Potential additions / improvements:
+  - add real links for linked LLM runs, discovery tasks, artifacts, audit events
+  - replace raw JSON blobs with structured/collapsible viewers
+  - expose more linked-run context when available
+- Important notes:
+  - Failure narrative is partly heuristic and derived from `error` and `summary`.
+
+### `/experiments`
+- Screen name: `Experiments`
+- Implementation: `web/src/routes/experiments/index.tsx`
+- Nav point:
+  - `Operations > Experiments`
+- Backward routes:
+  - browser back
+  - top nav to sibling screens
+- Forward routes:
+  - `/experiments/$experimentId` from table rows
+- Actions available:
+  - `Status filter`
+    - updates route search params
+  - `Clear filters`
+    - resets search state
+  - `Open experiment row`
+    - navigates to experiment detail
+- Data displayed:
+  - `GET /api/v1/experiments?limit=50`
+  - optional `status` filter
+  - UI shows:
+    - visible experiment count
+    - provider/successful/flagged KPI cards
+    - table of status, name, provider, latest run status, updated time
+- Live streaming enabled: `false`
+- Auto-refresh / polling:
+  - none beyond focus refetch
+- Potential additions / improvements:
+  - add pagination
+  - add richer filters
+  - use a real total count instead of `items.length`
+- Important notes:
+  - `experiments tracked` is the visible loaded list length, not a backend total.
+
+### `/experiments/$experimentId`
+- Screen name: `Experiment Detail`
+- Implementation: `web/src/routes/experiments/$experimentId.tsx`
+- Nav point:
+  - active nav stays under `Operations > Experiments`
+- Backward routes:
+  - `/experiments` via nav
+  - `/experiments` via error-state link
+  - browser back
+- Forward routes:
+  - `/proposals/$proposalId`
+  - `/threads/$threadId`
+- Actions available:
+  - `Pause`
+    - `POST /api/v1/experiments/{id}/pause`
+    - pauses the experiment
+  - `Cancel`
+    - `POST /api/v1/experiments/{id}/cancel`
+    - cancels the experiment
+  - `Rerun`
+    - `POST /api/v1/experiments/{id}/rerun`
+    - launches a rerun
+  - `Sync`
+    - `POST /api/v1/admin/engineer/sync` with `{ limit: 10 }`
+    - triggers sync for run status/artifacts freshness
+  - `Proposal`
+    - navigates to the linked proposal
+  - all mutations invalidate `experiments`, experiment detail, `jobs`, `artifacts`, and `audit`
+- Data displayed:
+  - `GET /api/v1/experiments/{id}`
+  - `GET /api/v1/proposals/{proposal_id}`
+  - `GET /api/v1/threads/{thread_id}`
+  - UI shows:
+    - experiment status/id/title/objective
+    - proposal/thread/provider/budget metadata
+    - ordered run timeline
+    - selected run metrics
+    - total cost vs budget
+    - control bar
+- Live streaming enabled: `false`
+- Auto-refresh / polling:
+  - polls every 5s only while experiment status is `running` or `pending`
+- Potential additions / improvements:
+  - link run artifacts, logs, jobs
+  - surface per-run failure taxonomy more clearly
+  - add confirmations for destructive actions
+- Important notes:
+  - The metric panel intentionally prefers the latest run with metrics, not always the most recent run chronologically.
+
+### `/llm`
+- Screen name: `LLM Observability`
+- Implementation: `web/src/routes/llm/index.tsx`
+- Nav point:
+  - `Operations > LLM Observability`
+- Backward routes:
+  - browser back
+  - top nav
+- Forward routes:
+  - none implemented today
+- Actions available:
+  - `Role filter`
+    - updates route search param `prompt_role`
+  - `Provider filter`
+    - updates route search param `model_provider`
+  - `Status filter`
+    - updates route search param `status`
+  - `Time window pills`
+    - locally filter already-loaded runs to `24h`, `7d`, `30d`, or `all`
+  - `Load more`
+    - fetches the next cursor page of LLM runs
+- Data displayed:
+  - paginated `GET /api/v1/llm-runs`
+  - `GET /api/v1/prompt-versions?limit=50`
+  - UI shows:
+    - total loaded runs
+    - token-volume KPIs or prompt-catalog KPIs in sparse states
+    - success rate
+    - role cards combining prompt catalog + observed run data
+    - trace table with role/model/input/output/latency/time
+- Live streaming enabled: `false`
+- Auto-refresh / polling:
+  - none beyond focus refetch
+- Potential additions / improvements:
+  - add LLM run detail route
+  - add explicit refresh/polling
+  - make load-more expand the visible table instead of just cached pages
+- Important notes:
+  - `Load more` grows `scopedRuns`, but the visible table is hard-sliced to the first 7 rows.
+  - Sparse-state handling now uses prompt catalog breadth instead of showing useless zero-token metrics.
+
+### `/artifacts`
+- Screen name: `Artifacts Browser`
+- Implementation: `web/src/routes/artifacts/index.tsx`
+- Nav point:
+  - `Operations > Artifacts`
+- Backward routes:
+  - browser back
+  - top nav
+- Forward routes:
+  - `/artifacts/$artifactId` from table rows
+- Actions available:
+  - `Artifact kind filters`
+    - update route search params
+  - `Owner kind filters`
+    - update route search params
+  - `Clear filters`
+    - resets search state
+  - `Open artifact row`
+    - navigates to artifact detail
+- Data displayed:
+  - client-crawled `/api/v1/artifacts` across multiple cursor pages
+  - UI shows:
+    - loaded artifact count
+    - filter rails
+    - representative artifact table with kind, owner kind, derived ref, content type, size, created-relative time
+- Live streaming enabled: `false`
+- Auto-refresh / polling:
+  - polls every 30s
+- Potential additions / improvements:
+  - switch to true cursor pagination in the UI
+  - expose more artifact kinds / owner kinds
+  - add owner deep links
+- Important notes:
+  - Without filters, the visible rows are representative, not a full unfiltered listing.
+
+### `/artifacts/$artifactId`
+- Screen name: `Artifact Detail`
+- Implementation: `web/src/routes/artifacts/$artifactId.tsx`
+- Nav point:
+  - active nav stays under `Operations > Artifacts`
+- Backward routes:
+  - `/artifacts` via breadcrumb
+  - `/artifacts` via error-state link
+  - browser back
+- Forward routes:
+  - none implemented
+- Actions available:
+  - `System Outputs`
+    - breadcrumb link back to `/artifacts`
+  - `Download content`
+    - opens `/api/v1/artifacts/{id}/content` in a new tab
+  - `Metadata`
+    - expands raw metadata
+  - text-like artifacts auto-load preview content
+- Data displayed:
+  - `GET /api/v1/artifacts/{id}`
+  - conditional `GET /api/v1/artifacts/{id}/content` as text for previewable types
+  - UI shows:
+    - artifact kind/id breadcrumb
+    - owner summary
+    - metadata fields
+    - file info
+    - optional raw metadata JSON
+    - optional inline text preview
+- Live streaming enabled: `false`
+- Auto-refresh / polling:
+  - none
+- Potential additions / improvements:
+  - add owner deep links
+  - support richer previews for PDFs/images/logs
+  - standardize preview fetches through shared API client config
+- Important notes:
+  - Inline preview is limited to text-like types: `text/*`, JSON, markdown, XML, YAML.
+
+### `/audit`
+- Screen name: `Audit Trail`
+- Implementation: `web/src/routes/audit/index.tsx`
+- Nav point:
+  - `Operations > Audit Trail`
+- Backward routes:
+  - browser back
+  - top nav
+- Forward routes:
+  - `/jobs` from empty-state `Open jobs`
+  - no detail route exists for audit rows
+- Actions available:
+  - `Actor-kind pills`
+    - update `actor_kind` search state
+  - `Event-type pills`
+    - update `event_type` search state
+  - `More` select
+    - updates `event_type` search state for non-primary event categories
+  - `Clear filters`
+    - resets search state in filtered empty states
+  - `Load more`
+    - fetches the next cursor page
+  - `Open jobs`
+    - empty-state CTA to `/jobs`
+- Data displayed:
+  - paginated `GET /api/v1/audit-events?limit=25`
+  - optional `actor_kind` and `event_type`
+  - UI shows:
+    - loaded event count
+    - actor/event filter controls
+    - event table: actor kind, event type, target kind, derived details text, relative time
+- Live streaming enabled: `false`
+- Auto-refresh / polling:
+  - none beyond focus refetch
+- Potential additions / improvements:
+  - add target-kind / target-id filters
+  - add row drill-ins or target links
+  - add polling/manual refresh if used as an active ops screen
+- Important notes:
+  - Details are client-synthesized from payload fields.
+  - Headline count is loaded item count, not a backend total.
+
+### `/research`
+- Screen name: `Research Feed`
+- Implementation: `web/src/routes/research/index.tsx`
+- Nav point:
+  - `Research > Research Feed`
+- Backward routes:
+  - browser back
+  - top nav
+- Forward routes:
+  - none implemented today
+- Actions available:
+  - `Source filters`
+    - update `source` search state
+  - `Recommendation / status filters`
+    - update `status` search state
+  - `Clear filters`
+    - resets search state in empty/filter states
+  - `Search papers...`
+    - currently decorative only, not wired
+- Data displayed:
+  - `GET /api/v1/research-items?limit=50`
+  - optional `source` and `status`
+  - UI shows:
+    - research item title
+    - source
+    - published/created date
+    - domain
+    - scout recommendation
+    - one-line summary
+    - derived scout score rail from `taste_score` / `taste_confidence`
+- Live streaming enabled: `false`
+- Auto-refresh / polling:
+  - polls every 30s
+- Potential additions / improvements:
+  - wire the search box
+  - add detail/drill-in routes
+  - expose domain/kind filters
+  - link into discovery/proposal flows
+- Important notes:
+  - This behaves more like an editorial intake feed than a navigable inbox today.
+
+### `/discovery`
+- Screen name: `Discovery Command Center`
+- Implementation: `web/src/routes/discovery/index.tsx`
+- Nav point:
+  - `Research > Discovery`
+- Backward routes:
+  - browser back
+  - top nav
+- Forward routes:
+  - none implemented today
+- Actions available:
+  - `Direction Watches` status pills
+    - locally filter already-fetched watch rows between `all`, `active`, `paused`
+- Data displayed:
+  - `GET /api/v1/discovery/directions`
+  - `GET /api/v1/scout/findings`
+  - `GET /api/v1/discovery`
+  - `GET /api/v1/discovery/tasks`
+  - UI shows:
+    - up to 3 direction watches
+    - up to 5 deduped scout findings
+    - up to 5 deduped stream entries
+    - up to 5 ranked tasks
+- Live streaming enabled: `false`
+- Auto-refresh / polling:
+  - none beyond focus refetch
+- Potential additions / improvements:
+  - add deep links for directions/findings/tasks
+  - add explicit refresh/polling
+  - expose more backend filters
+- Important notes:
+  - If discovery tasks return `501`, the screen degrades gracefully and does not hard-fail.
+  - Repeated blocked-council stream noise is intentionally normalized away.
+
+### `/entities`
+- Screen name: `Entities Hub`
+- Implementation: `web/src/routes/entities/index.tsx`
+- Nav point:
+  - `Research > Entities Hub`
+- Backward routes:
+  - browser back
+  - top nav
+- Forward routes:
+  - `/threads/$threadId`
+  - `/proposals/$proposalId`
+  - `/experiments/$experimentId`
+  - reports do not have a detail route
+- Actions available:
+  - `Tab pills`
+    - update `tab` search state
+  - `Thread row click`
+    - opens thread detail
+  - `Proposal row click`
+    - opens proposal detail
+  - `Experiment row click`
+    - opens experiment detail
+- Data displayed:
+  - `GET /api/v1/threads?limit=50`
+  - `GET /api/v1/proposals?limit=50`
+  - `GET /api/v1/experiments?limit=50`
+  - `GET /api/v1/reports?limit=50`
+  - UI shows:
+    - summary cards
+    - tabbed table views
+    - derived proposal and experiment counts per thread
+- Live streaming enabled: `false`
+- Auto-refresh / polling:
+  - none beyond focus refetch
+- Potential additions / improvements:
+  - add pagination/load-more
+  - add sorting and per-tab filters
+  - add report detail navigation
+  - use real totals rather than first-50 derived counts
+- Important notes:
+  - Each tab only renders 7 visible rows and gives no path to view the remainder from this screen.
+
+### `/memory`
+- Screen name: `Memory Search`
+- Implementation: `web/src/routes/memory/index.tsx`
+- Nav point:
+  - `Research > Memory Search`
+- Backward routes:
+  - browser back
+  - top nav
+- Forward routes:
+  - none implemented
+- Actions available:
+  - `Search`
+    - navigates to `/memory?q=...`
+  - `Enter in search box`
+    - same as search button
+  - `Suggested query pills`
+    - set `q` and re-run search
+  - `Chunks`
+    - smooth-scroll to chunk results
+  - `Reports`
+    - smooth-scroll to report results
+- Data displayed:
+  - `GET /api/v1/memory/search?q=...`
+  - UI shows:
+    - result counts
+    - up to 3 chunk hits
+    - up to 2 report hits
+    - titles, summaries, and match strength
+- Live streaming enabled: `false`
+- Auto-refresh / polling:
+  - no polling
+  - query only runs when `q` exists
+- Potential additions / improvements:
+  - add deep links from chunk/report results
+  - add pagination or show-more
+  - better URL/input synchronization edge cases
+- Important notes:
+  - This is a retrieval/search surface, not a live monitor.
+
+### `/threads/$threadId`
+- Screen name: `Thread Overview`
+- Implementation: `web/src/routes/threads/index.tsx`
+- Nav point:
+  - no direct nav item
+  - active route context label is `Thread Overview`
+  - active shell context points back to `/entities`
+- Backward routes:
+  - `/entities?tab=threads` in error state
+  - browser back
+  - top nav
+- Forward routes:
+  - `/proposals/$proposalId` from latest proposal card
+  - `/experiments/$experimentId` from latest experiment card
+- Actions available:
+  - `Open latest proposal`
+    - navigates to proposal review
+  - `Open latest experiment`
+    - navigates to experiment detail
+- Data displayed:
+  - `GET /api/v1/threads/{id}`
+  - conditional `GET /api/v1/manifests/{current_manifest_id}`
+  - UI shows:
+    - thread header
+    - allocation/status metadata
+    - lineage columns
+    - latest report or program summary
+    - thread stats
+- Live streaming enabled: `false`
+- Auto-refresh / polling:
+  - none beyond focus refetch
+- Potential additions / improvements:
+  - add direct manifest link
+  - add report detail link once report route exists
+  - expose backlog/program counts more explicitly
+  - add a normal-state breadcrumb/back affordance
+- Important notes:
+  - Several display elements depend on manifest-derived records.
+
+### `/proposals/$proposalId`
+- Screen name: `Proposal Review`
+- Implementation: `web/src/routes/proposals/index.tsx`
+- Nav point:
+  - no direct nav item
+  - active route context label is `Proposal Review`
+- Backward routes:
+  - `/entities?tab=proposals` in error state
+  - browser back
+  - top nav
+- Forward routes:
+  - none implemented in the normal state
+- Actions available:
+  - `Reject`
+    - currently visual only, no handler
+  - `Request Revision`
+    - currently visual only, no handler
+  - `Approve`
+    - currently visual only, no handler
+- Data displayed:
+  - `GET /api/v1/proposals/{id}`
+  - `GET /api/v1/proposal-reviews?proposal_id=...`
+  - `GET /api/v1/council/escalations?proposal_id=...`
+  - conditional `GET /api/v1/manifests/{current_manifest_id}`
+  - UI shows:
+    - proposal header and status
+    - review cards by axis
+    - escalation block
+    - decision controls
+- Live streaming enabled: `false`
+- Auto-refresh / polling:
+  - none beyond focus refetch
+- Potential additions / improvements:
+  - wire the decision buttons
+  - add thread/manifest/source/experiment links
+  - add normal breadcrumb/back control
+- Important notes:
+  - Much of the narrative is synthesized client-side from review and manifest data.
+
+### `/manifests`
+- Screen name: `Manifest Explorer`
+- Implementation: `web/src/routes/manifests/index.tsx`
+- Nav point:
+  - `Governance > Manifests`
+- Backward routes:
+  - browser back
+  - top nav
+  - legacy `/manifest` redirects here
+- Forward routes:
+  - `/manifests/$manifestId` from the featured global card
+  - `/manifests/$manifestId` from thread/proposal picker rows
+- Actions available:
+  - `Scope pills`
+    - update `scope` search state
+  - `Open Latest`
+    - opens current global manifest
+  - `Thread/proposal picker row`
+    - opens selected manifest detail
+  - `Load more`
+    - fetches next cursor page for thread/proposal manifests
+- Data displayed:
+  - `GET /api/v1/control-plane/overview`
+  - `GET /api/v1/manifests/current`
+  - `GET /api/v1/jobs?workflow_kind=manifest_refresh`
+  - paginated `GET /api/v1/manifests?scope=thread|proposal&latest_only=true`
+  - UI shows:
+    - KPI cards
+    - featured global manifest
+    - thread manifest picker
+    - proposal manifest picker
+- Live streaming enabled: `false`
+- Auto-refresh / polling:
+  - none beyond focus refetch
+- Potential additions / improvements:
+  - add search/filter by thread/proposal title
+  - add global history
+  - fix load-more rendering behavior
+- Important notes:
+  - The current implementation fetches more rows than it renders; `Load more` grows cache but not visible rows due to local slicing.
+
+### `/manifests/$manifestId`
+- Screen name: `Manifest Detail`
+- Implementation: `web/src/routes/manifests/$manifestId.tsx`
+- Nav point:
+  - active nav remains under `Governance > Manifests`
+- Backward routes:
+  - `/manifests`
+  - `/manifests?scope=global`
+  - `/manifests?scope=thread`
+  - `/manifests?scope=proposal`
+  - browser back
+- Forward routes:
+  - scope links back into filtered explorer views
+- Actions available:
+  - `Global / Thread / Proposal`
+    - navigate back to filtered explorer views
+  - `Back to explorer`
+    - returns to `/manifests`
+  - `Next Actions`
+    - informational only; no click-through
+- Data displayed:
+  - `GET /api/v1/manifests/{id}`
+  - UI derives and displays:
+    - hero title
+    - summary
+    - key facts
+    - risks
+    - recent learnings
+    - open questions
+    - next actions
+    - all from manifest metadata + payload records
+- Live streaming enabled: `false`
+- Auto-refresh / polling:
+  - none beyond focus refetch
+- Potential additions / improvements:
+  - link next actions to real entities
+  - expose raw `source_refs`, linked entities, and version history
+  - surface thread/proposal targets explicitly
+- Important notes:
+  - This is a synthesized editorial reader, not a raw manifest JSON view.
+
+### `/council`
+- Screen name: `Strategic Council`
+- Implementation: `web/src/routes/council/index.tsx`
+- Nav point:
+  - `Governance > Strategic Council`
+- Backward routes:
+  - browser back
+  - top nav
+- Forward routes:
+  - none implemented today
+- Actions available:
+  - `Override` / `Edit`
+    - opens inline allocation editor for a thread
+  - `Clear`
+    - `DELETE /api/v1/admin/allocations/threads/{threadId}/override`
+    - clears manual override
+  - `Replan`
+    - `POST /api/v1/admin/threads/{threadId}/replan`
+    - queues architect replanning
+  - `Close` / `Cancel`
+    - dismiss editor without mutation
+  - `Save Override`
+    - validates form and `PUT /api/v1/admin/allocations/threads/{threadId}/override`
+    - invalidates allocations, overview, strategic-council, jobs, threads, and audit
+- Data displayed:
+  - `GET /api/v1/control-plane/overview`
+  - `GET /api/v1/allocations/policy`
+  - `GET /api/v1/strategic-council/sessions?limit=5`
+  - `GET /api/v1/allocations/threads?limit=50`
+  - `GET /api/v1/threads?limit=25`
+  - conditional `GET /api/v1/strategic-council/votes?session_id=...`
+  - conditional `GET /api/v1/threads/{scope_ref}`
+  - UI shows:
+    - policy card
+    - session summary
+    - human gate count
+    - latest session detail
+    - latest-session votes or provider-seat readiness
+    - top allocation table
+    - override editor
+- Live streaming enabled: `false`
+- Auto-refresh / polling:
+  - overview polls every 30s
+  - other queries refetch on focus only
+- Potential additions / improvements:
+  - add session history drill-ins
+  - add vote detail drill-ins
+  - add thread drill-ins from allocation table/session
+  - expose editable policy if intended
+  - add pagination/filtering for allocations and sessions
+- Important notes:
+  - The `Recent Sessions` area is effectively latest-session detail, not a real session list.
+  - Missing providers are inferred from summary text, not structured data.
+
+### `/taste`
+- Screen name: `Taste Analytics`
+- Implementation: `web/src/routes/taste/index.tsx`
+- Nav point:
+  - `Governance > Taste Analytics`
+- Backward routes:
+  - browser back
+  - top nav
+- Forward routes:
+  - none implemented in-page
+- Actions available:
+  - none; this page is read-only
+- Data displayed:
+  - `GET /api/v1/taste/diagnostics`
+  - `GET /api/v1/taste/backtests?limit=6`
+  - `GET /api/v1/taste/internal-consistency?limit=6`
+  - `GET /api/v1/taste/threads?limit=8`
+  - UI shows:
+    - version name and latest metrics
+    - headline KPIs
+    - dimension cards
+    - backtest rows
+    - consistency rows
+    - client-synthesized analytics from diagnostics + thread rollups
+- Live streaming enabled: `false`
+- Auto-refresh / polling:
+  - none beyond focus refetch
+- Potential additions / improvements:
+  - add explicit link to `/taste/deep-dive`
+  - add version/time-window selectors
+  - add drill-ins from backtests/consistency rows to related entities
+- Important notes:
+  - Several metrics are heuristic client composites, not direct backend fields.
+  - Placeholder rows are used to keep visual rhythm when data is sparse.
+
+### `/taste/deep-dive`
+- Screen name: `Taste Deep Dive`
+- Implementation: `web/src/routes/taste/deep-dive.tsx`
+- Nav point:
+  - `Governance > Taste Deep Dive`
+- Backward routes:
+  - browser back
+  - top nav
+- Forward routes:
+  - none implemented
+- Actions available:
+  - `Comparisons`
+    - switch local tab state
+  - `Outcomes`
+    - switch local tab state
+  - `Thread Rollups`
+    - switch local tab state
+  - `Portfolio`
+    - switch local tab state
+  - `Metrics`
+    - switch local tab state
+- Data displayed:
+  - `GET /api/v1/taste/diagnostics`
+  - `GET /api/v1/taste/comparisons?limit=10`
+  - `GET /api/v1/taste/outcomes?limit=10`
+  - `GET /api/v1/taste/threads?limit=10`
+  - `GET /api/v1/taste/metrics`
+  - UI shows:
+    - tabbed deep-dive analytics
+    - comparison runs
+    - outcome signals
+    - thread rollups
+    - portfolio snapshot
+    - metric snapshots
+- Live streaming enabled: `false`
+- Auto-refresh / polling:
+  - none beyond focus refetch
+- Potential additions / improvements:
+  - persist selected tab in the URL
+  - lazy-load tabs
+  - add drill-in routes for comparisons/outcomes/metrics/threads
+- Important notes:
+  - Winner state and some portfolio summaries are client-derived.
+  - Tables are truncated for visual rhythm and do not expose full data.
+
+### `/manifest`
+- Screen type: redirect-only legacy route
+- Nav point:
+  - effectively `Governance > Manifests`
+- Backward routes:
+  - browser back
+- Forward routes:
+  - `/manifests`
+- Actions available:
+  - automatic redirect to `/manifests`
+- Data displayed:
+  - none
+- Live streaming enabled: `false`
+- Auto-refresh / polling:
+  - none
+- Potential additions / improvements:
+  - none required unless legacy deep-link preservation becomes necessary
+- Important notes:
+  - This exists only to preserve the old single-manifest route.
+
+---
+
+## Cross-Cutting Notes
+
+### Screens With Explicit Polling
+- `/dashboard`
+  - overview every 30s
+- `/jobs`
+  - summary every 60s
+  - queue every 15s
+  - 1s local duration timer
+- `/jobs/$jobId`
+  - every 5s while `queued` or `running`
+- `/experiments/$experimentId`
+  - every 5s while `pending` or `running`
+- `/research`
+  - every 30s
+- `/artifacts`
+  - every 30s
+- `/council`
+  - overview every 30s
+
+### Screens That Are Pure Snapshot Reads
+- `/experiments`
+- `/llm`
+- `/artifacts/$artifactId`
+- `/audit`
+- `/discovery`
+- `/entities`
+- `/memory`
+- `/threads/$threadId`
+- `/proposals/$proposalId`
+- `/manifests`
+- `/manifests/$manifestId`
+- `/taste`
+- `/taste/deep-dive`
+
+### Screens With Mutations
+- `/jobs`
+  - pipeline trigger controls
+- `/experiments/$experimentId`
+  - pause / cancel / rerun / sync
+- `/council`
+  - override / clear override / replan / save override
+
+### Screens With Unwired or Partial UX
+- `/proposals/$proposalId`
+  - decision buttons are visual only
+- `/manifests`
+  - `Load more` fetches more data but visible rows stay sliced
+- `/llm`
+  - `Load more` grows cache but visible table stays sliced
+- `/entities`
+  - hub intentionally caps visible rows and does not page
+- `/research`
+  - search box is decorative only
+- `/discovery`
+  - operationally rich, but lacks drill-ins and explicit refresh
+
+### Biggest Navigation Gaps
+- No dedicated report detail route
+- No dedicated LLM run detail route
+- No audit-event detail route
+- `Taste Analytics` does not link to `Taste Deep Dive`
+- `Strategic Council` and `Discovery` show related data but provide almost no click-through drill-ins
+

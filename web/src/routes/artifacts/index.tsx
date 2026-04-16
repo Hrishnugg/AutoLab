@@ -2,7 +2,9 @@ import { useNavigate, useSearch } from '@tanstack/react-router';
 import { useCallback, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { fetchApi } from '@/lib/api-client';
+import { LiveBadge } from '@/components/ui/live-badge';
 import { formatRelativeTime } from '@/lib/format';
+import { useLiveSubscription } from '@/lib/live-updates';
 import { EmptyState } from '@/components/ui/empty-state';
 import { formatBytes, getArtifactReference, getKindPillClass } from './artifacts-constants';
 import type { ArtifactRecord, ListArtifactsParams } from '@/types/artifacts';
@@ -46,6 +48,11 @@ async function fetchArtifactCatalog(): Promise<ArtifactRecord[]> {
 export function ArtifactsPage() {
   const search = useSearch({ from: '/artifacts' });
   const navigate = useNavigate();
+  useLiveSubscription({
+    topics: ['artifacts'],
+    queryKeys: [['artifacts']],
+    fallbackIntervalMs: 15_000,
+  });
 
   const filters = {
     artifact_kind: search.artifact_kind ?? '',
@@ -73,7 +80,6 @@ export function ArtifactsPage() {
   const { data: catalog, isLoading } = useQuery({
     queryKey: ['artifacts', 'catalog'],
     queryFn: fetchArtifactCatalog,
-    refetchInterval: 30_000,
   });
 
   const allArtifacts = catalog ?? [];
@@ -98,11 +104,12 @@ export function ArtifactsPage() {
         <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary">
           System Outputs
         </p>
-        <div className="mt-2 flex items-end gap-3">
+        <div className="mt-2 flex flex-wrap items-center gap-3">
           <h1 className="font-editorial text-[56px] font-light leading-none text-text-primary">
             {allArtifacts.length.toLocaleString()}
           </h1>
           <span className="mb-2 font-body text-sm text-text-secondary">artifacts stored</span>
+          <LiveBadge compact />
         </div>
       </div>
 

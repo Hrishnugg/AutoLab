@@ -2,7 +2,9 @@ import { Link, useParams } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import { fetchApi } from '@/lib/api-client';
 import { queryKeys } from '@/lib/query-keys';
+import { LiveBadge } from '@/components/ui/live-badge';
 import { formatDuration, truncateId } from '@/lib/format';
+import { useLiveSubscription } from '@/lib/live-updates';
 import { getWorkflowLabel, STATUS_BG } from './jobs-constants';
 import type { WorkflowRunOperatorRecord } from '@/types/jobs';
 
@@ -154,10 +156,12 @@ export function JobDetailPage() {
     queryKey: queryKeys.jobs.detail(jobId),
     queryFn: () =>
       fetchApi<{ job: WorkflowRunOperatorRecord }>(`/api/v1/jobs/${jobId}`),
-    refetchInterval: (query) => {
-      const status = query.state.data?.job.status;
-      return status === 'queued' || status === 'running' ? 5000 : false;
-    },
+  });
+  useLiveSubscription({
+    topics: ['jobs', 'experiments', 'artifacts', 'llm', 'audit'],
+    refs: [{ kind: 'job', id: jobId }],
+    queryKeys: [queryKeys.jobs.detail(jobId), ['jobs']],
+    fallbackIntervalMs: data?.job.status === 'queued' || data?.job.status === 'running' ? 5000 : false,
   });
 
   if (isLoading) {
@@ -341,12 +345,15 @@ function JobHeader({ job, failure }: { job: WorkflowRunOperatorRecord; failure: 
             workflow run &bull; {job.workflow_kind}
           </span>
         </div>
-        {failure.recommendedAction && (
-          <div className="glass-pill flex items-center gap-2">
-            <span className="font-body text-[11px] text-text-muted">recommended operator action</span>
-            <span className="font-body text-[11px] text-coral font-medium">{failure.recommendedAction}</span>
-          </div>
-        )}
+        <div className="flex items-center gap-2">
+          {failure.recommendedAction && (
+            <div className="glass-pill flex items-center gap-2">
+              <span className="font-body text-[11px] text-text-muted">recommended operator action</span>
+              <span className="font-body text-[11px] text-coral font-medium">{failure.recommendedAction}</span>
+            </div>
+          )}
+          <LiveBadge compact />
+        </div>
       </div>
 
       {/* Hero title */}

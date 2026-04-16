@@ -1,5 +1,6 @@
 import { Link, useRouterState } from '@tanstack/react-router';
 import { useState, useRef, useEffect } from 'react';
+import { LiveBadge } from '@/components/ui/live-badge';
 
 interface NavLinkItem {
   to: string;
@@ -139,9 +140,7 @@ export function NavBar() {
       </div>
 
       <div className="flex items-center gap-3">
-        <div className="rounded-full border border-white/60 bg-white/50 px-[18px] py-2 font-body text-[10px] font-medium tracking-[0.08em] text-forest/85 backdrop-blur-xl">
-          SYSTEM NOMINAL
-        </div>
+        <LiveBadge />
       </div>
     </nav>
   );

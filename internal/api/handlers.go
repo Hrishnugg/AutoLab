@@ -25,6 +25,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/fulltext"
 	"github.com/Hrishnugg/AutoLab/internal/ingest"
 	"github.com/Hrishnugg/AutoLab/internal/jobs"
+	"github.com/Hrishnugg/AutoLab/internal/live"
 	"github.com/Hrishnugg/AutoLab/internal/manifests"
 	"github.com/Hrishnugg/AutoLab/internal/memory"
 	"github.com/Hrishnugg/AutoLab/internal/providers"
@@ -102,6 +103,7 @@ type Handler struct {
 	tasteOutcomes    taste.OutcomeBackfiller
 	jobs             *jobs.Manager
 	artifactStore    *storage.LocalStore
+	live             *live.Broker
 }
 
 func NewHandler(
@@ -172,6 +174,11 @@ func NewHandler(
 
 func (h *Handler) WithArtifactStore(store *storage.LocalStore) *Handler {
 	h.artifactStore = store
+	return h
+}
+
+func (h *Handler) WithLiveBroker(broker *live.Broker) *Handler {
+	h.live = broker
 	return h
 }
 

@@ -1,7 +1,9 @@
 import { Link, useParams } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import { fetchApi } from '@/lib/api-client';
+import { LiveBadge } from '@/components/ui/live-badge';
 import { formatRelativeTime } from '@/lib/format';
+import { useLiveSubscription } from '@/lib/live-updates';
 import type { ManifestRecord } from '@/types/manifest';
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -188,6 +190,12 @@ function deriveManifestView(manifest: ManifestRecord) {
 
 export function ManifestDetailPage() {
   const { manifestId } = useParams({ from: '/manifests/$manifestId' });
+  useLiveSubscription({
+    topics: ['manifests'],
+    refs: [{ kind: 'manifest', id: manifestId }],
+    queryKeys: [['manifests'], ['manifests', 'detail', manifestId]],
+    fallbackIntervalMs: 30_000,
+  });
 
   const { data, isLoading, isError } = useQuery({
     queryKey: ['manifests', 'detail', manifestId],
@@ -243,6 +251,7 @@ export function ManifestDetailPage() {
           <span className="glass-pill bg-forest/10 font-body text-[10px] font-medium text-forest">
             {manifest.status}
           </span>
+          <LiveBadge compact />
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3">

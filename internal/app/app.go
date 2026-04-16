@@ -38,6 +38,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/ingest"
 	"github.com/Hrishnugg/AutoLab/internal/ingest/arxiv"
 	"github.com/Hrishnugg/AutoLab/internal/jobs"
+	"github.com/Hrishnugg/AutoLab/internal/live"
 	"github.com/Hrishnugg/AutoLab/internal/manifests"
 	"github.com/Hrishnugg/AutoLab/internal/memory"
 	"github.com/Hrishnugg/AutoLab/internal/postgres"
@@ -91,9 +92,10 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	var tasteRollupRefresher taste.RollupRefresher
 	var jobManager *jobs.Manager
 	var artifactStore *storage.LocalStore
+	liveBroker := live.NewBroker()
 	backgroundJobs := make([]func(context.Context), 0)
 	if db != nil {
-		researchStore = research.NewStore(db)
+		researchStore = research.NewStore(db).WithLiveBroker(liveBroker)
 		artifactStore = storage.NewLocalStore(cfg.ArtifactsDir)
 		analysisProviders := []providers.AnalysisProvider{
 			providers.NewMockAnalysisProvider(),
@@ -255,7 +257,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 				logger.Error("requeue running discovery mesh tasks", "error", err)
 			}
 		}
-		jobManager = jobs.NewManager(logger, researchStore)
+		jobManager = jobs.NewManager(logger, researchStore).WithLiveBroker(liveBroker)
 		if scoutRunner != nil {
 			jobManager.Register("scout", func(ctx context.Context, payload json.RawMessage) (any, error) {
 				var request scout.RunRequest
@@ -540,7 +542,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 
 	handler := api.NewHandler(logger, func(ctx context.Context) error {
 		return postgres.Ready(ctx, db)
-	}, db, arxivSyncer, discoverySourceSyncer, discoveryMesh, fullTextHydrator, researchStore, scoutRunner, architectRunner, reviewerRunner, councilRunner, strategicRunner, engineerDispatcher, engineerSyncer, engineerReader, engineerController, chroniclerRunner, manifestRebuilder, memoryEmbedder, memorySearcher, tasteBacktester, tasteConvergenceRunner, tasteInternalConsistencyRunner, jobManager).WithArtifactStore(artifactStore)
+	}, db, arxivSyncer, discoverySourceSyncer, discoveryMesh, fullTextHydrator, researchStore, scoutRunner, architectRunner, reviewerRunner, councilRunner, strategicRunner, engineerDispatcher, engineerSyncer, engineerReader, engineerController, chroniclerRunner, manifestRebuilder, memoryEmbedder, memorySearcher, tasteBacktester, tasteConvergenceRunner, tasteInternalConsistencyRunner, jobManager).WithArtifactStore(artifactStore).WithLiveBroker(liveBroker)
 
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { fetchApi } from '@/lib/api-client';
 import { formatRelativeTime } from '@/lib/format';
+import { useLiveSubscription } from '@/lib/live-updates';
 import { EmptyState } from '@/components/ui/empty-state';
 import type { TasteDiagnostics, TasteThreadRollup } from '@/types/taste';
 
@@ -282,6 +283,12 @@ function RollupsTable({ rows }: { rows: TasteThreadRollup[] }) {
 
 export function TasteDeepDivePage() {
   const [tab, setTab] = useState<Tab>('comparisons');
+  useLiveSubscription({
+    topics: ['taste', 'experiments', 'threads'],
+    queryKeys: [['taste'], ['experiments'], ['threads']],
+    throttleMs: 30_000,
+    fallbackIntervalMs: false,
+  });
 
   const { data: diagnosticsData } = useQuery({
     queryKey: ['taste', 'diagnostics'],

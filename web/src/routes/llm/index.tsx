@@ -3,6 +3,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { fetchApi } from '@/lib/api-client';
 import { formatRelativeTime } from '@/lib/format';
+import { useLiveSubscription } from '@/lib/live-updates';
 import { StatusDot } from '@/components/ui/status-dot';
 import { CursorPagination } from '@/components/ui/cursor-pagination';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -61,6 +62,12 @@ export function LLMObservabilityPage() {
   const search = useSearch({ from: '/llm' });
   const navigate = useNavigate();
   const [timeWindow, setTimeWindow] = useState<(typeof TIME_WINDOW_OPTIONS)[number]['value']>('all');
+  useLiveSubscription({
+    topics: ['llm', 'prompt-versions', 'jobs'],
+    queryKeys: [['llm-runs'], ['prompt-versions'], ['jobs']],
+    throttleMs: 15_000,
+    fallbackIntervalMs: 15_000,
+  });
 
   const filters = {
     prompt_role: search.prompt_role ?? '',

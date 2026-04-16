@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/Hrishnugg/AutoLab/internal/live"
 )
 
 type CreateAuditEventParams struct {
@@ -239,6 +241,29 @@ func (s *Store) CreateAuditEvent(ctx context.Context, params CreateAuditEventPar
 		return AuditEvent{}, fmt.Errorf("create audit event: %w", err)
 	}
 
+	refs := make([]live.Ref, 0, 1)
+	if event.TargetKind == live.RefJob && event.TargetID != nil && strings.TrimSpace(*event.TargetID) != "" {
+		refs = append(refs, live.Ref{Kind: live.RefJob, ID: strings.TrimSpace(*event.TargetID)})
+	}
+	switch event.TargetKind {
+	case "proposal":
+		if event.TargetID != nil && strings.TrimSpace(*event.TargetID) != "" {
+			refs = append(refs, live.Ref{Kind: live.RefProposal, ID: strings.TrimSpace(*event.TargetID)})
+		}
+	case "thread":
+		if event.TargetID != nil && strings.TrimSpace(*event.TargetID) != "" {
+			refs = append(refs, live.Ref{Kind: live.RefThread, ID: strings.TrimSpace(*event.TargetID)})
+		}
+	case "experiment":
+		if event.TargetID != nil && strings.TrimSpace(*event.TargetID) != "" {
+			refs = append(refs, live.Ref{Kind: live.RefExperiment, ID: strings.TrimSpace(*event.TargetID)})
+		}
+	case "manifest":
+		if event.TargetID != nil && strings.TrimSpace(*event.TargetID) != "" {
+			refs = append(refs, live.Ref{Kind: live.RefManifest, ID: strings.TrimSpace(*event.TargetID)})
+		}
+	}
+	s.publishLiveUpdate("audit_event_created", []string{live.TopicAudit, live.TopicControlPlane}, refs...)
 	return event, nil
 }
 

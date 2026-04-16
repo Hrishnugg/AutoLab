@@ -10,10 +10,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Hrishnugg/AutoLab/internal/live"
 )
 
 type Store struct {
-	db *pgxpool.Pool
+	db   *pgxpool.Pool
+	live *live.Broker
 }
 
 var ErrResearchItemNotFound = errors.New("research item not found")
@@ -807,6 +810,7 @@ func (s *Store) UpsertArtifact(ctx context.Context, params UpsertArtifactParams)
 		return fmt.Errorf("upsert artifact: %w", err)
 	}
 
+	s.publishLiveUpdate("artifact_updated", artifactLiveTopics(params.OwnerKind), artifactLiveRefs(params.OwnerKind, params.OwnerID)...)
 	return nil
 }
 
@@ -921,6 +925,7 @@ func (s *Store) EnsurePromptVersion(ctx context.Context, params EnsurePromptVers
 		return PromptVersion{}, fmt.Errorf("ensure prompt version: %w", err)
 	}
 
+	s.publishLiveUpdate("prompt_version_updated", []string{live.TopicPromptVersion, live.TopicLLM})
 	return version, nil
 }
 
@@ -966,6 +971,11 @@ func (s *Store) CreateLLMRun(ctx context.Context, params CreateLLMRunParams) (st
 		return "", fmt.Errorf("create llm run: %w", err)
 	}
 
+	refs := make([]live.Ref, 0, 1)
+	if params.WorkflowRunID != nil && strings.TrimSpace(*params.WorkflowRunID) != "" {
+		refs = append(refs, live.Ref{Kind: live.RefJob, ID: strings.TrimSpace(*params.WorkflowRunID)})
+	}
+	s.publishLiveUpdate("llm_run_persisted", []string{live.TopicLLM}, refs...)
 	return llmRunID, nil
 }
 
@@ -1024,6 +1034,9 @@ func (s *Store) UpsertTasteScore(ctx context.Context, params UpsertTasteScorePar
 		return fmt.Errorf("upsert taste score: %w", err)
 	}
 
+	topics := []string{live.TopicTaste}
+	topics = append(topics, topicForTargetKind(params.TargetKind)...)
+	s.publishLiveUpdate("taste_score_updated", topics, targetLiveRefs(params.TargetKind, &params.TargetID)...)
 	return nil
 }
 
@@ -1313,6 +1326,7 @@ func (s *Store) UpsertScoutFinding(ctx context.Context, params UpsertScoutFindin
 		return fmt.Errorf("upsert scout finding: %w", err)
 	}
 
+	s.publishLiveUpdate("scout_finding_updated", []string{live.TopicResearch, live.TopicDiscovery, live.TopicControlPlane})
 	return nil
 }
 
@@ -1863,6 +1877,7 @@ func (s *Store) UpsertProposalReview(ctx context.Context, params UpsertProposalR
 		return fmt.Errorf("upsert proposal review: %w", err)
 	}
 
+	s.publishLiveUpdate("proposal_review_updated", []string{live.TopicProposals, live.TopicCouncil, live.TopicControlPlane}, live.Ref{Kind: live.RefProposal, ID: strings.TrimSpace(params.ProposalID)})
 	return nil
 }
 
@@ -1885,6 +1900,7 @@ func (s *Store) UpdateProposalStatus(ctx context.Context, proposalID, status str
 		return fmt.Errorf("update proposal status: %w", err)
 	}
 
+	s.publishLiveUpdate("proposal_status_changed", []string{live.TopicProposals, live.TopicCouncil, live.TopicControlPlane}, live.Ref{Kind: live.RefProposal, ID: strings.TrimSpace(proposalID)})
 	return nil
 }
 
@@ -2153,6 +2169,15 @@ func (s *Store) EnsureExperiment(ctx context.Context, params EnsureExperimentPar
 		return Experiment{}, false, err
 	}
 
+	if created {
+		s.publishLiveUpdate(
+			"experiment_created",
+			[]string{live.TopicExperiments, live.TopicProposals, live.TopicThreads, live.TopicControlPlane},
+			live.Ref{Kind: live.RefExperiment, ID: strings.TrimSpace(experiment.ID)},
+			live.Ref{Kind: live.RefProposal, ID: strings.TrimSpace(experiment.ProposalID)},
+			live.Ref{Kind: live.RefThread, ID: strings.TrimSpace(experiment.ThreadID)},
+		)
+	}
 	return experiment, created, nil
 }
 
@@ -2233,6 +2258,7 @@ func (s *Store) CreateExperimentRun(ctx context.Context, params CreateExperiment
 		return ExperimentRun{}, fmt.Errorf("create experiment run: %w", err)
 	}
 
+	s.publishLiveUpdate("experiment_run_created", []string{live.TopicExperiments, live.TopicControlPlane}, live.Ref{Kind: live.RefExperiment, ID: strings.TrimSpace(run.ExperimentID)})
 	return run, nil
 }
 
@@ -2290,6 +2316,7 @@ func (s *Store) UpdateExperimentRunLaunch(ctx context.Context, params UpdateExpe
 		return err
 	}
 
+	s.publishLiveUpdate("experiment_run_launched", []string{live.TopicExperiments, live.TopicControlPlane}, live.Ref{Kind: live.RefExperiment, ID: strings.TrimSpace(params.ExperimentID)})
 	return nil
 }
 
@@ -2396,6 +2423,7 @@ func (s *Store) ApplyExperimentRunSync(ctx context.Context, params ApplyExperime
 		return err
 	}
 
+	s.publishLiveUpdate("experiment_run_synced", []string{live.TopicExperiments, live.TopicControlPlane}, live.Ref{Kind: live.RefExperiment, ID: strings.TrimSpace(params.ExperimentID)})
 	return nil
 }
 
@@ -2555,6 +2583,14 @@ func (s *Store) InsertDiscoveryEntry(ctx context.Context, params InsertDiscovery
 		return fmt.Errorf("insert discovery entry: %w", err)
 	}
 
+	refs := make([]live.Ref, 0, 2)
+	if params.ThreadID != nil && strings.TrimSpace(*params.ThreadID) != "" {
+		refs = append(refs, live.Ref{Kind: live.RefThread, ID: strings.TrimSpace(*params.ThreadID)})
+	}
+	if params.ProposalID != nil && strings.TrimSpace(*params.ProposalID) != "" {
+		refs = append(refs, live.Ref{Kind: live.RefProposal, ID: strings.TrimSpace(*params.ProposalID)})
+	}
+	s.publishLiveUpdate("discovery_entry_created", []string{live.TopicDiscovery, live.TopicResearch, live.TopicControlPlane}, refs...)
 	return nil
 }
 
@@ -3025,7 +3061,7 @@ func (s *Store) ReplaceMemoryChunks(ctx context.Context, sourceDocumentID, resea
 		return fmt.Errorf("database not configured")
 	}
 
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	if err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
 			DELETE FROM memory_chunks
 			WHERE source_document_id = $1::uuid
@@ -3058,7 +3094,12 @@ func (s *Store) ReplaceMemoryChunks(ctx context.Context, sourceDocumentID, resea
 		}
 
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+
+	s.publishLiveUpdate("memory_chunks_replaced", []string{live.TopicMemory, live.TopicResearch})
+	return nil
 }
 
 func (s *Store) SearchMemoryChunks(ctx context.Context, vectorLiteral string, limit int) ([]MemorySearchHit, error) {
@@ -3317,6 +3358,7 @@ func (s *Store) CreateManifest(ctx context.Context, params CreateManifestParams)
 		return Manifest{}, err
 	}
 
+	s.publishLiveUpdate("manifest_published", []string{live.TopicManifests, live.TopicControlPlane}, manifestLiveRefs(manifest)...)
 	return manifest, nil
 }
 

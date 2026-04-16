@@ -1,7 +1,9 @@
 import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { deleteApi, fetchApi, postApi, putApi } from '@/lib/api-client';
+import { LiveBadge } from '@/components/ui/live-badge';
 import { formatRelativeTime } from '@/lib/format';
+import { useLiveSubscription } from '@/lib/live-updates';
 import { EmptyState } from '@/components/ui/empty-state';
 import type { ControlPlaneOverview } from '@/types/overview';
 import type { ThreadListItem } from '@/types/entities';
@@ -43,6 +45,18 @@ function formatCents(cents: number): string {
 
 export function StrategicCouncilPage() {
   const queryClient = useQueryClient();
+  useLiveSubscription({
+    topics: ['council', 'allocations', 'threads', 'jobs', 'audit', 'control-plane'],
+    queryKeys: [
+      ['control-plane', 'overview'],
+      ['allocations'],
+      ['strategic-council'],
+      ['threads'],
+      ['jobs'],
+      ['audit'],
+    ],
+    fallbackIntervalMs: 30_000,
+  });
   const [editorThreadId, setEditorThreadId] = useState<string | null>(null);
   const [draft, setDraft] = useState<AllocationOverrideDraft | null>(null);
   const [actionState, setActionState] = useState<string | null>(null);
@@ -52,7 +66,6 @@ export function StrategicCouncilPage() {
   const { data: overviewData } = useQuery({
     queryKey: ['control-plane', 'overview'],
     queryFn: () => fetchApi<{ overview: ControlPlaneOverview }>('/api/v1/control-plane/overview'),
-    refetchInterval: 30_000,
   });
 
   const { data: policyData } = useQuery({
@@ -232,9 +245,12 @@ export function StrategicCouncilPage() {
         <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-2">
           Portfolio Governance
         </p>
-        <h1 className="font-editorial text-[44px] font-light leading-tight text-text-primary mb-2">
-          Strategic Council
-        </h1>
+        <div className="mb-2 flex flex-wrap items-center gap-3">
+          <h1 className="font-editorial text-[44px] font-light leading-tight text-text-primary">
+            Strategic Council
+          </h1>
+          <LiveBadge compact />
+        </div>
         <p className="font-body text-sm text-text-secondary">
           Multi-axis portfolio reviews, thread allocation decisions, and resource policy governance.
         </p>

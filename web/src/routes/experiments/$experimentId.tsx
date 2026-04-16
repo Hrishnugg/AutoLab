@@ -2,7 +2,9 @@ import { Link, useParams } from '@tanstack/react-router';
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { fetchApi, postApi } from '@/lib/api-client';
+import { LiveBadge } from '@/components/ui/live-badge';
 import { truncateId } from '@/lib/format';
+import { useLiveSubscription } from '@/lib/live-updates';
 import { getRunCircleClass, STATUS_BG, formatCents } from './experiments-constants';
 import type { ExperimentDetail } from '@/types/experiments';
 
@@ -89,13 +91,23 @@ export function ExperimentDetailPage() {
     queryKey: ['experiments', 'detail', experimentId],
     queryFn: () =>
       fetchApi<{ experiment: ExperimentDetail }>(`/api/v1/experiments/${experimentId}`),
-    refetchInterval: (query) => {
-      const status = query.state.data?.experiment.status;
-      return status === 'running' || status === 'pending' ? 5000 : false;
-    },
+  });
+  const experiment = data?.experiment;
+  useLiveSubscription({
+    topics: ['experiments', 'proposals', 'threads', 'artifacts', 'audit'],
+    refs: [{ kind: 'experiment', id: experimentId }],
+    queryKeys: [
+      ['experiments'],
+      ['experiments', 'detail', experimentId],
+      ['proposals'],
+      ['threads'],
+      ['artifacts'],
+      ['audit'],
+    ],
+    fallbackIntervalMs: experiment && ACTIVE_RUN_STATUSES.has(experiment.status) ? 5000 : false,
   });
 
-  const exp = data?.experiment;
+  const exp = experiment;
   const { data: proposalData } = useQuery({
     queryKey: ['proposals', 'detail', exp?.proposal_id, 'experiment-header'],
     queryFn: () => fetchApi<{ proposal: { proposal: { title: string; summary?: string } } }>(`/api/v1/proposals/${exp!.proposal_id}`),
@@ -201,6 +213,7 @@ export function ExperimentDetailPage() {
             {exp.status.charAt(0).toUpperCase() + exp.status.slice(1)}
           </span>
           <span className="font-data text-xs text-text-muted">EXP-{truncateId(exp.id)}</span>
+          <LiveBadge compact />
         </div>
 
         <h1 className="font-editorial text-[42px] font-light leading-[1.04] tracking-[-0.02em] text-text-primary mb-3 max-w-[1180px] text-balance">

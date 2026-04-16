@@ -1,7 +1,9 @@
 import { Link, useParams } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import { fetchApi } from '@/lib/api-client';
+import { LiveBadge } from '@/components/ui/live-badge';
 import { formatRelativeTime, truncateId } from '@/lib/format';
+import { useLiveSubscription } from '@/lib/live-updates';
 import { getKindPillClass, formatBytes } from './artifacts-constants';
 import type { ArtifactRecord } from '@/types/artifacts';
 
@@ -17,6 +19,12 @@ function isPreviewableContentType(contentType: string): boolean {
 
 export function ArtifactDetailPage() {
   const { artifactId } = useParams({ from: '/artifacts/$artifactId' });
+  useLiveSubscription({
+    topics: ['artifacts'],
+    refs: [{ kind: 'artifact', id: artifactId }],
+    queryKeys: [['artifacts'], ['artifacts', 'detail', artifactId], ['artifacts', 'preview', artifactId]],
+    fallbackIntervalMs: 15_000,
+  });
 
   const { data, isLoading, isError } = useQuery({
     queryKey: ['artifacts', 'detail', artifactId],
@@ -80,6 +88,7 @@ export function ArtifactDetailPage() {
           {a.artifact_kind}
         </span>
         <span className="font-data text-[10px] text-text-muted">{truncateId(a.id)}</span>
+        <LiveBadge compact />
       </div>
 
       {/* Header */}

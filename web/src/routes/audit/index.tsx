@@ -2,7 +2,9 @@ import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { useCallback } from 'react';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { fetchApi } from '@/lib/api-client';
+import { LiveBadge } from '@/components/ui/live-badge';
 import { formatRelativeTime } from '@/lib/format';
+import { useLiveSubscription } from '@/lib/live-updates';
 import { CursorPagination } from '@/components/ui/cursor-pagination';
 import {
   ACTOR_KIND_OPTIONS,
@@ -24,6 +26,11 @@ const EXTENDED_EVENT_OPTIONS = EVENT_TYPE_OPTIONS.filter((option) =>
 export function AuditPage() {
   const search = useSearch({ from: '/audit' });
   const navigate = useNavigate();
+  useLiveSubscription({
+    topics: ['audit'],
+    queryKeys: [['audit']],
+    fallbackIntervalMs: 15_000,
+  });
 
   const filters = {
     actor_kind: search.actor_kind ?? '',
@@ -73,11 +80,12 @@ export function AuditPage() {
         <p className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-2">
           Audit
         </p>
-        <div className="flex items-baseline gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <h1 className="font-editorial tabular-nums text-[56px] font-light leading-none text-text-primary text-balance">
             {items.length.toLocaleString()}
           </h1>
           <span className="font-body text-sm text-text-secondary">events recorded</span>
+          <LiveBadge compact />
         </div>
       </div>
 

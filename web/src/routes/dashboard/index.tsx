@@ -1,7 +1,9 @@
 import { useNavigate } from '@tanstack/react-router';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { fetchApi } from '@/lib/api-client';
+import { LiveBadge } from '@/components/ui/live-badge';
 import { formatRelativeTime } from '@/lib/format';
+import { useLiveSubscription } from '@/lib/live-updates';
 import { StatusDot } from '@/components/ui/status-dot';
 import type { ControlPlaneOverview } from '@/types/overview';
 import type { ExperimentDetail, ExperimentListItem, ExperimentRun } from '@/types/experiments';
@@ -28,11 +30,15 @@ interface ThreadBadgeResponse {
 
 export function PipelineDashboardPage() {
   const navigate = useNavigate();
+  const live = useLiveSubscription({
+    topics: ['control-plane', 'experiments', 'reports', 'threads'],
+    queryKeys: [['control-plane', 'overview'], ['experiments'], ['reports'], ['threads', 'detail']],
+    fallbackIntervalMs: 30_000,
+  });
 
   const { data: overviewData } = useQuery({
     queryKey: ['control-plane', 'overview'],
     queryFn: () => fetchApi<{ overview: ControlPlaneOverview }>('/api/v1/control-plane/overview'),
-    refetchInterval: 30_000,
   });
 
   const { data: experimentsData } = useQuery({
@@ -136,9 +142,12 @@ export function PipelineDashboardPage() {
 
       <div className="relative z-10 mb-9 pt-4 flex flex-col gap-6 xl:flex-row xl:items-end xl:justify-between">
         <div className="max-w-[700px]">
-          <span className="mb-4 inline-flex items-center rounded-full bg-coral/85 px-5 py-2 font-body text-xs font-medium tracking-[0.02em] text-white">
-            Pipeline Control
-          </span>
+          <div className="mb-4 flex items-center gap-3">
+            <span className="inline-flex items-center rounded-full bg-coral/85 px-5 py-2 font-body text-xs font-medium tracking-[0.02em] text-white">
+              Pipeline Control
+            </span>
+            <LiveBadge compact={!live.isLive} />
+          </div>
           <h1 className="mb-3 font-editorial text-[48px] font-light leading-[1.08] text-text-primary">
             Research Pipeline
           </h1>

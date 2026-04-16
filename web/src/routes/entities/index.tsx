@@ -3,6 +3,7 @@ import { useCallback, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { fetchApi } from '@/lib/api-client';
 import { formatRelativeTime, truncateId } from '@/lib/format';
+import { useLiveSubscription } from '@/lib/live-updates';
 import { StatusDot } from '@/components/ui/status-dot';
 import { EmptyState } from '@/components/ui/empty-state';
 import type { ThreadListItem, ProposalListItem, ReportListItem } from '@/types/entities';
@@ -56,6 +57,12 @@ export function EntityListsPage() {
   const search = useSearch({ from: '/entities' });
   const navigate = useNavigate();
   const tab = (search.tab as EntityTab) || 'threads';
+  useLiveSubscription({
+    topics: ['threads', 'proposals', 'experiments', 'reports'],
+    queryKeys: [['threads'], ['proposals'], ['experiments'], ['reports']],
+    throttleMs: 15_000,
+    fallbackIntervalMs: 15_000,
+  });
 
   const { data: threadsData, isLoading: threadsLoading } = useQuery({
     queryKey: ['threads', 'list'],

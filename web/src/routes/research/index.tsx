@@ -2,7 +2,9 @@ import { useNavigate, useSearch } from '@tanstack/react-router';
 import { useCallback } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { fetchApi } from '@/lib/api-client';
+import { LiveBadge } from '@/components/ui/live-badge';
 import { EmptyState } from '@/components/ui/empty-state';
+import { useLiveSubscription } from '@/lib/live-updates';
 import { formatSourceLabel, getRecPillClass, getSourcePillClass } from './research-constants';
 import type { ResearchItem } from '@/types/research';
 
@@ -38,6 +40,11 @@ function normalizePercent(value: number | null | undefined): number {
 export function ResearchPage() {
   const search = useSearch({ from: '/research' });
   const navigate = useNavigate();
+  useLiveSubscription({
+    topics: ['research', 'artifacts'],
+    queryKeys: [['research'], ['artifacts']],
+    fallbackIntervalMs: 30_000,
+  });
 
   const filters = {
     source: search.source ?? '',
@@ -72,7 +79,6 @@ export function ResearchPage() {
         ...(filters.source && { source: filters.source }),
         ...(filters.status && { status: filters.status }),
       }),
-    refetchInterval: 30_000,
   });
 
   const items = data?.items ?? [];
@@ -111,12 +117,15 @@ export function ResearchPage() {
           </div>
         </div>
 
-        <div className="flex w-[220px] items-center gap-2 rounded-2xl border border-white/60 bg-white/45 px-4 py-[7px] backdrop-blur-lg">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="shrink-0 text-text-muted">
-            <circle cx="11" cy="11" r="8" />
-            <line x1="21" y1="21" x2="16.65" y2="16.65" />
-          </svg>
-          <span className="font-body text-sm text-text-muted">Search papers...</span>
+        <div className="flex items-center gap-3">
+          <div className="flex w-[220px] items-center gap-2 rounded-2xl border border-white/60 bg-white/45 px-4 py-[7px] backdrop-blur-lg">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="shrink-0 text-text-muted">
+              <circle cx="11" cy="11" r="8" />
+              <line x1="21" y1="21" x2="16.65" y2="16.65" />
+            </svg>
+            <span className="font-body text-sm text-text-muted">Search papers...</span>
+          </div>
+          <LiveBadge compact />
         </div>
       </div>
 

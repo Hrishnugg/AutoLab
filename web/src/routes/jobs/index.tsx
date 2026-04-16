@@ -2,7 +2,9 @@ import { useNavigate, useSearch } from '@tanstack/react-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { fetchApi, postApi } from '@/lib/api-client';
+import { LiveBadge } from '@/components/ui/live-badge';
 import { formatDuration, formatRelativeTime, truncateId } from '@/lib/format';
+import { useLiveSubscription } from '@/lib/live-updates';
 import { EmptyState } from '@/components/ui/empty-state';
 import { StatusDot } from '@/components/ui/status-dot';
 import type { CursorPage } from '@/types/common';
@@ -177,6 +179,11 @@ export function JobsPage() {
   const search = useSearch({ from: '/jobs' });
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const live = useLiveSubscription({
+    topics: ['jobs', 'audit'],
+    queryKeys: [['jobs'], ['audit']],
+    fallbackIntervalMs: 15_000,
+  });
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -208,7 +215,6 @@ export function JobsPage() {
     queryKey: ['jobs', 'summary'],
     queryFn: fetchJobSummary,
     staleTime: 60_000,
-    refetchInterval: 60_000,
   });
 
   const { data: recentJobsData, isLoading } = useQuery({
@@ -217,7 +223,6 @@ export function JobsPage() {
       fetchApi<CursorPage<WorkflowRunOperatorRecord>>('/api/v1/jobs', {
         limit: 120,
       }),
-    refetchInterval: 15_000,
   });
 
   const allJobs = recentJobsData?.items ?? [];
@@ -270,6 +275,9 @@ export function JobsPage() {
               {summary?.total.toLocaleString() ?? '0'}
             </h1>
             <span className="mb-2 font-body text-sm text-text-secondary">total jobs</span>
+            <span className="mb-2">
+              <LiveBadge compact={!live.isLive} />
+            </span>
           </div>
 
           <div className="flex items-end gap-8">

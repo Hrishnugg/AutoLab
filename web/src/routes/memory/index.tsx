@@ -2,6 +2,7 @@ import { useNavigate, useSearch } from '@tanstack/react-router';
 import { useState, useCallback } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { fetchApi } from '@/lib/api-client';
+import { useLiveSubscription } from '@/lib/live-updates';
 import type { SearchResult, MemorySearchHit, ReportSearchHit } from '@/types/memory';
 
 const SUGGESTED_QUERIES = [
@@ -14,6 +15,13 @@ export function MemorySearchPage() {
   const search = useSearch({ from: '/memory' });
   const navigate = useNavigate();
   const queryParam = search.q ?? '';
+  useLiveSubscription({
+    topics: ['memory', 'research', 'artifacts', 'manifests'],
+    queryKeys: [['memory'], ['research'], ['artifacts'], ['manifests']],
+    enabled: Boolean(queryParam),
+    throttleMs: 15_000,
+    fallbackIntervalMs: false,
+  });
 
   const [inputValue, setInputValue] = useState(queryParam);
 

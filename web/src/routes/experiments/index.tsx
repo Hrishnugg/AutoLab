@@ -2,7 +2,9 @@ import { useNavigate, useSearch } from '@tanstack/react-router';
 import { useCallback, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { fetchApi } from '@/lib/api-client';
+import { LiveBadge } from '@/components/ui/live-badge';
 import { formatRelativeTime, truncateId } from '@/lib/format';
+import { useLiveSubscription } from '@/lib/live-updates';
 import { FilterPillGroup } from '@/components/ui/filter-bar';
 import { StatusDot } from '@/components/ui/status-dot';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -21,6 +23,11 @@ function formatStatusLabel(value: string): string {
 export function ExperimentsPage() {
   const search = useSearch({ from: '/experiments' });
   const navigate = useNavigate();
+  useLiveSubscription({
+    topics: ['experiments'],
+    queryKeys: [['experiments']],
+    fallbackIntervalMs: 15_000,
+  });
 
   const filters = {
     status: search.status ?? '',
@@ -74,11 +81,12 @@ export function ExperimentsPage() {
         </p>
         <div className="flex flex-wrap items-end gap-6">
           <div>
-            <div className="flex items-baseline gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <h1 className="font-editorial text-[56px] font-light leading-none text-text-primary">
                 {items.length.toLocaleString()}
               </h1>
               <span className="font-body text-sm text-text-secondary">experiments tracked</span>
+              <LiveBadge compact />
             </div>
             <p className="font-body text-sm text-text-secondary mt-2 max-w-[620px] leading-relaxed">
               Provider-backed experiment runs, reruns, and postmortem outcomes across the current lab portfolio.
