@@ -170,7 +170,7 @@ export function ProposalReviewPage() {
 
   const { data: reviewsData } = useQuery({
     queryKey: ['proposal-reviews', proposalId],
-    queryFn: () => fetchApi<{ items: ProposalReview[] }>('/api/v1/proposal-reviews', { proposal_id: proposalId }),
+    queryFn: () => fetchApi<{ items: ProposalReview[] }>('/api/v1/proposal-reviews', { proposal_id: proposalId, limit: 12 }),
     enabled: !!proposalId,
   });
 

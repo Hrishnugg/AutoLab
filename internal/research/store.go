@@ -298,6 +298,11 @@ type ProposalReview struct {
 	CreatedAt      time.Time `json:"created_at"`
 }
 
+type ListProposalReviewsParams struct {
+	Limit      int
+	ProposalID string
+}
+
 type EngineerDispatchCandidate struct {
 	ProposalID          string
 	ThreadID            string
@@ -1905,9 +1910,12 @@ func (s *Store) UpdateProposalStatus(ctx context.Context, proposalID, status str
 	return nil
 }
 
-func (s *Store) ListProposalReviews(ctx context.Context, limit int) ([]ProposalReview, error) {
+func (s *Store) ListProposalReviews(ctx context.Context, params ListProposalReviewsParams) ([]ProposalReview, error) {
 	if s.db == nil {
 		return nil, fmt.Errorf("database not configured")
+	}
+	if params.Limit <= 0 {
+		params.Limit = 20
 	}
 
 	rows, err := s.db.Query(ctx, `
@@ -1921,9 +1929,10 @@ func (s *Store) ListProposalReviews(ctx context.Context, limit int) ([]ProposalR
 			recommendation,
 			created_at
 		FROM proposal_reviews
+		WHERE ($1 = '' OR proposal_id = $1::uuid)
 		ORDER BY created_at DESC
-		LIMIT $1
-	`, limit)
+		LIMIT $2
+	`, strings.TrimSpace(params.ProposalID), params.Limit)
 	if err != nil {
 		return nil, fmt.Errorf("list proposal reviews: %w", err)
 	}

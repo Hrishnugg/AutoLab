@@ -1204,7 +1204,10 @@ func (h *Handler) ListProposalReviews(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	items, err := h.research.ListProposalReviews(r.Context(), parseLimit(r))
+	items, err := h.research.ListProposalReviews(r.Context(), research.ListProposalReviewsParams{
+		Limit:      parseLimit(r),
+		ProposalID: strings.TrimSpace(r.URL.Query().Get("proposal_id")),
+	})
 	if err != nil {
 		h.serverError(w, err)
 		return
