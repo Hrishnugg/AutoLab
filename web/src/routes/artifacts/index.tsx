@@ -156,13 +156,18 @@ export function ArtifactsPage() {
                 <HeaderCell align="right">CREATED</HeaderCell>
               </div>
 
-              {items.map((artifact) => (
+              {items.map((artifact) => {
+                const goToArtifact = () => navigate({ to: '/artifacts/$artifactId', params: { artifactId: artifact.id } });
+                return (
                 <div
                   key={artifact.id}
-                  onClick={() => navigate({ to: '/artifacts/$artifactId', params: { artifactId: artifact.id } })}
+                  role="button"
+                  aria-label={`Open ${artifact.artifact_kind} artifact`}
+                  onClick={goToArtifact}
                   onKeyDown={(event) => {
-                    if (event.key === 'Enter') {
-                      navigate({ to: '/artifacts/$artifactId', params: { artifactId: artifact.id } });
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      goToArtifact();
                     }
                   }}
                   tabIndex={0}
@@ -189,7 +194,8 @@ export function ArtifactsPage() {
                     {formatRelativeTime(artifact.created_at)}
                   </span>
                 </div>
-              ))}
+                );
+              })}
             </>
           )}
         </div>

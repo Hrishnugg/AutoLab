@@ -337,13 +337,18 @@ export function JobsPage() {
                 <HeaderCell align="right">TIME</HeaderCell>
               </div>
 
-              {items.map((job) => (
+              {items.map((job) => {
+                const goToJob = () => navigate({ to: '/jobs/$jobId', params: { jobId: job.id } });
+                return (
                 <div
                   key={job.id}
-                  onClick={() => navigate({ to: '/jobs/$jobId', params: { jobId: job.id } })}
+                  role="button"
+                  aria-label={`Open job ${job.workflow_kind}`}
+                  onClick={goToJob}
                   onKeyDown={(event) => {
-                    if (event.key === 'Enter') {
-                      navigate({ to: '/jobs/$jobId', params: { jobId: job.id } });
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      goToJob();
                     }
                   }}
                   tabIndex={0}
@@ -371,7 +376,8 @@ export function JobsPage() {
                     {formatRelativeTime(job.scheduled_for)}
                   </span>
                 </div>
-              ))}
+                );
+              })}
             </>
           )}
         </div>

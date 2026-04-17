@@ -1,5 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { formatApiError } from '@/lib/format';
 import { reportClientError } from '@/lib/telemetry';
 
 interface Props {
@@ -73,7 +74,7 @@ function DefaultErrorFallback({ error, onReset }: { error: Error; onReset: () =>
           This screen hit an unexpected error.
         </h2>
         <p className="font-body text-sm text-text-secondary mb-6">
-          {error.message || 'An unknown error occurred while rendering this page.'}
+          {formatApiError(error, 'An unknown error occurred while rendering this page.')}
         </p>
         <div className="flex items-center gap-3">
           <button

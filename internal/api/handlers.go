@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -208,9 +209,9 @@ func (h *Handler) Index(w http.ResponseWriter, r *http.Request) {
 // client's perspective.
 func (h *Handler) RecordClientError(w http.ResponseWriter, r *http.Request) {
 	var payload struct {
-		Type           string `json:"type"`
-		Route          string `json:"route"`
-		Error          struct {
+		Type  string `json:"type"`
+		Route string `json:"route"`
+		Error struct {
 			Name    string `json:"name"`
 			Message string `json:"message"`
 			Stack   string `json:"stack,omitempty"`
@@ -229,12 +230,43 @@ func (h *Handler) RecordClientError(w http.ResponseWriter, r *http.Request) {
 	h.logger.Error("client error reported",
 		"route", payload.Route,
 		"error_name", payload.Error.Name,
-		"error_message", payload.Error.Message,
+		"error_message", redactSecrets(payload.Error.Message),
+		"error_stack", redactSecrets(payload.Error.Stack),
 		"user_agent", payload.UserAgent,
 		"at", payload.At,
-		"component_stack", payload.ComponentStack,
+		"component_stack", redactSecrets(payload.ComponentStack),
 	)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// redactSecrets scrubs obvious credential patterns before log emission so
+// frontend telemetry can't leak tokens or API keys that slipped into an
+// error message or stack trace. Coverage is deliberately broad, not
+// exhaustive — callers should keep adding patterns as new leakage paths
+// surface.
+var secretRedactPatterns = []*regexp.Regexp{
+	// Authorization: Bearer <jwt>. Pattern first so the bearer token is
+	// redacted in full, not just the "Authorization: Bearer" prefix.
+	regexp.MustCompile(`(?i)authorization\s*[:=]\s*bearer\s+[A-Za-z0-9\-._~+/=]+`),
+	// Bearer headers that appear on their own.
+	regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9\-._~+/=]{12,}`),
+	// Quoted-value assignments: `password="..."` or `api_key="..."`.
+	regexp.MustCompile(`(?i)(authorization|api[_-]?key|password|secret|token)\s*[:=]\s*"[^"]*"`),
+	// Typed-value assignments (unquoted): `token=...`, `api_key: ...`.
+	regexp.MustCompile(`(?i)(authorization|api[_-]?key|password|secret|token)\s*[:=]\s*[^\s&"',;)]+`),
+	// Our own dev-token prefix (defence in depth if it ever lands in a message).
+	regexp.MustCompile(`dev-operator-token-[A-Za-z0-9]{8,}`),
+}
+
+func redactSecrets(input string) string {
+	if input == "" {
+		return input
+	}
+	out := input
+	for _, re := range secretRedactPatterns {
+		out = re.ReplaceAllString(out, "[REDACTED]")
+	}
+	return out
 }
 
 // overviewCacheInvalidateTopics lists the broker topics whose events should
@@ -2690,12 +2722,17 @@ func (h *Handler) ApproveProposal(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if h.jobs != nil {
-			_, _ = h.jobs.SubmitPersisted(r.Context(), "strategic_council", strategic.RunRequest{
+			if _, err := h.jobs.SubmitPersisted(r.Context(), "strategic_council", strategic.RunRequest{
 				SessionKind: "thread_review",
 				ThreadID:    threadID,
 				TriggerKind: "human_override",
 				Limit:       1,
-			})
+			}); err != nil {
+				h.logger.Error("proposal.approved: strategic_council job submission failed (approval persisted)",
+					"proposal_id", proposalID,
+					"thread_id", threadID,
+					"error", err)
+			}
 		}
 	}
 	if err := h.recordAuditEvent(r.Context(), research.CreateAuditEventParams{
@@ -2903,10 +2940,14 @@ func (h *Handler) UpdateAllocationPolicy(w http.ResponseWriter, r *http.Request)
 	}
 
 	if h.jobs != nil {
-		_, _ = h.jobs.SubmitPersisted(r.Context(), "strategic_council", strategic.RunRequest{
+		if _, err := h.jobs.SubmitPersisted(r.Context(), "strategic_council", strategic.RunRequest{
 			SessionKind: "portfolio_review",
 			TriggerKind: "human_override",
-		})
+		}); err != nil {
+			h.logger.Error("allocation_policy.updated: strategic_council job submission failed (policy persisted)",
+				"policy_id", policy.ID,
+				"error", err)
+		}
 	}
 	targetID := policy.ID
 	if err := h.recordAuditEvent(r.Context(), research.CreateAuditEventParams{

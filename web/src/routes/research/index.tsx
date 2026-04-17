@@ -187,7 +187,7 @@ function ResearchItemCard({ item }: { item: ResearchItem }) {
       </div>
 
       <div className="w-[200px] shrink-0 rounded-xl bg-white/35 px-[14px] py-[14px]">
-        <p className="mb-2 font-body text-[9px] font-medium uppercase tracking-[0.04em] text-[#7A7A7A]">
+        <p className="mb-2 font-body text-[9px] font-medium uppercase tracking-[0.04em] text-text-subtle">
           Scout Scores
         </p>
         <div className="space-y-1.5">

@@ -1,0 +1,1 @@
+DROP INDEX IF EXISTS idx_reports_active_experiment_unique;

@@ -14,41 +14,41 @@ import (
 )
 
 type TasteBacktestRun struct {
-	ID              string          `json:"id"`
-	WorkflowRunID   *string         `json:"workflow_run_id,omitempty"`
-	VersionID       string          `json:"version_id"`
-	VersionName     string          `json:"version_name"`
-	Source          string          `json:"source"`
-	TopicShardsJSON json.RawMessage `json:"topic_shards"`
-	FromDate        *time.Time      `json:"from_date,omitempty"`
-	ToDate          *time.Time      `json:"to_date,omitempty"`
-	SampleLimit     int             `json:"sample_limit"`
-	Status          string          `json:"status"`
-	SummaryMetrics  json.RawMessage `json:"summary_metrics"`
-	ReportMarkdownURI string        `json:"report_markdown_uri"`
-	ReportJSONURI   string          `json:"report_json_uri"`
-	Error           string          `json:"error"`
-	CreatedAt       time.Time       `json:"created_at"`
-	FinishedAt      *time.Time      `json:"finished_at,omitempty"`
+	ID                string          `json:"id"`
+	WorkflowRunID     *string         `json:"workflow_run_id,omitempty"`
+	VersionID         string          `json:"version_id"`
+	VersionName       string          `json:"version_name"`
+	Source            string          `json:"source"`
+	TopicShardsJSON   json.RawMessage `json:"topic_shards"`
+	FromDate          *time.Time      `json:"from_date,omitempty"`
+	ToDate            *time.Time      `json:"to_date,omitempty"`
+	SampleLimit       int             `json:"sample_limit"`
+	Status            string          `json:"status"`
+	SummaryMetrics    json.RawMessage `json:"summary_metrics"`
+	ReportMarkdownURI string          `json:"report_markdown_uri"`
+	ReportJSONURI     string          `json:"report_json_uri"`
+	Error             string          `json:"error"`
+	CreatedAt         time.Time       `json:"created_at"`
+	FinishedAt        *time.Time      `json:"finished_at,omitempty"`
 }
 
 type TasteBacktestExample struct {
-	ID                 string          `json:"id"`
-	BacktestRunID      string          `json:"backtest_run_id"`
-	Source             string          `json:"source"`
-	ExternalID         string          `json:"external_id"`
-	CanonicalKey       string          `json:"canonical_key"`
-	CanonicalURL       string          `json:"canonical_url"`
-	Title              string          `json:"title"`
-	TopicShard         string          `json:"topic_shard"`
-	PublishedAt        *time.Time      `json:"published_at,omitempty"`
-	InputSnapshotJSON  json.RawMessage `json:"input_snapshot"`
-	PredictedScoresJSON json.RawMessage `json:"predicted_scores"`
+	ID                     string          `json:"id"`
+	BacktestRunID          string          `json:"backtest_run_id"`
+	Source                 string          `json:"source"`
+	ExternalID             string          `json:"external_id"`
+	CanonicalKey           string          `json:"canonical_key"`
+	CanonicalURL           string          `json:"canonical_url"`
+	Title                  string          `json:"title"`
+	TopicShard             string          `json:"topic_shard"`
+	PublishedAt            *time.Time      `json:"published_at,omitempty"`
+	InputSnapshotJSON      json.RawMessage `json:"input_snapshot"`
+	PredictedScoresJSON    json.RawMessage `json:"predicted_scores"`
 	PredictedDirectionJSON json.RawMessage `json:"predicted_direction"`
-	OutcomeSnapshotJSON json.RawMessage `json:"outcome_snapshot"`
-	OutcomeScore       float64         `json:"outcome_score"`
-	Label              string          `json:"label"`
-	CreatedAt          time.Time       `json:"created_at"`
+	OutcomeSnapshotJSON    json.RawMessage `json:"outcome_snapshot"`
+	OutcomeScore           float64         `json:"outcome_score"`
+	Label                  string          `json:"label"`
+	CreatedAt              time.Time       `json:"created_at"`
 }
 
 type TasteMetricSnapshot struct {
@@ -63,30 +63,30 @@ type TasteMetricSnapshot struct {
 }
 
 type TasteConvergenceEvent struct {
-	ID                   string          `json:"id"`
-	ResearchItemID       string          `json:"research_item_id"`
-	VersionID            string          `json:"version_id"`
-	VersionName          string          `json:"version_name"`
-	DirectionKey         string          `json:"direction_key"`
-	LagDays              int             `json:"lag_days"`
-	SignalStrength       float64         `json:"signal_strength"`
+	ID                         string          `json:"id"`
+	ResearchItemID             string          `json:"research_item_id"`
+	VersionID                  string          `json:"version_id"`
+	VersionName                string          `json:"version_name"`
+	DirectionKey               string          `json:"direction_key"`
+	LagDays                    int             `json:"lag_days"`
+	SignalStrength             float64         `json:"signal_strength"`
 	MatchedResearchItemIDsJSON json.RawMessage `json:"matched_research_item_ids"`
-	EvidenceJSON         json.RawMessage `json:"evidence"`
-	CreatedAt            time.Time       `json:"created_at"`
+	EvidenceJSON               json.RawMessage `json:"evidence"`
+	CreatedAt                  time.Time       `json:"created_at"`
 }
 
 type TasteInternalConsistencyEvent struct {
-	ID           string          `json:"id"`
-	ResearchItemID string        `json:"research_item_id"`
-	ProposalID   *string         `json:"proposal_id,omitempty"`
-	ExperimentID *string         `json:"experiment_id,omitempty"`
-	ReportID     *string         `json:"report_id,omitempty"`
-	VersionID    string          `json:"version_id"`
-	VersionName  string          `json:"version_name"`
-	OutcomeScore float64         `json:"outcome_score"`
-	Label        string          `json:"label"`
-	EvidenceJSON json.RawMessage `json:"evidence"`
-	CreatedAt    time.Time       `json:"created_at"`
+	ID             string          `json:"id"`
+	ResearchItemID string          `json:"research_item_id"`
+	ProposalID     *string         `json:"proposal_id,omitempty"`
+	ExperimentID   *string         `json:"experiment_id,omitempty"`
+	ReportID       *string         `json:"report_id,omitempty"`
+	VersionID      string          `json:"version_id"`
+	VersionName    string          `json:"version_name"`
+	OutcomeScore   float64         `json:"outcome_score"`
+	Label          string          `json:"label"`
+	EvidenceJSON   json.RawMessage `json:"evidence"`
+	CreatedAt      time.Time       `json:"created_at"`
 }
 
 type CreateTasteBacktestRunParams struct {
@@ -101,29 +101,29 @@ type CreateTasteBacktestRunParams struct {
 }
 
 type CompleteTasteBacktestRunParams struct {
-	ID               string
-	Status           string
+	ID                 string
+	Status             string
 	SummaryMetricsJSON json.RawMessage
-	ReportMarkdownURI string
-	ReportJSONURI    string
-	Error            string
+	ReportMarkdownURI  string
+	ReportJSONURI      string
+	Error              string
 }
 
 type CreateTasteBacktestExampleParams struct {
-	BacktestRunID         string
-	Source                string
-	ExternalID            string
-	CanonicalKey          string
-	CanonicalURL          string
-	Title                 string
-	TopicShard            string
-	PublishedAt           *time.Time
-	InputSnapshotJSON     json.RawMessage
-	PredictedScoresJSON   json.RawMessage
+	BacktestRunID          string
+	Source                 string
+	ExternalID             string
+	CanonicalKey           string
+	CanonicalURL           string
+	Title                  string
+	TopicShard             string
+	PublishedAt            *time.Time
+	InputSnapshotJSON      json.RawMessage
+	PredictedScoresJSON    json.RawMessage
 	PredictedDirectionJSON json.RawMessage
-	OutcomeSnapshotJSON   json.RawMessage
-	OutcomeScore          float64
-	Label                 string
+	OutcomeSnapshotJSON    json.RawMessage
+	OutcomeScore           float64
+	Label                  string
 }
 
 type CreateTasteMetricSnapshotParams struct {
@@ -135,13 +135,13 @@ type CreateTasteMetricSnapshotParams struct {
 }
 
 type UpsertTasteConvergenceEventParams struct {
-	ResearchItemID            string
-	VersionID                 string
-	DirectionKey              string
-	LagDays                   int
-	SignalStrength            float64
+	ResearchItemID             string
+	VersionID                  string
+	DirectionKey               string
+	LagDays                    int
+	SignalStrength             float64
 	MatchedResearchItemIDsJSON json.RawMessage
-	EvidenceJSON              json.RawMessage
+	EvidenceJSON               json.RawMessage
 }
 
 type CreateTasteInternalConsistencyEventParams struct {
@@ -179,23 +179,23 @@ type ListTasteInternalConsistencyEventsParams struct {
 }
 
 type TasteConvergenceCandidate struct {
-	ResearchItemID string
-	VersionID      string
-	VersionName    string
-	Title          string
-	Summary        string
-	CanonicalURL   string
-	CanonicalKey   string
-	Domain         string
-	TopicShard     string
-	DirectionKey   string
+	ResearchItemID   string
+	VersionID        string
+	VersionName      string
+	Title            string
+	Summary          string
+	CanonicalURL     string
+	CanonicalKey     string
+	Domain           string
+	TopicShard       string
+	DirectionKey     string
 	DirectionSummary string
-	Tags           []string
-	FinalScore     float64
-	Confidence     float64
-	ScoredAt       time.Time
-	PublishedAt    *time.Time
-	CreatedAt      time.Time
+	Tags             []string
+	FinalScore       float64
+	Confidence       float64
+	ScoredAt         time.Time
+	PublishedAt      *time.Time
+	CreatedAt        time.Time
 }
 
 type TasteConvergenceMatchCandidate struct {

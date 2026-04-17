@@ -9,7 +9,10 @@ make run                  # go run ./cmd/lab via scripts/dev-backend.sh (loads .
 make build                # go build -o ./bin/lab ./cmd/lab
 make test                 # go test ./...
 make fmt                  # go fmt ./...
+make lint                 # go vet + gofmt diff (fails on unformatted files)
+make ci                   # full PR gate: fmt + lint + test + web-lint + web-test
 make tidy                 # go mod tidy
+make setup-dev            # bootstrap .env + web/.env.local with a matching admin token
 make db-up                # docker compose up -d postgres (pgvector:pg17 on :5432)
 make db-down              # docker compose down
 make migrate              # Apply all migrations/*.up.sql via psql or docker exec
@@ -17,6 +20,8 @@ make seed                 # Wipe + reload operator-visible tables with represent
 make smoke-live-planning  # End-to-end integration test (Python, needs running server)
 make web-dev              # cd web && npm run dev (Vite on :5173)
 make web-build            # cd web && npm run build
+make web-test             # cd web && npx vitest run
+make web-lint             # cd web && npm run lint
 ```
 
 Run a single test: `go test ./internal/scout/ -run TestScoutName -v`

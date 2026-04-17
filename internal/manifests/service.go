@@ -64,19 +64,19 @@ type ContextResult struct {
 }
 
 type ManifestPayload struct {
-	Scope          string                         `json:"scope"`
-	ScopeRef       map[string]string              `json:"scope_ref"`
-	LinkedEntities map[string]any                 `json:"linked_entities"`
-	StatusSnapshot map[string]any                 `json:"status_snapshot"`
-	SourceRefs     []research.ManifestSourceRef   `json:"source_refs"`
-	RetrievalSeeds []research.ManifestRetrievalSeed `json:"retrieval_seeds"`
-	Records        map[string]any                 `json:"records"`
-	Summary        string                         `json:"summary"`
-	KeyFacts       []string                       `json:"key_facts"`
-	Risks          []string                       `json:"risks"`
-	OpenQuestions  []string                       `json:"open_questions"`
-	RecentLearnings []string                      `json:"recent_learnings"`
-	NextActions    []string                       `json:"next_actions"`
+	Scope           string                           `json:"scope"`
+	ScopeRef        map[string]string                `json:"scope_ref"`
+	LinkedEntities  map[string]any                   `json:"linked_entities"`
+	StatusSnapshot  map[string]any                   `json:"status_snapshot"`
+	SourceRefs      []research.ManifestSourceRef     `json:"source_refs"`
+	RetrievalSeeds  []research.ManifestRetrievalSeed `json:"retrieval_seeds"`
+	Records         map[string]any                   `json:"records"`
+	Summary         string                           `json:"summary"`
+	KeyFacts        []string                         `json:"key_facts"`
+	Risks           []string                         `json:"risks"`
+	OpenQuestions   []string                         `json:"open_questions"`
+	RecentLearnings []string                         `json:"recent_learnings"`
+	NextActions     []string                         `json:"next_actions"`
 }
 
 type synthesisResult struct {
@@ -387,11 +387,11 @@ func (s *Service) buildArtifactPayload(version int, payload ManifestPayload, rea
 	}
 
 	metadataJSON, err := json.Marshal(map[string]any{
-		"scope":          payload.Scope,
-		"scope_ref":      payload.ScopeRef,
+		"scope":            payload.Scope,
+		"scope_ref":        payload.ScopeRef,
 		"source_ref_count": len(payload.SourceRefs),
-		"generated_at":   time.Now().UTC().Format(time.RFC3339),
-		"reason":         reason,
+		"generated_at":     time.Now().UTC().Format(time.RFC3339),
+		"reason":           reason,
 	})
 	if err != nil {
 		return "", nil, nil, fmt.Errorf("marshal manifest metadata: %w", err)
