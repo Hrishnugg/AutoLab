@@ -1,9 +1,20 @@
 package engineer
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/Hrishnugg/AutoLab/internal/providers"
+	"github.com/Hrishnugg/AutoLab/internal/research"
+	"github.com/Hrishnugg/AutoLab/internal/storage"
 )
 
 func TestEstimateBudgetCents(t *testing.T) {
@@ -27,6 +38,7 @@ func TestEstimateBudgetCents(t *testing.T) {
 }
 
 func TestValidateRunSpecChoosesLocalForSmallRun(t *testing.T) {
+	config, capability := testLocalValidationConfig([]string{"T4_or_equivalent"})
 	result, err := validateRunSpec(RunSpec{
 		TemplateName:  "paper_reproduction_v1",
 		ExecutionMode: ExecutionModeAuto,
@@ -42,12 +54,7 @@ func TestValidateRunSpecChoosesLocalForSmallRun(t *testing.T) {
 		Name:          "paper_reproduction_v1",
 		SupportsLocal: true,
 		SupportsModal: true,
-	}, ServiceConfig{
-		DefaultModalBaseImage:        "python:3.11-slim",
-		DefaultNetworkPolicy:         NetworkPolicyRestricted,
-		LocalPromotionMaxRuntime:     30 * time.Minute,
-		LocalPromotionMaxBudgetCents: 2500,
-	})
+	}, config, capability)
 	if err != nil {
 		t.Fatalf("validateRunSpec returned error: %v", err)
 	}
@@ -57,6 +64,7 @@ func TestValidateRunSpecChoosesLocalForSmallRun(t *testing.T) {
 }
 
 func TestValidateRunSpecChoosesModalForLargeRun(t *testing.T) {
+	config, capability := testLocalValidationConfig([]string{"A100_or_equivalent"})
 	result, err := validateRunSpec(RunSpec{
 		TemplateName:  "paper_reproduction_v1",
 		ExecutionMode: ExecutionModeAuto,
@@ -72,12 +80,7 @@ func TestValidateRunSpecChoosesModalForLargeRun(t *testing.T) {
 		Name:          "paper_reproduction_v1",
 		SupportsLocal: true,
 		SupportsModal: true,
-	}, ServiceConfig{
-		DefaultModalBaseImage:        "python:3.11-slim",
-		DefaultNetworkPolicy:         NetworkPolicyRestricted,
-		LocalPromotionMaxRuntime:     30 * time.Minute,
-		LocalPromotionMaxBudgetCents: 2500,
-	})
+	}, config, capability)
 	if err != nil {
 		t.Fatalf("validateRunSpec returned error: %v", err)
 	}
@@ -87,6 +90,7 @@ func TestValidateRunSpecChoosesModalForLargeRun(t *testing.T) {
 }
 
 func TestValidateRunSpecRejectsDisallowedBaseImage(t *testing.T) {
+	config, capability := testLocalValidationConfig(nil)
 	_, err := validateRunSpec(RunSpec{
 		TemplateName:  "paper_reproduction_v1",
 		ExecutionMode: ExecutionModeModal,
@@ -101,16 +105,14 @@ func TestValidateRunSpecRejectsDisallowedBaseImage(t *testing.T) {
 		Name:          "paper_reproduction_v1",
 		SupportsLocal: true,
 		SupportsModal: true,
-	}, ServiceConfig{
-		DefaultModalBaseImage: "python:3.11-slim",
-		DefaultNetworkPolicy:  NetworkPolicyRestricted,
-	})
+	}, config, capability)
 	if err == nil {
 		t.Fatal("expected validation error for disallowed base image")
 	}
 }
 
 func TestValidateRunSpecNormalizesFreeformGPUDescriptions(t *testing.T) {
+	config, capability := testLocalValidationConfig([]string{"A100_or_equivalent"})
 	result, err := validateRunSpec(RunSpec{
 		TemplateName:  "paper_reproduction_v1",
 		ExecutionMode: ExecutionModeAuto,
@@ -126,12 +128,7 @@ func TestValidateRunSpecNormalizesFreeformGPUDescriptions(t *testing.T) {
 		Name:          "paper_reproduction_v1",
 		SupportsLocal: true,
 		SupportsModal: true,
-	}, ServiceConfig{
-		DefaultModalBaseImage:        "python:3.11-slim",
-		DefaultNetworkPolicy:         NetworkPolicyRestricted,
-		LocalPromotionMaxRuntime:     30 * time.Minute,
-		LocalPromotionMaxBudgetCents: 2500,
-	})
+	}, config, capability)
 	if err != nil {
 		t.Fatalf("validateRunSpec returned error: %v", err)
 	}
@@ -141,4 +138,466 @@ func TestValidateRunSpecNormalizesFreeformGPUDescriptions(t *testing.T) {
 	if result.Resolved.ExecutionMode != ExecutionModeModal {
 		t.Fatalf("expected modal execution for normalized gpu, got %q", result.Resolved.ExecutionMode)
 	}
+}
+
+func TestValidateRunSpecNormalizesCPUOnlyGPUDescriptions(t *testing.T) {
+	config, capability := testLocalValidationConfig(nil)
+	result, err := validateRunSpec(RunSpec{
+		TemplateName:  "paper_reproduction_v1",
+		ExecutionMode: ExecutionModeAuto,
+		BaseImage:     "python:3.11-slim",
+		Command:       []string{"python", "template/main.py"},
+		CPU:           4,
+		MemoryMiB:     8192,
+		GPU:           "CPU-only",
+		Timeout:       "45m",
+		BudgetCents:   4000,
+		NetworkPolicy: NetworkPolicyRestricted,
+	}, TemplateManifest{
+		Name:          "paper_reproduction_v1",
+		SupportsLocal: true,
+		SupportsModal: true,
+	}, config, capability)
+	if err != nil {
+		t.Fatalf("validateRunSpec returned error: %v", err)
+	}
+	if result.Resolved.GPU != "cpu" {
+		t.Fatalf("expected cpu gpu class, got %q", result.Resolved.GPU)
+	}
+	if result.Resolved.ExecutionMode != ExecutionModeModal {
+		t.Fatalf("expected modal execution for over-budget cpu run, got %q", result.Resolved.ExecutionMode)
+	}
+}
+
+func TestValidateRunSpecAllowsExplicitLocalGPUWhenCapabilitySupportsIt(t *testing.T) {
+	config, capability := testLocalValidationConfig([]string{"A100_or_equivalent"})
+	result, err := validateRunSpec(RunSpec{
+		TemplateName:  "paper_reproduction_v1",
+		ExecutionMode: ExecutionModeLocalPython,
+		BaseImage:     "python:3.11-slim",
+		Command:       []string{"python", "template/main.py"},
+		CPU:           6,
+		MemoryMiB:     24576,
+		GPU:           "A100",
+		Timeout:       "90m",
+		BudgetCents:   9000,
+		NetworkPolicy: NetworkPolicyStandard,
+	}, TemplateManifest{
+		Name:          "paper_reproduction_v1",
+		SupportsLocal: true,
+		SupportsModal: true,
+	}, config, capability)
+	if err != nil {
+		t.Fatalf("validateRunSpec returned error: %v", err)
+	}
+	if result.Resolved.ExecutionMode != ExecutionModeLocalPython {
+		t.Fatalf("expected explicit local_python execution, got %q", result.Resolved.ExecutionMode)
+	}
+}
+
+func TestValidateRunSpecRejectsExplicitLocalGPUWhenCapabilityMissing(t *testing.T) {
+	config, capability := testLocalValidationConfig(nil)
+	_, err := validateRunSpec(RunSpec{
+		TemplateName:  "paper_reproduction_v1",
+		ExecutionMode: ExecutionModeLocalPython,
+		BaseImage:     "python:3.11-slim",
+		Command:       []string{"python", "template/main.py"},
+		CPU:           6,
+		MemoryMiB:     24576,
+		GPU:           "A100",
+		Timeout:       "90m",
+		BudgetCents:   9000,
+		NetworkPolicy: NetworkPolicyStandard,
+	}, TemplateManifest{
+		Name:          "paper_reproduction_v1",
+		SupportsLocal: true,
+		SupportsModal: true,
+	}, config, capability)
+	if err == nil {
+		t.Fatal("expected local capability validation error")
+	}
+	if !strings.Contains(err.Error(), "local capability") {
+		t.Fatalf("expected local capability error, got %v", err)
+	}
+}
+
+func TestIsModalFallbackEligibleError(t *testing.T) {
+	if !isModalFallbackEligibleError(&providerLaunchError{
+		Provider: ExecutionModeModal,
+		Err:      errors.New("rpc error: code = ResourceExhausted desc = Workspace has exceeded its spend limit"),
+	}) {
+		t.Fatal("expected spend-limit modal error to be fallback-eligible")
+	}
+	if isModalFallbackEligibleError(&providerLaunchError{
+		Provider: ExecutionModeModal,
+		Err:      errors.New("experiment process exited with code 1"),
+	}) {
+		t.Fatal("expected ordinary in-run failure to be ineligible for fallback")
+	}
+}
+
+func TestDispatchSkipsBlockedCandidateAndContinues(t *testing.T) {
+	store := newFakeEngineerStore([]research.EngineerDispatchCandidate{
+		testDispatchCandidate("proposal-blocked", "thread-1", "Blocked proposal", map[string]any{
+			"execution_mode":           "modal",
+			"gpu_class":                "A100_or_equivalent",
+			"expected_runtime_minutes": 60,
+			"budget_cents":             9000,
+			"network_policy":           "restricted",
+			"cpu":                      8,
+			"memory_mib":               16384,
+		}),
+		testDispatchCandidate("proposal-success", "thread-1", "Local proposal", map[string]any{
+			"execution_mode":           "local_python",
+			"gpu_class":                "cpu",
+			"expected_runtime_minutes": 10,
+			"budget_cents":             1000,
+			"network_policy":           "standard",
+			"cpu":                      2,
+			"memory_mib":               4096,
+		}),
+	})
+	service := newTestEngineerService(t, store, testLocalCapabilityOverride(nil), providers.NewRegistry(
+		scriptedProvider{
+			name: "modal",
+			launch: func(spec providers.MaterializedRunSpec) (providers.ProviderRun, error) {
+				return providers.ProviderRun{}, errors.New("rpc error: code = ResourceExhausted desc = Workspace has exceeded its spend limit")
+			},
+		},
+		scriptedProvider{
+			name: "local_python",
+			launch: func(spec providers.MaterializedRunSpec) (providers.ProviderRun, error) {
+				return providers.ProviderRun{
+					ProviderRunID: "local-" + spec.RunID,
+					Status:        "running",
+					Metadata:      map[string]any{"provider": "local_python"},
+				}, nil
+			},
+		},
+	))
+
+	result, err := service.Dispatch(context.Background(), DispatchRequest{Limit: 5})
+	if err != nil {
+		t.Fatalf("Dispatch returned error: %v", err)
+	}
+	if result.Dispatched != 1 || result.Blocked != 1 || result.FallbackLaunches != 0 {
+		t.Fatalf("unexpected dispatch result: %+v", result)
+	}
+	if len(store.applySyncCalls) != 1 {
+		t.Fatalf("expected one blocked run sync write, got %d", len(store.applySyncCalls))
+	}
+	if !strings.Contains(strings.ToLower(store.applySyncCalls[0].FailureSummary), "local fallback unavailable") {
+		t.Fatalf("expected blocked failure summary, got %q", store.applySyncCalls[0].FailureSummary)
+	}
+}
+
+func TestDispatchCountsSuccessfulModalFallbackLaunch(t *testing.T) {
+	store := newFakeEngineerStore([]research.EngineerDispatchCandidate{
+		testDispatchCandidate("proposal-fallback", "thread-1", "Fallback proposal", map[string]any{
+			"execution_mode":           "modal",
+			"gpu_class":                "T4_or_equivalent",
+			"expected_runtime_minutes": 20,
+			"budget_cents":             2000,
+			"network_policy":           "standard",
+			"cpu":                      4,
+			"memory_mib":               8192,
+		}),
+	})
+	service := newTestEngineerService(t, store, testLocalCapabilityOverride([]string{"T4_or_equivalent"}), providers.NewRegistry(
+		scriptedProvider{
+			name: "modal",
+			launch: func(spec providers.MaterializedRunSpec) (providers.ProviderRun, error) {
+				return providers.ProviderRun{}, errors.New("rpc error: code = ResourceExhausted desc = Workspace has exceeded its spend limit")
+			},
+		},
+		scriptedProvider{
+			name: "local_python",
+			launch: func(spec providers.MaterializedRunSpec) (providers.ProviderRun, error) {
+				return providers.ProviderRun{
+					ProviderRunID: "local-" + spec.RunID,
+					Status:        "running",
+					Metadata: map[string]any{
+						"provider": "local_python",
+					},
+				}, nil
+			},
+		},
+	))
+
+	result, err := service.Dispatch(context.Background(), DispatchRequest{Limit: 5})
+	if err != nil {
+		t.Fatalf("Dispatch returned error: %v", err)
+	}
+	if result.Dispatched != 1 || result.Blocked != 0 || result.FallbackLaunches != 1 {
+		t.Fatalf("unexpected dispatch result: %+v", result)
+	}
+	if len(store.applySyncCalls) != 1 {
+		t.Fatalf("expected original modal run failure to be persisted, got %d sync writes", len(store.applySyncCalls))
+	}
+	if len(store.runsByExperiment) != 1 {
+		t.Fatalf("expected experiment runs to be created, got %d experiments", len(store.runsByExperiment))
+	}
+	for _, runs := range store.runsByExperiment {
+		if len(runs) != 2 {
+			t.Fatalf("expected original and fallback child runs, got %d", len(runs))
+		}
+		if runs[0].ParentRunID == nil {
+			t.Fatalf("expected fallback run to be parent-linked, got %+v", runs[0])
+		}
+	}
+}
+
+func testLocalValidationConfig(gpuClasses []string) (ServiceConfig, LocalCapabilityProfile) {
+	maxCPU := 16.0
+	maxMemory := 65536
+	maxRuntime := 6 * time.Hour
+	maxBudget := int64(20000)
+	config := ServiceConfig{
+		DefaultModalBaseImage:        "python:3.11-slim",
+		DefaultNetworkPolicy:         NetworkPolicyRestricted,
+		LocalPromotionMaxRuntime:     30 * time.Minute,
+		LocalPromotionMaxBudgetCents: 2500,
+		LocalCapabilityOverride: LocalCapabilityOverride{
+			AutoDetect:     false,
+			AutoDetectSet:  true,
+			MaxCPU:         &maxCPU,
+			MaxMemoryMiB:   &maxMemory,
+			GPUClasses:     gpuClasses,
+			GPUClassesSet:  true,
+			MaxRuntime:     &maxRuntime,
+			MaxBudgetCents: &maxBudget,
+		},
+	}
+	return config, buildLocalCapabilityProfile(config)
+}
+
+func testLocalCapabilityOverride(gpuClasses []string) LocalCapabilityOverride {
+	maxCPU := 16.0
+	maxMemory := 65536
+	maxRuntime := 6 * time.Hour
+	maxBudget := int64(20000)
+	return LocalCapabilityOverride{
+		AutoDetect:     false,
+		AutoDetectSet:  true,
+		MaxCPU:         &maxCPU,
+		MaxMemoryMiB:   &maxMemory,
+		GPUClasses:     gpuClasses,
+		GPUClassesSet:  true,
+		MaxRuntime:     &maxRuntime,
+		MaxBudgetCents: &maxBudget,
+	}
+}
+
+func newTestEngineerService(t *testing.T, store researchStore, capabilityOverride LocalCapabilityOverride, registry *providers.Registry) *Service {
+	t.Helper()
+
+	workspaceRoot := t.TempDir()
+	artifactStore := storage.NewLocalStore(filepath.Join(workspaceRoot, "artifacts"))
+	return &Service{
+		logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		research:  store,
+		providers: registry,
+		storage:   artifactStore,
+		config: ServiceConfig{
+			WorkspacesDir:                filepath.Join(workspaceRoot, "workspaces"),
+			DefaultProvider:              ExecutionModeModal,
+			DefaultModalBaseImage:        "python:3.11-slim",
+			DefaultNetworkPolicy:         NetworkPolicyRestricted,
+			LocalExecTimeout:             45 * time.Minute,
+			LocalPromotionMaxRuntime:     30 * time.Minute,
+			LocalPromotionMaxBudgetCents: 2500,
+			LocalCapabilityOverride:      capabilityOverride,
+		},
+		localCapability: buildLocalCapabilityProfile(ServiceConfig{
+			DefaultModalBaseImage:        "python:3.11-slim",
+			DefaultNetworkPolicy:         NetworkPolicyRestricted,
+			LocalExecTimeout:             45 * time.Minute,
+			LocalPromotionMaxRuntime:     30 * time.Minute,
+			LocalPromotionMaxBudgetCents: 2500,
+			LocalCapabilityOverride:      capabilityOverride,
+		}),
+	}
+}
+
+func testDispatchCandidate(proposalID, threadID, title string, compute map[string]any) research.EngineerDispatchCandidate {
+	computeJSON, _ := json.Marshal(compute)
+	return research.EngineerDispatchCandidate{
+		ProposalID:          proposalID,
+		ThreadID:            threadID,
+		ProposalTitle:       title,
+		ProposalSummary:     title + " summary",
+		Hypothesis:          title + " hypothesis",
+		ExecutionPlanJSON:   json.RawMessage(`{"steps":[]}`),
+		EvaluationPlanJSON:  json.RawMessage(`{"checks":[]}`),
+		ComputeEstimateJSON: computeJSON,
+		RiskAssessmentJSON:  json.RawMessage(`{"risks":[]}`),
+		ApprovedBy:          "tester",
+	}
+}
+
+type scriptedProvider struct {
+	name   string
+	launch func(providers.MaterializedRunSpec) (providers.ProviderRun, error)
+}
+
+func (p scriptedProvider) Name() string {
+	return p.name
+}
+
+func (p scriptedProvider) Capabilities() providers.ProviderCapabilities {
+	return providers.ProviderCapabilities{
+		SupportsLocalWorkspaces: true,
+		SupportsRemoteExecution: true,
+	}
+}
+
+func (p scriptedProvider) LaunchRun(_ context.Context, spec providers.MaterializedRunSpec) (providers.ProviderRun, error) {
+	return p.launch(spec)
+}
+
+func (p scriptedProvider) GetRun(_ context.Context, _ string) (providers.ProviderRunStatus, error) {
+	return providers.ProviderRunStatus{}, nil
+}
+
+func (p scriptedProvider) CancelRun(_ context.Context, _ string) error {
+	return nil
+}
+
+func (p scriptedProvider) PauseRun(_ context.Context, _ string) error {
+	return providers.ErrPauseUnsupported
+}
+
+type fakeEngineerStore struct {
+	dispatchCandidates []research.EngineerDispatchCandidate
+	experiments        map[string]research.Experiment
+	experimentByKey    map[string]string
+	runsByExperiment   map[string][]research.ExperimentRun
+	applySyncCalls     []research.ApplyExperimentRunSyncParams
+	nextExperimentID   int
+	nextRunID          int
+}
+
+func newFakeEngineerStore(candidates []research.EngineerDispatchCandidate) *fakeEngineerStore {
+	return &fakeEngineerStore{
+		dispatchCandidates: append([]research.EngineerDispatchCandidate(nil), candidates...),
+		experiments:        make(map[string]research.Experiment),
+		experimentByKey:    make(map[string]string),
+		runsByExperiment:   make(map[string][]research.ExperimentRun),
+	}
+}
+
+func (s *fakeEngineerStore) ListEngineerDispatchCandidates(_ context.Context, _ int) ([]research.EngineerDispatchCandidate, error) {
+	return append([]research.EngineerDispatchCandidate(nil), s.dispatchCandidates...), nil
+}
+
+func (s *fakeEngineerStore) ListEngineerSyncCandidates(context.Context, int) ([]research.EngineerSyncCandidate, error) {
+	return nil, nil
+}
+
+func (s *fakeEngineerStore) ApplyExperimentRunSync(_ context.Context, params research.ApplyExperimentRunSyncParams) error {
+	s.applySyncCalls = append(s.applySyncCalls, params)
+	runs := s.runsByExperiment[params.ExperimentID]
+	for i := range runs {
+		if runs[i].ID != params.RunID {
+			continue
+		}
+		runs[i].Status = params.Status
+		runs[i].FailureSummary = params.FailureSummary
+		runs[i].FailureClass = params.FailureClass
+		runs[i].FailureStage = params.FailureStage
+		runs[i].Retryable = params.Retryable
+		runs[i].RecommendedOperatorAction = params.RecommendedOperatorAction
+	}
+	s.runsByExperiment[params.ExperimentID] = runs
+	return nil
+}
+
+func (s *fakeEngineerStore) GetExperimentDetail(_ context.Context, experimentID string) (research.ExperimentDetail, error) {
+	experiment, ok := s.experiments[experimentID]
+	if !ok {
+		return research.ExperimentDetail{}, fmt.Errorf("experiment %s not found", experimentID)
+	}
+	runs := s.runsByExperiment[experimentID]
+	detailRuns := make([]research.ExperimentRunDetail, 0, len(runs))
+	for _, run := range runs {
+		detailRuns = append(detailRuns, research.ExperimentRunDetail{
+			ID:                        run.ID,
+			ParentRunID:               run.ParentRunID,
+			ProviderName:              run.ProviderName,
+			ProviderRunID:             run.ProviderRunID,
+			Status:                    run.Status,
+			WorkspaceURI:              run.WorkspaceURI,
+			FailureSummary:            run.FailureSummary,
+			FailureClass:              run.FailureClass,
+			FailureStage:              run.FailureStage,
+			Retryable:                 run.Retryable,
+			RecommendedOperatorAction: run.RecommendedOperatorAction,
+		})
+	}
+	return research.ExperimentDetail{
+		Experiment: experiment,
+		Runs:       detailRuns,
+	}, nil
+}
+
+func (s *fakeEngineerStore) EnsureExperiment(_ context.Context, params research.EnsureExperimentParams) (research.Experiment, bool, error) {
+	key := params.ProposalID + ":" + derefString(params.BacklogItemID)
+	if experimentID, ok := s.experimentByKey[key]; ok {
+		return s.experiments[experimentID], false, nil
+	}
+	s.nextExperimentID++
+	experiment := research.Experiment{
+		ID:                 fmt.Sprintf("experiment-%d", s.nextExperimentID),
+		ProposalID:         params.ProposalID,
+		ThreadID:           params.ThreadID,
+		BacklogItemID:      params.BacklogItemID,
+		ParentExperimentID: params.ParentExperimentID,
+		ExperimentKind:     params.ExperimentKind,
+		Name:               params.Name,
+		Objective:          params.Objective,
+		TemplateName:       params.TemplateName,
+		Status:             params.Status,
+		BudgetCents:        params.BudgetCents,
+		SpecJSON:           params.SpecJSON,
+	}
+	s.experimentByKey[key] = experiment.ID
+	s.experiments[experiment.ID] = experiment
+	return experiment, true, nil
+}
+
+func (s *fakeEngineerStore) CreateExperimentRun(_ context.Context, params research.CreateExperimentRunParams) (research.ExperimentRun, error) {
+	s.nextRunID++
+	run := research.ExperimentRun{
+		ID:            fmt.Sprintf("run-%d", s.nextRunID),
+		ExperimentID:  params.ExperimentID,
+		ParentRunID:   params.ParentRunID,
+		ProviderName:  params.ProviderName,
+		ProviderRunID: params.ProviderRunID,
+		Status:        params.RunStatus,
+		WorkspaceURI:  params.WorkspaceURI,
+	}
+	s.runsByExperiment[params.ExperimentID] = append([]research.ExperimentRun{run}, s.runsByExperiment[params.ExperimentID]...)
+	return run, nil
+}
+
+func (s *fakeEngineerStore) UpdateExperimentRunLaunch(_ context.Context, params research.UpdateExperimentRunLaunchParams) error {
+	runs := s.runsByExperiment[params.ExperimentID]
+	for i := range runs {
+		if runs[i].ID != params.RunID {
+			continue
+		}
+		runs[i].ProviderRunID = params.ProviderRunID
+		runs[i].Status = params.Status
+		runs[i].WorkspaceURI = params.WorkspaceURI
+	}
+	s.runsByExperiment[params.ExperimentID] = runs
+	return nil
+}
+
+func (s *fakeEngineerStore) UpsertArtifact(context.Context, research.UpsertArtifactParams) error {
+	return nil
+}
+
+func (s *fakeEngineerStore) InsertDiscoveryEntry(context.Context, research.InsertDiscoveryEntryParams) error {
+	return nil
 }

@@ -1,9 +1,11 @@
 APP_NAME=lab
 
-.PHONY: run build fmt test tidy db-up db-down migrate smoke-live-planning test-db-integration web-install web-dev web-build
+.PHONY: run run-backend build fmt test tidy db-up db-down migrate smoke-live-planning test-db-integration web-install web-dev web-build
 
-run:
-	go run ./cmd/$(APP_NAME)
+run: run-backend
+
+run-backend:
+	./scripts/dev-backend.sh
 
 build:
 	go build -o ./bin/$(APP_NAME) ./cmd/$(APP_NAME)

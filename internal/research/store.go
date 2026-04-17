@@ -399,15 +399,16 @@ type UpdateExperimentRunLaunchParams struct {
 }
 
 type EngineerSyncCandidate struct {
-	ExperimentID   string
-	ExperimentName string
-	ProposalID     string
-	ThreadID       string
-	RunID          string
-	ProviderName   string
-	ProviderRunID  string
-	Status         string
-	WorkspaceURI   string
+	ExperimentID         string
+	ExperimentName       string
+	ProposalID           string
+	ThreadID             string
+	RunID                string
+	ProviderName         string
+	ProviderRunID        string
+	Status               string
+	WorkspaceURI         string
+	ProviderMetadataJSON json.RawMessage
 }
 
 type ApplyExperimentRunSyncParams struct {
@@ -2335,7 +2336,8 @@ func (s *Store) ListEngineerSyncCandidates(ctx context.Context, limit int) ([]En
 			er.provider_name,
 			COALESCE(er.provider_run_id, ''),
 			er.status,
-			er.workspace_uri
+			er.workspace_uri,
+			er.provider_metadata
 		FROM experiment_runs er
 		JOIN experiments e ON e.id = er.experiment_id
 		WHERE er.status IN ('queued', 'starting', 'running')
@@ -2360,6 +2362,7 @@ func (s *Store) ListEngineerSyncCandidates(ctx context.Context, limit int) ([]En
 			&candidate.ProviderRunID,
 			&candidate.Status,
 			&candidate.WorkspaceURI,
+			&candidate.ProviderMetadataJSON,
 		); err != nil {
 			return nil, fmt.Errorf("scan engineer sync candidate: %w", err)
 		}

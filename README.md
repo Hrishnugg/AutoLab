@@ -17,6 +17,7 @@ The current repo contains:
 3. Open Adminer at `http://localhost:8082` if you want a DB UI.
 4. Run the first migration with `make migrate`.
 5. Start the app with `make run`.
+   This loads `.env` safely even when values contain spaces; explicitly exported shell vars still win over `.env`.
 
 ### Background Discovery
 

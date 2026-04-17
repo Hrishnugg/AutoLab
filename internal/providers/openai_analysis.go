@@ -57,14 +57,35 @@ func NewNamedOpenAIAnalysisProvider(name, apiKey, baseURL, model string, timeout
 	policy = normalizeOpenAIAnalysisPolicy(policy)
 
 	return &OpenAIAnalysisProvider{
-		name:    name,
-		apiKey:  strings.TrimSpace(apiKey),
-		baseURL: strings.TrimRight(baseURL, "/"),
-		model:   model,
-		policy:  policy,
-		httpClient: &http.Client{
-			Timeout: timeout,
-		},
+		name:       name,
+		apiKey:     strings.TrimSpace(apiKey),
+		baseURL:    strings.TrimRight(baseURL, "/"),
+		model:      model,
+		policy:     policy,
+		httpClient: newProviderHTTPClient(timeout),
+	}
+}
+
+func newProviderHTTPClient(timeout time.Duration) *http.Client {
+	transport, _ := http.DefaultTransport.(*http.Transport)
+	if transport == nil {
+		return &http.Client{Timeout: timeout}
+	}
+
+	clone := transport.Clone()
+	handshakeTimeout := 30 * time.Second
+	if timeout > 0 && timeout < handshakeTimeout {
+		handshakeTimeout = timeout
+	}
+	clone.TLSHandshakeTimeout = handshakeTimeout
+	clone.DialContext = (&net.Dialer{
+		Timeout:   handshakeTimeout,
+		KeepAlive: 30 * time.Second,
+	}).DialContext
+
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: clone,
 	}
 }
 

@@ -142,6 +142,14 @@ type Config struct {
 	LocalExecTimeout               time.Duration
 	LocalPromotionMaxRuntime       time.Duration
 	LocalPromotionMaxBudgetCents   int64
+	LocalCapabilityAutoDetect      bool
+	LocalCapabilityAutoDetectSet   bool
+	LocalCapabilityMaxCPU          *float64
+	LocalCapabilityMaxMemoryMiB    *int
+	LocalCapabilityGPUClasses      []string
+	LocalCapabilityGPUClassesSet   bool
+	LocalCapabilityMaxRuntime      *time.Duration
+	LocalCapabilityMaxBudgetCents  *int64
 }
 
 func Load() (Config, error) {
@@ -367,6 +375,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("parse LOCAL_PROMOTION_MAX_RUNTIME: %w", err)
 	}
+	localCapabilityMaxRuntime, localCapabilityMaxRuntimeSet, err := parseOptionalDuration("LOCAL_CAPABILITY_MAX_RUNTIME")
+	if err != nil {
+		return Config{}, err
+	}
 
 	pdfMaxBytes, err := parsePositiveInt64("PDF_MAX_BYTES", 50*1024*1024)
 	if err != nil {
@@ -377,6 +389,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	localCapabilityMaxBudgetCents, localCapabilityMaxBudgetCentsSet, err := parseOptionalPositiveInt64("LOCAL_CAPABILITY_MAX_BUDGET_CENTS")
+	if err != nil {
+		return Config{}, err
+	}
 
 	modalMemoryMiB, err := parsePositiveInt("MODAL_MEMORY_MIB", 4096)
 	if err != nil {
@@ -384,6 +400,14 @@ func Load() (Config, error) {
 	}
 
 	modalCPU, err := parsePositiveFloat64("MODAL_CPU", 2)
+	if err != nil {
+		return Config{}, err
+	}
+	localCapabilityMaxCPU, localCapabilityMaxCPUSet, err := parseOptionalPositiveFloat64("LOCAL_CAPABILITY_MAX_CPU")
+	if err != nil {
+		return Config{}, err
+	}
+	localCapabilityMaxMemoryMiB, localCapabilityMaxMemoryMiBSet, err := parseOptionalPositiveInt("LOCAL_CAPABILITY_MAX_MEMORY_MIB")
 	if err != nil {
 		return Config{}, err
 	}
@@ -420,6 +444,12 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	strategicMinActiveMoonshots, err := parsePositiveInt("STRATEGIC_MIN_ACTIVE_MOONSHOTS", 1)
+	if err != nil {
+		return Config{}, err
+	}
+
+	localCapabilityGPUClasses, localCapabilityGPUClassesSet := parseOptionalCSV("LOCAL_CAPABILITY_GPU_CLASSES")
+	localCapabilityAutoDetect, localCapabilityAutoDetectSet, err := parseOptionalBool("LOCAL_CAPABILITY_AUTO_DETECT")
 	if err != nil {
 		return Config{}, err
 	}
@@ -557,6 +587,14 @@ func Load() (Config, error) {
 		LocalExecTimeout:               localExecTimeout,
 		LocalPromotionMaxRuntime:       localPromotionMaxRuntime,
 		LocalPromotionMaxBudgetCents:   localPromotionMaxBudgetCents,
+		LocalCapabilityAutoDetect:      boolOrDefault(localCapabilityAutoDetect, localCapabilityAutoDetectSet, true),
+		LocalCapabilityAutoDetectSet:   localCapabilityAutoDetectSet,
+		LocalCapabilityMaxCPU:          optionalFloat64Ptr(localCapabilityMaxCPU, localCapabilityMaxCPUSet),
+		LocalCapabilityMaxMemoryMiB:    optionalIntPtr(localCapabilityMaxMemoryMiB, localCapabilityMaxMemoryMiBSet),
+		LocalCapabilityGPUClasses:      localCapabilityGPUClasses,
+		LocalCapabilityGPUClassesSet:   localCapabilityGPUClassesSet,
+		LocalCapabilityMaxRuntime:      optionalDurationPtr(localCapabilityMaxRuntime, localCapabilityMaxRuntimeSet),
+		LocalCapabilityMaxBudgetCents:  optionalInt64Ptr(localCapabilityMaxBudgetCents, localCapabilityMaxBudgetCentsSet),
 	}, nil
 }
 
@@ -623,6 +661,21 @@ func parsePositiveInt(key string, fallback int) (int, error) {
 	return parsed, nil
 }
 
+func parseOptionalPositiveInt(key string) (int, bool, error) {
+	value, ok := os.LookupEnv(key)
+	if !ok {
+		return 0, false, nil
+	}
+	parsed, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil {
+		return 0, true, fmt.Errorf("parse %s: %w", key, err)
+	}
+	if parsed <= 0 {
+		return 0, true, fmt.Errorf("%s must be positive", key)
+	}
+	return parsed, true, nil
+}
+
 func parseNonNegativeInt(key string, fallback int) (int, error) {
 	value := strings.TrimSpace(os.Getenv(key))
 	if value == "" {
@@ -657,6 +710,21 @@ func parsePositiveInt64(key string, fallback int64) (int64, error) {
 	return parsed, nil
 }
 
+func parseOptionalPositiveInt64(key string) (int64, bool, error) {
+	value, ok := os.LookupEnv(key)
+	if !ok {
+		return 0, false, nil
+	}
+	parsed, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+	if err != nil {
+		return 0, true, fmt.Errorf("parse %s: %w", key, err)
+	}
+	if parsed <= 0 {
+		return 0, true, fmt.Errorf("%s must be positive", key)
+	}
+	return parsed, true, nil
+}
+
 func parsePositiveFloat64(key string, fallback float64) (float64, error) {
 	value := strings.TrimSpace(os.Getenv(key))
 	if value == "" {
@@ -672,6 +740,36 @@ func parsePositiveFloat64(key string, fallback float64) (float64, error) {
 	}
 
 	return parsed, nil
+}
+
+func parseOptionalPositiveFloat64(key string) (float64, bool, error) {
+	value, ok := os.LookupEnv(key)
+	if !ok {
+		return 0, false, nil
+	}
+	parsed, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+	if err != nil {
+		return 0, true, fmt.Errorf("parse %s: %w", key, err)
+	}
+	if parsed <= 0 {
+		return 0, true, fmt.Errorf("%s must be positive", key)
+	}
+	return parsed, true, nil
+}
+
+func parseOptionalDuration(key string) (time.Duration, bool, error) {
+	value, ok := os.LookupEnv(key)
+	if !ok {
+		return 0, false, nil
+	}
+	parsed, err := time.ParseDuration(strings.TrimSpace(value))
+	if err != nil {
+		return 0, true, fmt.Errorf("parse %s: %w", key, err)
+	}
+	if parsed <= 0 {
+		return 0, true, fmt.Errorf("%s must be positive", key)
+	}
+	return parsed, true, nil
 }
 
 func parseOpenAIReasoningEffort(key, fallback string) (string, error) {
@@ -702,4 +800,63 @@ func parseBool(key string, fallback bool) bool {
 	default:
 		return fallback
 	}
+}
+
+func parseOptionalBool(key string) (bool, bool, error) {
+	value, ok := os.LookupEnv(key)
+	if !ok {
+		return false, false, nil
+	}
+
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "1", "true", "yes", "on":
+		return true, true, nil
+	case "0", "false", "no", "off":
+		return false, true, nil
+	default:
+		return false, true, fmt.Errorf("%s must be a boolean", key)
+	}
+}
+
+func parseOptionalCSV(key string) ([]string, bool) {
+	value, ok := os.LookupEnv(key)
+	if !ok {
+		return nil, false
+	}
+	return parseCSV(value), true
+}
+
+func optionalFloat64Ptr(value float64, ok bool) *float64 {
+	if !ok {
+		return nil
+	}
+	return &value
+}
+
+func optionalIntPtr(value int, ok bool) *int {
+	if !ok {
+		return nil
+	}
+	return &value
+}
+
+func optionalInt64Ptr(value int64, ok bool) *int64 {
+	if !ok {
+		return nil
+	}
+	return &value
+}
+
+func optionalDurationPtr(value time.Duration, ok bool) *time.Duration {
+	if !ok {
+		return nil
+	}
+	return &value
+}
+
+func boolOrDefault(value bool, ok bool, fallback bool) bool {
+	if !ok {
+		return fallback
+	}
+	return value
 }

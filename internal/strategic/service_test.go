@@ -1,12 +1,275 @@
 package strategic
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/Hrishnugg/AutoLab/internal/providers"
 	"github.com/Hrishnugg/AutoLab/internal/research"
 )
+
+type strategicTestProvider struct {
+	name              string
+	reviewStrategicFn func(context.Context, providers.StrategicCouncilRequest) (providers.StrategicCouncilResult, error)
+}
+
+func (p strategicTestProvider) Name() string { return p.name }
+
+func (p strategicTestProvider) AnalyzeResearchItem(context.Context, providers.ScoutAnalysisRequest) (providers.ScoutAssessment, error) {
+	return providers.ScoutAssessment{}, nil
+}
+
+func (p strategicTestProvider) PlanDiscoveryAgenda(context.Context, providers.DiscoveryAgendaRequest) (providers.DiscoveryAgendaResult, error) {
+	return providers.DiscoveryAgendaResult{}, nil
+}
+
+func (p strategicTestProvider) DraftProposal(context.Context, providers.ProposalDraftRequest) (providers.ProposalDraft, error) {
+	return providers.ProposalDraft{}, nil
+}
+
+func (p strategicTestProvider) PlanThreadProgram(context.Context, providers.ThreadProgramRequest) (providers.ThreadProgramPlan, error) {
+	return providers.ThreadProgramPlan{}, nil
+}
+
+func (p strategicTestProvider) ReviewProposal(context.Context, providers.ProposalReviewRequest) (providers.ProposalReviewResult, error) {
+	return providers.ProposalReviewResult{}, nil
+}
+
+func (p strategicTestProvider) ComposeManifest(context.Context, providers.ManifestComposeRequest) (providers.ManifestComposition, error) {
+	return providers.ManifestComposition{}, nil
+}
+
+func (p strategicTestProvider) ReviewStrategicCouncil(ctx context.Context, req providers.StrategicCouncilRequest) (providers.StrategicCouncilResult, error) {
+	if p.reviewStrategicFn == nil {
+		return providers.StrategicCouncilResult{}, nil
+	}
+	return p.reviewStrategicFn(ctx, req)
+}
+
+type strategicTestStore struct {
+	mu               sync.Mutex
+	policy           research.PortfolioPolicy
+	candidates       []research.StrategicThreadCandidate
+	sessions         map[string]research.StrategicCouncilSession
+	sessionCounter   int
+	promptVersions   []research.EnsurePromptVersionParams
+	llmRuns          []research.CreateLLMRunParams
+	sessionUpdates   []research.UpdateStrategicCouncilSessionParams
+	voteUpserts      []research.UpsertStrategicCouncilVoteParams
+	allocations      []research.UpsertThreadAllocationParams
+	discoveryEntries []research.InsertDiscoveryEntryParams
+}
+
+func (s *strategicTestStore) EnsurePromptVersion(_ context.Context, params research.EnsurePromptVersionParams) (research.PromptVersion, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.promptVersions = append(s.promptVersions, params)
+	return research.PromptVersion{ID: fmt.Sprintf("prompt-%d", len(s.promptVersions))}, nil
+}
+
+func (s *strategicTestStore) CreateLLMRun(_ context.Context, params research.CreateLLMRunParams) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.llmRuns = append(s.llmRuns, params)
+	return fmt.Sprintf("llm-run-%d", len(s.llmRuns)), nil
+}
+
+func (s *strategicTestStore) GetActivePortfolioPolicy(context.Context) (research.PortfolioPolicy, bool, error) {
+	return s.policy, true, nil
+}
+
+func (s *strategicTestStore) ListStrategicThreadCandidates(context.Context, research.ListStrategicThreadCandidatesParams) ([]research.StrategicThreadCandidate, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]research.StrategicThreadCandidate, len(s.candidates))
+	copy(out, s.candidates)
+	return out, nil
+}
+
+func (s *strategicTestStore) CreateStrategicCouncilSession(_ context.Context, params research.CreateStrategicCouncilSessionParams) (research.StrategicCouncilSession, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sessions == nil {
+		s.sessions = map[string]research.StrategicCouncilSession{}
+	}
+	s.sessionCounter++
+	id := fmt.Sprintf("session-%d", s.sessionCounter)
+	session := research.StrategicCouncilSession{
+		ID:           id,
+		SessionKind:  params.SessionKind,
+		ScopeKind:    params.ScopeKind,
+		ScopeRef:     params.ScopeRef,
+		TriggerKind:  params.TriggerKind,
+		Status:       params.Status,
+		Summary:      params.Summary,
+		EvidenceJSON: params.EvidenceJSON,
+	}
+	s.sessions[id] = session
+	return session, nil
+}
+
+func (s *strategicTestStore) UpdateStrategicCouncilSession(_ context.Context, params research.UpdateStrategicCouncilSessionParams) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sessionUpdates = append(s.sessionUpdates, params)
+	session := s.sessions[params.ID]
+	session.ID = params.ID
+	session.Status = params.Status
+	session.CurrentRound = params.CurrentRound
+	session.Summary = params.Summary
+	session.EvidenceJSON = params.EvidenceJSON
+	session.FinalRecommendation = params.FinalRecommendation
+	session.ResolvedBy = params.ResolvedBy
+	session.AutoAppliedActionsJSON = params.AutoAppliedActionsJSON
+	session.HumanGateActionsJSON = params.HumanGateActionsJSON
+	s.sessions[params.ID] = session
+	return nil
+}
+
+func (s *strategicTestStore) GetStrategicCouncilSession(_ context.Context, id string) (research.StrategicCouncilSession, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session, ok := s.sessions[id]
+	return session, ok, nil
+}
+
+func (s *strategicTestStore) ResolveStrategicCouncilSessionByHuman(context.Context, research.ResolveStrategicCouncilSessionParams) error {
+	return nil
+}
+
+func (s *strategicTestStore) UpsertStrategicCouncilVote(_ context.Context, params research.UpsertStrategicCouncilVoteParams) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.voteUpserts = append(s.voteUpserts, params)
+	return nil
+}
+
+func (s *strategicTestStore) UpsertThreadAllocation(_ context.Context, params research.UpsertThreadAllocationParams) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.allocations = append(s.allocations, params)
+	return nil
+}
+
+func (s *strategicTestStore) InsertDiscoveryEntry(_ context.Context, params research.InsertDiscoveryEntryParams) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.discoveryEntries = append(s.discoveryEntries, params)
+	return nil
+}
+
+type strategicStartGate struct {
+	total   int
+	mu      sync.Mutex
+	started int
+	release chan struct{}
+}
+
+func newStrategicStartGate(total int) *strategicStartGate {
+	return &strategicStartGate{
+		total:   total,
+		release: make(chan struct{}),
+	}
+}
+
+func (g *strategicStartGate) start() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.started++
+	if g.started == g.total {
+		close(g.release)
+	}
+}
+
+func (g *strategicStartGate) startedCount() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.started
+}
+
+func strategicResultFor(name, role string) providers.StrategicCouncilResult {
+	return providers.StrategicCouncilResult{
+		Recommendation: "maintain",
+		Confidence:     76,
+		Summary:        fmt.Sprintf("%s reviewed %s", name, role),
+		AxisScores: map[string]float64{
+			"novelty":          60,
+			"strategy":         68,
+			"pragmatism":       72,
+			"skepticism":       55,
+			"bridge_potential": 64,
+		},
+		ProposedActions: providers.StrategicActions{
+			PortfolioTier:          "core",
+			QueuePriority:          60,
+			DispatchPolicy:         "eligible",
+			TargetBudgetCents:      500,
+			MaxParallelExperiments: 1,
+		},
+		Call: &providers.AnalysisCall{
+			ModelProvider:    name,
+			ModelName:        name + "-model",
+			RequestPayload:   map[string]any{"role": role},
+			ResponsePayload:  map[string]any{"recommendation": "maintain"},
+			StructuredOutput: map[string]any{"role": role},
+			Status:           "succeeded",
+		},
+	}
+}
+
+func strategicApproveProvider(name string, gate *strategicStartGate, delay time.Duration) strategicTestProvider {
+	return strategicTestProvider{
+		name: name,
+		reviewStrategicFn: func(ctx context.Context, req providers.StrategicCouncilRequest) (providers.StrategicCouncilResult, error) {
+			if gate != nil {
+				gate.start()
+				select {
+				case <-gate.release:
+				case <-ctx.Done():
+					return providers.StrategicCouncilResult{}, ctx.Err()
+				}
+			}
+			if delay > 0 {
+				select {
+				case <-time.After(delay):
+				case <-ctx.Done():
+					return providers.StrategicCouncilResult{}, ctx.Err()
+				}
+			}
+			return strategicResultFor(name, req.SeatRole), nil
+		},
+	}
+}
+
+func strategicFailureProvider(name string, err error) strategicTestProvider {
+	return strategicTestProvider{
+		name: name,
+		reviewStrategicFn: func(context.Context, providers.StrategicCouncilRequest) (providers.StrategicCouncilResult, error) {
+			return providers.StrategicCouncilResult{}, err
+		},
+	}
+}
+
+func testStrategicCandidate() research.StrategicThreadCandidate {
+	return research.StrategicThreadCandidate{
+		ThreadID: "thread-1",
+		Title:    "Thread",
+		Status:   "active",
+		Allocation: research.ThreadAllocation{
+			ThreadID:               "thread-1",
+			PortfolioTier:          "core",
+			QueuePriority:          50,
+			DispatchPolicy:         "eligible",
+			TargetBudgetCents:      500,
+			MaxParallelExperiments: 1,
+		},
+	}
+}
 
 func TestWeightedVoteScoreUsesPrimaryAxisWeight(t *testing.T) {
 	vote := memberVote{
@@ -230,5 +493,110 @@ func TestApplyTasteRollupAdjustsActionsAndHumanGatesTierChange(t *testing.T) {
 	}
 	if _, ok := decision.Evidence["taste_comparison_summary"]; !ok {
 		t.Fatalf("expected comparison summary in evidence, got %+v", decision.Evidence)
+	}
+}
+
+func TestCollectVotesRunsStrategicSeatsInParallel(t *testing.T) {
+	store := &strategicTestStore{}
+	threadID := "thread-1"
+	gate := newStrategicStartGate(3)
+	service := NewService(nil, store, Config{},
+		Member{Role: "novelty_evaluator", PrimaryAxis: "novelty", Analyzer: strategicApproveProvider("anthropic", gate, 0)},
+		Member{Role: "pragmatist", PrimaryAxis: "pragmatism", Analyzer: strategicApproveProvider("gemini", gate, 0)},
+		Member{Role: "strategist", PrimaryAxis: "strategy", Analyzer: strategicApproveProvider("openai-strategist", gate, 0)},
+	)
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	votes, err := service.collectVotes(ctx, "session-1", "thread_review", "thread", &threadID, 1, "", nil, nil, nil, nil, "", nil)
+	if err != nil {
+		t.Fatalf("collectVotes returned error: %v", err)
+	}
+	if len(votes) != 3 {
+		t.Fatalf("expected 3 votes, got %d", len(votes))
+	}
+	if gate.startedCount() != 3 {
+		t.Fatalf("expected all 3 strategic seats to start, got %d", gate.startedCount())
+	}
+}
+
+func TestCollectVotesPersistsLaterSeatWhenMiddleSeatFails(t *testing.T) {
+	store := &strategicTestStore{}
+	threadID := "thread-1"
+	service := NewService(nil, store, Config{},
+		Member{Role: "novelty_evaluator", PrimaryAxis: "novelty", Analyzer: strategicApproveProvider("anthropic", nil, 20*time.Millisecond)},
+		Member{Role: "skeptic", PrimaryAxis: "skepticism", Analyzer: strategicFailureProvider("deepseek", errors.New("provider timeout"))},
+		Member{Role: "strategist", PrimaryAxis: "strategy", Analyzer: strategicApproveProvider("openai-strategist", nil, 0)},
+	)
+
+	votes, err := service.collectVotes(context.Background(), "session-1", "thread_review", "thread", &threadID, 1, "", nil, nil, nil, nil, "", nil)
+	if err == nil {
+		t.Fatal("expected partial-round error")
+	}
+	if len(votes) != 2 {
+		t.Fatalf("expected 2 persisted votes, got %d", len(votes))
+	}
+	if votes[0].SeatRole != "novelty_evaluator" || votes[1].SeatRole != "strategist" {
+		t.Fatalf("expected configured-order successes, got %+v", votes)
+	}
+	if len(store.voteUpserts) != 2 || store.voteUpserts[1].SeatRole != "strategist" {
+		t.Fatalf("expected later seat to persist despite middle failure, got %+v", store.voteUpserts)
+	}
+}
+
+func TestRunThreadSessionRecordsRetryStateAndSkipsAutoActions(t *testing.T) {
+	store := &strategicTestStore{
+		policy: research.PortfolioPolicy{MinActiveMoonshots: 1},
+	}
+	candidate := testStrategicCandidate()
+	service := NewService(nil, store, Config{},
+		Member{Role: "novelty_evaluator", PrimaryAxis: "novelty", Analyzer: strategicApproveProvider("anthropic", nil, 0)},
+		Member{Role: "skeptic", PrimaryAxis: "skepticism", Analyzer: strategicFailureProvider("deepseek", errors.New("TLS handshake timeout"))},
+		Member{Role: "strategist", PrimaryAxis: "strategy", Analyzer: strategicApproveProvider("openai-strategist", nil, 0)},
+	)
+
+	_, _, _, err := service.runThreadSession(context.Background(), "manual", store.policy, candidate, []research.StrategicThreadCandidate{candidate})
+	if err == nil {
+		t.Fatal("expected runThreadSession to return retryable partial-round error")
+	}
+	if len(store.voteUpserts) != 2 {
+		t.Fatalf("expected 2 strategic votes to persist, got %d", len(store.voteUpserts))
+	}
+	if len(store.allocations) != 0 {
+		t.Fatalf("expected no auto-actions to apply on retry path, got %+v", store.allocations)
+	}
+	if len(store.sessionUpdates) == 0 {
+		t.Fatal("expected retry session update")
+	}
+
+	lastUpdate := store.sessionUpdates[len(store.sessionUpdates)-1]
+	if lastUpdate.Status != "under_review" {
+		t.Fatalf("expected session to remain under_review, got %q", lastUpdate.Status)
+	}
+	if lastUpdate.Finished {
+		t.Fatal("expected partial retry session to remain unfinished")
+	}
+	if lastUpdate.CurrentRound != 1 {
+		t.Fatalf("expected retry current round 1, got %d", lastUpdate.CurrentRound)
+	}
+	if lastUpdate.Summary == "" {
+		t.Fatal("expected retry summary")
+	}
+
+	var evidence map[string]any
+	if err := json.Unmarshal(lastUpdate.EvidenceJSON, &evidence); err != nil {
+		t.Fatalf("unmarshal retry evidence: %v", err)
+	}
+	if evidence["partial_round_failure"] != true {
+		t.Fatalf("expected partial_round_failure evidence, got %+v", evidence)
+	}
+	failedSeats, ok := evidence["failed_seats"].([]any)
+	if !ok || len(failedSeats) != 1 {
+		t.Fatalf("expected one failed seat, got %+v", evidence["failed_seats"])
+	}
+	successfulSeats, ok := evidence["successful_seats"].([]any)
+	if !ok || len(successfulSeats) != 2 {
+		t.Fatalf("expected two successful seats, got %+v", evidence["successful_seats"])
 	}
 }

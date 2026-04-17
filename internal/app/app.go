@@ -241,6 +241,16 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 			LocalExecTimeout:             cfg.LocalExecTimeout,
 			LocalPromotionMaxRuntime:     cfg.LocalPromotionMaxRuntime,
 			LocalPromotionMaxBudgetCents: cfg.LocalPromotionMaxBudgetCents,
+			LocalCapabilityOverride: engineer.LocalCapabilityOverride{
+				AutoDetect:     cfg.LocalCapabilityAutoDetect,
+				AutoDetectSet:  cfg.LocalCapabilityAutoDetectSet,
+				MaxCPU:         cfg.LocalCapabilityMaxCPU,
+				MaxMemoryMiB:   cfg.LocalCapabilityMaxMemoryMiB,
+				GPUClasses:     cfg.LocalCapabilityGPUClasses,
+				GPUClassesSet:  cfg.LocalCapabilityGPUClassesSet,
+				MaxRuntime:     cfg.LocalCapabilityMaxRuntime,
+				MaxBudgetCents: cfg.LocalCapabilityMaxBudgetCents,
+			},
 		})
 		engineerService = engineerService.WithManifestRefresher(manifestRefresher).WithStrategicScheduler(strategicScheduler).WithArchitectScheduler(architectScheduler).WithTasteScheduler(tasteScheduler)
 		engineerDispatcher = engineerService

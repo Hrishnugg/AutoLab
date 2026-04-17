@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/Hrishnugg/AutoLab/internal/architect"
 	"github.com/Hrishnugg/AutoLab/internal/llmtrace"
@@ -43,9 +44,18 @@ type Member struct {
 	Analyzer    providers.AnalysisProvider
 }
 
+type researchStore interface {
+	llmtrace.Store
+	ListCouncilCandidates(context.Context, int) ([]research.CouncilCandidate, error)
+	UpdateCouncilEscalationStatus(context.Context, research.UpdateCouncilEscalationStatusParams) error
+	UpsertCouncilVote(context.Context, research.UpsertCouncilVoteParams) error
+	UpdateProposalStatus(context.Context, string, string, *string) error
+	InsertDiscoveryEntry(context.Context, research.InsertDiscoveryEntryParams) error
+}
+
 type Service struct {
 	logger                           *slog.Logger
-	research                         *research.Store
+	research                         researchStore
 	members                          []Member
 	requiredDistinctNonMockProviders int
 	configurationError               string
@@ -62,7 +72,76 @@ type candidateOutcome struct {
 	Recommendation string
 }
 
-func NewService(logger *slog.Logger, researchStore *research.Store, members ...Member) *Service {
+type councilVoteBuild struct {
+	vote MemberVote
+	call *providers.AnalysisCall
+}
+
+type councilVoteBuildResult struct {
+	index    int
+	role     string
+	provider string
+	build    councilVoteBuild
+	err      error
+}
+
+type councilRoundSeatSuccess struct {
+	Role     string `json:"role"`
+	Provider string `json:"provider"`
+}
+
+type councilRoundSeatFailure struct {
+	Role     string `json:"role"`
+	Provider string `json:"provider"`
+	Error    string `json:"error"`
+}
+
+type councilRoundError struct {
+	proposalID string
+	round      int
+	successes  []councilRoundSeatSuccess
+	failures   []councilRoundSeatFailure
+}
+
+func (e *councilRoundError) Error() string {
+	if e == nil {
+		return ""
+	}
+	parts := make([]string, 0, len(e.failures))
+	for _, failure := range e.failures {
+		parts = append(parts, fmt.Sprintf("%s (%s): %s", failure.Role, failure.Provider, failure.Error))
+	}
+	return fmt.Sprintf("council round %d for proposal %s requires retry after seat failures: %s", e.round, e.proposalID, strings.Join(parts, "; "))
+}
+
+func (e *councilRoundError) RetryEvidence() map[string]any {
+	if e == nil {
+		return map[string]any{}
+	}
+	return map[string]any{
+		"partial_round_failure": true,
+		"failed_seats":          e.failures,
+		"successful_seats":      e.successes,
+		"retry_summary":         e.RetrySummary(),
+		"failure_round":         e.round,
+	}
+}
+
+func (e *councilRoundError) RetrySummary() string {
+	if e == nil {
+		return ""
+	}
+	return fmt.Sprintf("Council round %d requires retry after partial seat failures.", e.round)
+}
+
+func (e *councilRoundError) RetryRound() int {
+	if e == nil {
+		return 0
+	}
+	return e.round
+}
+
+func NewService(logger *slog.Logger, researchStore researchStore, members ...Member) *Service {
 	configured := make([]Member, 0, len(members))
 	for _, member := range members {
 		if member.Analyzer == nil {
@@ -147,6 +226,7 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 
 	for _, candidate := range candidates {
 		outcome, err := s.processCandidate(ctx, candidate)
+		result.VotesCreated += outcome.VotesCreated
 		if err != nil {
 			if s.logger != nil {
 				s.logger.Error("council candidate failed", "proposal_id", candidate.ProposalID, "escalation_id", candidate.EscalationID, "error", err)
@@ -159,7 +239,6 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 
 		result.ProposalIDs = append(result.ProposalIDs, candidate.ProposalID)
 		result.EscalationIDs = append(result.EscalationIDs, candidate.EscalationID)
-		result.VotesCreated += outcome.VotesCreated
 		if outcome.RoundTwo {
 			result.RoundTwoCount++
 		}
@@ -194,12 +273,11 @@ func (s *Service) processCandidate(ctx context.Context, candidate research.Counc
 	}
 
 	roundOneVotes, err := s.collectVotes(ctx, candidate, 1, nil, nil)
-	if err != nil {
-		return candidateOutcome{}, err
-	}
-
 	outcome := candidateOutcome{
 		VotesCreated: len(roundOneVotes),
+	}
+	if err != nil {
+		return outcome, err
 	}
 
 	triggerReasons := ShouldRunSecondRound(decodeStringList(candidate.EscalationReasonsJSON), EvaluateVotes(roundOneVotes))
@@ -234,10 +312,10 @@ func (s *Service) processCandidate(ctx context.Context, candidate research.Counc
 		}
 
 		roundTwoVotes, err := s.collectVotes(ctx, candidate, 2, roundOneVotes, roundOneEval.RecommendationCounts)
-		if err != nil {
-			return candidateOutcome{}, err
-		}
 		outcome.VotesCreated += len(roundTwoVotes)
+		if err != nil {
+			return outcome, err
+		}
 		deliberation = ResolveAfterRoundTwo(candidate.ProposalTitle, candidate.EscalationSummary, candidate.EscalationReasonsJSON, roundOneVotes, roundTwoVotes, triggerReasons)
 	}
 
@@ -252,17 +330,68 @@ func (s *Service) processCandidate(ctx context.Context, candidate research.Counc
 }
 
 func (s *Service) collectVotes(ctx context.Context, candidate research.CouncilCandidate, round int, priorVotes []MemberVote, priorCounts map[string]int) ([]MemberVote, error) {
-	votes := make([]MemberVote, 0, len(s.members))
-	for _, member := range s.members {
-		vote, err := s.buildVote(ctx, candidate, member, round, priorVotes, priorCounts)
-		if err != nil {
-			return nil, fmt.Errorf("build council vote for proposal %s seat %s round %d: %w", candidate.ProposalID, member.Role, round, err)
+	workingContext := ""
+	if s.contexts != nil {
+		if contextResult, err := s.contexts.AssembleContext(ctx, manifests.ContextRequest{
+			Scope:      "proposal",
+			ThreadID:   &candidate.ThreadID,
+			ProposalID: &candidate.ProposalID,
+			Query:      strings.TrimSpace(candidate.ProposalTitle + " " + candidate.SourceTitle),
+		}); err == nil {
+			workingContext = contextResult.AssembledText
 		}
+	}
+
+	builds := s.collectVoteBuilds(ctx, candidate, round, priorVotes, priorCounts, workingContext)
+	votes := make([]MemberVote, 0, len(s.members))
+	successes := make([]councilRoundSeatSuccess, 0, len(builds))
+	failures := make([]councilRoundSeatFailure, 0)
+	for _, result := range builds {
+		if result.err != nil {
+			failures = append(failures, councilRoundSeatFailure{
+				Role:     result.role,
+				Provider: result.provider,
+				Error:    result.err.Error(),
+			})
+			continue
+		}
+
+		llmRunID, err := llmtrace.Persist(ctx, s.research, councilPromptVersionParams(), result.build.call)
+		if err != nil {
+			failures = append(failures, councilRoundSeatFailure{
+				Role:     result.role,
+				Provider: result.provider,
+				Error:    fmt.Sprintf("persist council llm trace: %v", err),
+			})
+			continue
+		}
+
+		vote := result.build.vote
+		vote.LLMRunID = llmRunID
 		if err := s.research.UpsertCouncilVote(ctx, vote.ToParams(candidate)); err != nil {
-			return nil, fmt.Errorf("upsert council vote for proposal %s seat %s round %d: %w", candidate.ProposalID, member.Role, round, err)
+			failures = append(failures, councilRoundSeatFailure{
+				Role:     result.role,
+				Provider: result.provider,
+				Error:    fmt.Sprintf("upsert council vote: %v", err),
+			})
+			continue
 		}
 		votes = append(votes, vote)
+		successes = append(successes, councilRoundSeatSuccess{
+			Role:     vote.CouncilRole,
+			Provider: vote.ModelProvider,
+		})
 	}
+
+	if len(failures) > 0 {
+		return votes, &councilRoundError{
+			proposalID: candidate.ProposalID,
+			round:      round,
+			successes:  successes,
+			failures:   failures,
+		}
+	}
+
 	return votes, nil
 }
 
@@ -374,11 +503,13 @@ func (s *Service) markCandidateForRetry(ctx context.Context, candidate research.
 	if err != nil {
 		return fmt.Errorf("marshal retry evidence: %w", err)
 	}
+	currentRound := retryRound(cause)
 	if err := s.research.UpdateCouncilEscalationStatus(ctx, research.UpdateCouncilEscalationStatusParams{
 		EscalationID: candidate.EscalationID,
 		Status:       "pending",
-		Summary:      "",
+		Summary:      retrySummary(cause),
 		EvidenceJSON: evidenceJSON,
+		CurrentRound: currentRound,
 	}); err != nil {
 		return fmt.Errorf("update escalation for retry: %w", err)
 	}
@@ -407,8 +538,31 @@ func mergeCouncilRetryEvidence(existing json.RawMessage, cause error) (json.RawM
 
 	merged["retry_count"] = retryCount + 1
 	merged["last_retry_error"] = cause.Error()
+	if provider, ok := cause.(interface{ RetryEvidence() map[string]any }); ok {
+		for key, value := range provider.RetryEvidence() {
+			merged[key] = value
+		}
+	}
 
 	return json.Marshal(merged)
+}
+
+func retrySummary(cause error) string {
+	if provider, ok := cause.(interface{ RetrySummary() string }); ok {
+		if summary := strings.TrimSpace(provider.RetrySummary()); summary != "" {
+			return summary
+		}
+	}
+	return "Council retry required."
+}
+
+func retryRound(cause error) *int {
+	if provider, ok := cause.(interface{ RetryRound() int }); ok {
+		if round := provider.RetryRound(); round > 0 {
+			return &round
+		}
+	}
+	return nil
 }
 
 func (s *Service) insertRoundTwoDiscoveryEntry(ctx context.Context, candidate research.CouncilCandidate, triggerReasons []string, roundOneVotes []MemberVote) error {
@@ -472,21 +626,34 @@ func (s *Service) insertDiscoveryEntry(ctx context.Context, candidate research.C
 	})
 }
 
-func (s *Service) buildVote(ctx context.Context, candidate research.CouncilCandidate, member Member, round int, priorVotes []MemberVote, priorCounts map[string]int) (MemberVote, error) {
-	if member.Analyzer == nil {
-		return MemberVote{}, fmt.Errorf("member %s analyzer not configured", member.Role)
+func (s *Service) collectVoteBuilds(ctx context.Context, candidate research.CouncilCandidate, round int, priorVotes []MemberVote, priorCounts map[string]int, workingContext string) []councilVoteBuildResult {
+	results := make([]councilVoteBuildResult, len(s.members))
+	var wg sync.WaitGroup
+	for index, member := range s.members {
+		wg.Add(1)
+		go func(index int, member Member) {
+			defer wg.Done()
+			build, err := s.reviewVote(ctx, candidate, member, round, priorVotes, priorCounts, workingContext)
+			provider := ""
+			if member.Analyzer != nil {
+				provider = member.Analyzer.Name()
+			}
+			results[index] = councilVoteBuildResult{
+				index:    index,
+				role:     member.Role,
+				provider: provider,
+				build:    build,
+				err:      err,
+			}
+		}(index, member)
 	}
+	wg.Wait()
+	return results
+}
 
-	workingContext := ""
-	if s.contexts != nil {
-		if contextResult, err := s.contexts.AssembleContext(ctx, manifests.ContextRequest{
-			Scope:      "proposal",
-			ThreadID:   &candidate.ThreadID,
-			ProposalID: &candidate.ProposalID,
-			Query:      strings.TrimSpace(candidate.ProposalTitle + " " + candidate.SourceTitle),
-		}); err == nil {
-			workingContext = contextResult.AssembledText
-		}
+func (s *Service) reviewVote(ctx context.Context, candidate research.CouncilCandidate, member Member, round int, priorVotes []MemberVote, priorCounts map[string]int, workingContext string) (councilVoteBuild, error) {
+	if member.Analyzer == nil {
+		return councilVoteBuild{}, fmt.Errorf("member %s analyzer not configured", member.Role)
 	}
 
 	review, err := member.Analyzer.ReviewProposal(ctx, providers.ProposalReviewRequest{
@@ -519,12 +686,7 @@ func (s *Service) buildVote(ctx context.Context, candidate research.CouncilCandi
 		PriorCouncilRecommendationCounts: cloneRecommendationCounts(priorCounts),
 	})
 	if err != nil {
-		return MemberVote{}, err
-	}
-
-	llmRunID, err := llmtrace.Persist(ctx, s.research, councilPromptVersionParams(), review.Call)
-	if err != nil {
-		return MemberVote{}, fmt.Errorf("persist council llm trace: %w", err)
+		return councilVoteBuild{}, err
 	}
 
 	reasoningJSON, err := json.Marshal(map[string]any{
@@ -534,7 +696,7 @@ func (s *Service) buildVote(ctx context.Context, candidate research.CouncilCandi
 		"disagreement_flags": review.DisagreementFlags,
 	})
 	if err != nil {
-		return MemberVote{}, fmt.Errorf("marshal council reasoning: %w", err)
+		return councilVoteBuild{}, fmt.Errorf("marshal council reasoning: %w", err)
 	}
 
 	scores := map[string]any{}
@@ -544,7 +706,7 @@ func (s *Service) buildVote(ctx context.Context, candidate research.CouncilCandi
 	scores["axis_score"] = review.AxisScore
 	scoresJSON, err := json.Marshal(scores)
 	if err != nil {
-		return MemberVote{}, fmt.Errorf("marshal council scores: %w", err)
+		return councilVoteBuild{}, fmt.Errorf("marshal council scores: %w", err)
 	}
 
 	modelProvider := member.Analyzer.Name()
@@ -566,17 +728,19 @@ func (s *Service) buildVote(ctx context.Context, candidate research.CouncilCandi
 		confidence = candidate.TasteConfidence
 	}
 
-	return MemberVote{
-		CouncilRole:    member.Role,
-		ModelProvider:  modelProvider,
-		ModelName:      modelName,
-		Recommendation: review.Recommendation,
-		Confidence:     confidence,
-		Summary:        review.Summary,
-		ReasoningJSON:  reasoningJSON,
-		ScoresJSON:     scoresJSON,
-		LLMRunID:       llmRunID,
-		Round:          round,
+	return councilVoteBuild{
+		vote: MemberVote{
+			CouncilRole:    member.Role,
+			ModelProvider:  modelProvider,
+			ModelName:      modelName,
+			Recommendation: review.Recommendation,
+			Confidence:     confidence,
+			Summary:        review.Summary,
+			ReasoningJSON:  reasoningJSON,
+			ScoresJSON:     scoresJSON,
+			Round:          round,
+		},
+		call: review.Call,
 	}, nil
 }
 

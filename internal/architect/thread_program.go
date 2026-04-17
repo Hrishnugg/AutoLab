@@ -427,7 +427,7 @@ func buildRevisionProposalParams(
 		value, err := json.Marshal(map[string]any{
 			"tier":             defaultString(revision.ComputeTier, "small"),
 			"expected_runtime": strings.TrimSpace(revision.ExpectedRuntime),
-			"gpu_class":        strings.TrimSpace(revision.GPUClass),
+			"gpu_class":        normalizePersistedGPUClass(revision.GPUClass),
 			"notes":            "Revised by thread-program planning.",
 		})
 		if err != nil {

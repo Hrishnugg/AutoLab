@@ -47,6 +47,8 @@ type DispatchRequest struct {
 type DispatchResult struct {
 	Processed           int      `json:"processed"`
 	Dispatched          int      `json:"dispatched"`
+	FallbackLaunches    int      `json:"fallback_launches"`
+	Blocked             int      `json:"blocked"`
 	ExistingExperiments int      `json:"existing_experiments"`
 	ExperimentIDs       []string `json:"experiment_ids"`
 	RunIDs              []string `json:"run_ids"`
@@ -66,16 +68,66 @@ type SyncResult struct {
 	RunIDs        []string `json:"run_ids"`
 }
 
+type researchStore interface {
+	ListEngineerDispatchCandidates(context.Context, int) ([]research.EngineerDispatchCandidate, error)
+	ListEngineerSyncCandidates(context.Context, int) ([]research.EngineerSyncCandidate, error)
+	ApplyExperimentRunSync(context.Context, research.ApplyExperimentRunSyncParams) error
+	GetExperimentDetail(context.Context, string) (research.ExperimentDetail, error)
+	EnsureExperiment(context.Context, research.EnsureExperimentParams) (research.Experiment, bool, error)
+	CreateExperimentRun(context.Context, research.CreateExperimentRunParams) (research.ExperimentRun, error)
+	UpdateExperimentRunLaunch(context.Context, research.UpdateExperimentRunLaunchParams) error
+	UpsertArtifact(context.Context, research.UpsertArtifactParams) error
+	InsertDiscoveryEntry(context.Context, research.InsertDiscoveryEntryParams) error
+}
+
 type Service struct {
-	logger    *slog.Logger
-	research  *research.Store
-	providers *providers.Registry
-	storage   *storage.LocalStore
-	config    ServiceConfig
-	refresher manifests.RefreshScheduler
-	strategic strategic.Scheduler
-	scheduler architect.Scheduler
-	taste     taste.Scheduler
+	logger          *slog.Logger
+	research        researchStore
+	providers       *providers.Registry
+	storage         *storage.LocalStore
+	config          ServiceConfig
+	localCapability LocalCapabilityProfile
+	refresher       manifests.RefreshScheduler
+	strategic       strategic.Scheduler
+	scheduler       architect.Scheduler
+	taste           taste.Scheduler
+}
+
+type providerLaunchError struct {
+	Provider string
+	Err      error
+}
+
+func (e *providerLaunchError) Error() string {
+	if e == nil {
+		return "provider launch failed"
+	}
+	return fmt.Sprintf("launch %s run: %v", e.Provider, e.Err)
+}
+
+func (e *providerLaunchError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+type launchRunResult struct {
+	Run       research.ExperimentRun
+	RunIDs    []string
+	Launched  bool
+	Fallback  bool
+	Blocked   bool
+	BlockText string
+}
+
+type dispatchCandidateResult struct {
+	ExperimentID string
+	RunIDs       []string
+	Created      bool
+	Dispatched   bool
+	FallbackUsed bool
+	Blocked      bool
 }
 
 func NewService(
@@ -100,13 +152,15 @@ func NewService(
 	if strings.TrimSpace(config.DefaultProvider) == "" {
 		config.DefaultProvider = "modal"
 	}
+	localCapability := buildLocalCapabilityProfile(config)
 
 	return &Service{
-		logger:    logger,
-		research:  researchStore,
-		providers: providerRegistry,
-		storage:   artifactStore,
-		config:    config,
+		logger:          logger,
+		research:        researchStore,
+		providers:       providerRegistry,
+		storage:         artifactStore,
+		config:          config,
+		localCapability: localCapability,
 	}
 }
 
@@ -152,18 +206,25 @@ func (s *Service) Dispatch(ctx context.Context, req DispatchRequest) (DispatchRe
 	}
 
 	for _, candidate := range candidates {
-		experimentID, runIDs, created, err := s.dispatchCandidate(ctx, candidate)
+		outcome, err := s.dispatchCandidate(ctx, candidate)
 		if err != nil {
 			return DispatchResult{}, err
 		}
-		if !created {
+		if !outcome.Created {
 			result.ExistingExperiments++
 			continue
 		}
 
-		result.Dispatched++
-		result.ExperimentIDs = append(result.ExperimentIDs, experimentID)
-		result.RunIDs = append(result.RunIDs, runIDs...)
+		result.ExperimentIDs = append(result.ExperimentIDs, outcome.ExperimentID)
+		result.RunIDs = append(result.RunIDs, outcome.RunIDs...)
+		if outcome.Blocked {
+			result.Blocked++
+		} else {
+			result.Dispatched++
+			if outcome.FallbackUsed {
+				result.FallbackLaunches++
+			}
+		}
 		if s.refresher != nil {
 			if err := s.refresher.ScheduleProposalAndThread(ctx, candidate.ProposalID, candidate.ThreadID, "engineer_dispatch_created_experiment_state"); err != nil {
 				return DispatchResult{}, fmt.Errorf("schedule manifest refresh from engineer dispatch: %w", err)
@@ -210,7 +271,7 @@ func (s *Service) Sync(ctx context.Context, req SyncRequest) (SyncResult, error)
 		if err != nil {
 			return SyncResult{}, fmt.Errorf("marshal metrics: %w", err)
 		}
-		providerMetadataJSON, err := json.Marshal(status.ProviderMetadata)
+		providerMetadataJSON, err := json.Marshal(mergeMetadataMaps(rawJSONToMap(candidate.ProviderMetadataJSON), status.ProviderMetadata))
 		if err != nil {
 			return SyncResult{}, fmt.Errorf("marshal provider metadata: %w", err)
 		}
@@ -383,22 +444,11 @@ func (s *Service) Rerun(ctx context.Context, experimentID string) (research.Expe
 		parentRunID = &detail.Runs[0].ID
 	}
 
-	run, err := s.createAndLaunchRun(ctx, detail.Experiment, parentRunID, candidate, specMap, validation, map[string]any{
+	launchResult, err := s.launchRunWithFallbacks(ctx, detail.Experiment, parentRunID, candidate, specMap, templateManifest, validation, map[string]any{
 		"launch_reason": "operator_rerun",
 	})
-	targetRunID := run.ID
 	if err != nil {
-		if validation.Resolved.ExecutionMode == ExecutionModeLocalPython && providers.IsPreflightError(err) {
-			runIDs, promoteErr := s.promoteLocalPreflightFailure(ctx, detail.Experiment, run, candidate, specMap, templateManifest, validation, err)
-			if len(runIDs) > 0 {
-				targetRunID = runIDs[len(runIDs)-1]
-			}
-			if promoteErr != nil {
-				return research.ExperimentRunDetail{}, promoteErr
-			}
-		} else {
-			return research.ExperimentRunDetail{}, fmt.Errorf("rerun experiment %s: %w", experimentID, err)
-		}
+		return research.ExperimentRunDetail{}, fmt.Errorf("rerun experiment %s: %w", experimentID, err)
 	}
 
 	if s.refresher != nil {
@@ -406,6 +456,10 @@ func (s *Service) Rerun(ctx context.Context, experimentID string) (research.Expe
 			return research.ExperimentRunDetail{}, err
 		}
 	}
+	if launchResult.Blocked {
+		return research.ExperimentRunDetail{}, fmt.Errorf("rerun experiment %s blocked: %s", experimentID, launchResult.BlockText)
+	}
+	targetRunID := launchResult.Run.ID
 
 	updatedDetail, err := s.research.GetExperimentDetail(ctx, experimentID)
 	if err != nil {
@@ -438,16 +492,16 @@ func (s *Service) Pause(ctx context.Context, experimentID string) error {
 	return provider.PauseRun(ctx, run.ProviderRunID)
 }
 
-func (s *Service) dispatchCandidate(ctx context.Context, candidate research.EngineerDispatchCandidate) (string, []string, bool, error) {
+func (s *Service) dispatchCandidate(ctx context.Context, candidate research.EngineerDispatchCandidate) (dispatchCandidateResult, error) {
 	templateName := "paper_reproduction_v1"
 	templateManifest, _, err := loadTemplateManifest(templateName)
 	if err != nil {
-		return "", nil, false, err
+		return dispatchCandidateResult{}, err
 	}
 
 	specMap, experimentSpecJSON, validation, err := s.buildExperimentSpec(candidate, templateManifest)
 	if err != nil {
-		return "", nil, false, err
+		return dispatchCandidateResult{}, err
 	}
 
 	experiment, created, err := s.research.EnsureExperiment(ctx, research.EnsureExperimentParams{
@@ -464,29 +518,30 @@ func (s *Service) dispatchCandidate(ctx context.Context, candidate research.Engi
 		BudgetCents:        validation.Resolved.BudgetCents,
 	})
 	if err != nil {
-		return "", nil, false, err
+		return dispatchCandidateResult{}, err
 	}
 	if !created {
-		runIDs, relaunched, err := s.retryPendingLaunch(ctx, experiment, candidate, specMap, validation)
+		outcome, err := s.retryPendingLaunch(ctx, experiment, candidate, specMap, templateManifest, validation)
 		if err != nil {
-			return "", nil, false, err
+			return dispatchCandidateResult{}, err
 		}
-		if relaunched {
-			return experiment.ID, runIDs, true, nil
-		}
-		return experiment.ID, nil, false, nil
+		outcome.ExperimentID = experiment.ID
+		return outcome, nil
 	}
 
-	run, err := s.createAndLaunchRun(ctx, experiment, nil, candidate, specMap, validation, map[string]any{})
+	launchResult, err := s.launchRunWithFallbacks(ctx, experiment, nil, candidate, specMap, templateManifest, validation, map[string]any{})
 	if err != nil {
-		if validation.Resolved.ExecutionMode == ExecutionModeLocalPython && providers.IsPreflightError(err) {
-			runIDs, promoteErr := s.promoteLocalPreflightFailure(ctx, experiment, run, candidate, specMap, templateManifest, validation, err)
-			return experiment.ID, runIDs, true, promoteErr
-		}
-		return "", nil, false, fmt.Errorf("launch provider run for proposal %s: %w", candidate.ProposalID, err)
+		return dispatchCandidateResult{}, fmt.Errorf("launch provider run for proposal %s: %w", candidate.ProposalID, err)
 	}
 
-	return experiment.ID, []string{run.ID}, true, nil
+	return dispatchCandidateResult{
+		ExperimentID: experiment.ID,
+		RunIDs:       launchResult.RunIDs,
+		Created:      true,
+		Dispatched:   launchResult.Launched,
+		FallbackUsed: launchResult.Fallback,
+		Blocked:      launchResult.Blocked,
+	}, nil
 }
 
 func (s *Service) retryPendingLaunch(
@@ -494,19 +549,20 @@ func (s *Service) retryPendingLaunch(
 	experiment research.Experiment,
 	candidate research.EngineerDispatchCandidate,
 	specMap map[string]any,
+	templateManifest TemplateManifest,
 	validation RunSpecValidationResult,
-) ([]string, bool, error) {
+) (dispatchCandidateResult, error) {
 	detail, err := s.research.GetExperimentDetail(ctx, experiment.ID)
 	if err != nil {
-		return nil, false, err
+		return dispatchCandidateResult{}, err
 	}
 	if len(detail.Runs) == 0 {
-		return nil, false, nil
+		return dispatchCandidateResult{}, nil
 	}
 
 	latestRun := detail.Runs[0]
 	if strings.TrimSpace(latestRun.ProviderRunID) != "" || !strings.EqualFold(latestRun.Status, "queued") {
-		return nil, false, nil
+		return dispatchCandidateResult{}, nil
 	}
 
 	failureSummary := "Previous launch attempt never recorded a provider_run_id; replacing queued run."
@@ -528,17 +584,207 @@ func (s *Service) retryPendingLaunch(
 		ProviderMetadataJSON:      providerMetadataJSON,
 		FinishedAt:                timePointer(time.Now().UTC()),
 	}); err != nil {
-		return nil, false, err
+		return dispatchCandidateResult{}, err
 	}
 
-	replacementRun, err := s.createAndLaunchRun(ctx, experiment, &latestRun.ID, candidate, specMap, validation, map[string]any{
+	launchResult, err := s.launchRunWithFallbacks(ctx, experiment, &latestRun.ID, candidate, specMap, templateManifest, validation, map[string]any{
 		"launch_reason": "retry_after_missing_provider_run_id",
 	})
 	if err != nil {
-		return nil, false, fmt.Errorf("retry launch for proposal %s: %w", candidate.ProposalID, err)
+		return dispatchCandidateResult{}, fmt.Errorf("retry launch for proposal %s: %w", candidate.ProposalID, err)
 	}
 
-	return []string{latestRun.ID, replacementRun.ID}, true, nil
+	runIDs := append([]string{latestRun.ID}, launchResult.RunIDs...)
+	return dispatchCandidateResult{
+		RunIDs:       runIDs,
+		Created:      true,
+		Dispatched:   launchResult.Launched,
+		FallbackUsed: launchResult.Fallback,
+		Blocked:      launchResult.Blocked,
+	}, nil
+}
+
+func (s *Service) launchRunWithFallbacks(
+	ctx context.Context,
+	experiment research.Experiment,
+	parentRunID *string,
+	candidate research.EngineerDispatchCandidate,
+	specMap map[string]any,
+	templateManifest TemplateManifest,
+	validation RunSpecValidationResult,
+	launchMetadata map[string]any,
+) (launchRunResult, error) {
+	run, err := s.createAndLaunchRun(ctx, experiment, parentRunID, candidate, specMap, validation, launchMetadata)
+	if err == nil {
+		return launchRunResult{
+			Run:      run,
+			RunIDs:   []string{run.ID},
+			Launched: true,
+		}, nil
+	}
+	if run.ID == "" {
+		return launchRunResult{}, err
+	}
+
+	switch {
+	case validation.Resolved.ExecutionMode == ExecutionModeLocalPython && providers.IsPreflightError(err):
+		return s.promoteLocalPreflightFailure(ctx, experiment, run, candidate, specMap, templateManifest, validation, err)
+	case validation.Resolved.ExecutionMode == ExecutionModeModal && isModalFallbackEligibleError(err):
+		return s.fallbackModalLaunchFailure(ctx, experiment, run, candidate, specMap, templateManifest, validation, launchMetadata, err)
+	case isProviderLaunchError(err):
+		blockText := fmt.Sprintf("%s launch failed: %s", validation.Resolved.ExecutionMode, err)
+		if failureErr := s.recordRunFailure(ctx, experiment.ID, run.ID, validation, blockText, mergeMetadataMaps(
+			defaultLaunchMetadata(validation.Resolved.ExecutionMode, validation.Resolved.ExecutionMode),
+			map[string]any{
+				"launch_phase": "provider_launch_failed",
+				"error":        err.Error(),
+			},
+			launchMetadata,
+		)); failureErr != nil {
+			return launchRunResult{}, failureErr
+		}
+		return launchRunResult{
+			RunIDs:    []string{run.ID},
+			Blocked:   true,
+			BlockText: blockText,
+		}, nil
+	default:
+		return launchRunResult{}, err
+	}
+}
+
+func (s *Service) fallbackModalLaunchFailure(
+	ctx context.Context,
+	experiment research.Experiment,
+	originalRun research.ExperimentRun,
+	candidate research.EngineerDispatchCandidate,
+	specMap map[string]any,
+	templateManifest TemplateManifest,
+	validation RunSpecValidationResult,
+	launchMetadata map[string]any,
+	launchErr error,
+) (launchRunResult, error) {
+	fallbackSummary := launchErr.Error()
+	canFallback, reason := s.localCapability.SupportsFallback(validation.Resolved)
+	if !canFallback {
+		blockText := fmt.Sprintf("modal launch failed before provider run establishment: %s. local fallback unavailable: %s", fallbackSummary, reason)
+		if err := s.recordRunFailure(ctx, experiment.ID, originalRun.ID, validation, blockText, mergeMetadataMaps(
+			defaultLaunchMetadata(ExecutionModeModal, ExecutionModeModal),
+			map[string]any{
+				"launch_phase":              "provider_launch_failed",
+				"fallback_evaluated":        true,
+				"fallback_from":             ExecutionModeModal,
+				"fallback_to":               ExecutionModeLocalPython,
+				"fallback_reason":           fallbackSummary,
+				"local_fallback_blocker":    reason,
+				"local_capability_snapshot": s.localCapability.Snapshot(),
+				"error":                     fallbackSummary,
+			},
+			launchMetadata,
+		), "restore_modal_or_adjust_local_capability"); err != nil {
+			return launchRunResult{}, err
+		}
+		return launchRunResult{
+			RunIDs:    []string{originalRun.ID},
+			Blocked:   true,
+			BlockText: blockText,
+		}, nil
+	}
+
+	originalFailureSummary := fmt.Sprintf("modal launch failed before provider run establishment: %s. relaunched via local_python fallback", fallbackSummary)
+	if err := s.recordRunFailure(ctx, experiment.ID, originalRun.ID, validation, originalFailureSummary, mergeMetadataMaps(
+		defaultLaunchMetadata(ExecutionModeModal, ExecutionModeModal),
+		map[string]any{
+			"launch_phase":              "provider_launch_failed",
+			"fallback_evaluated":        true,
+			"fallback_from":             ExecutionModeModal,
+			"fallback_to":               ExecutionModeLocalPython,
+			"fallback_reason":           fallbackSummary,
+			"fallback_result":           "launching_local_python",
+			"local_capability_snapshot": s.localCapability.Snapshot(),
+			"error":                     fallbackSummary,
+		},
+		launchMetadata,
+	)); err != nil {
+		return launchRunResult{}, err
+	}
+
+	fallbackValidation := validation
+	fallbackValidation.Resolved.ExecutionMode = ExecutionModeLocalPython
+	fallbackValidation.Warnings = append(append([]string(nil), validation.Warnings...), "fallback_after_modal_launch_failure")
+	revalidated, err := validateRunSpec(fallbackValidation.Resolved, templateManifest, s.config, s.localCapability)
+	if err != nil {
+		blockText := fmt.Sprintf("modal launch failed before provider run establishment: %s. local fallback unavailable: %s", fallbackSummary, err)
+		if err := s.recordRunFailure(ctx, experiment.ID, originalRun.ID, validation, blockText, mergeMetadataMaps(
+			defaultLaunchMetadata(ExecutionModeModal, ExecutionModeModal),
+			map[string]any{
+				"launch_phase":              "provider_launch_failed",
+				"fallback_evaluated":        true,
+				"fallback_from":             ExecutionModeModal,
+				"fallback_to":               ExecutionModeLocalPython,
+				"fallback_reason":           fallbackSummary,
+				"local_fallback_blocker":    err.Error(),
+				"local_capability_snapshot": s.localCapability.Snapshot(),
+				"error":                     fallbackSummary,
+			},
+			launchMetadata,
+		), "restore_modal_or_adjust_local_capability"); err != nil {
+			return launchRunResult{}, err
+		}
+		return launchRunResult{
+			RunIDs:    []string{originalRun.ID},
+			Blocked:   true,
+			BlockText: blockText,
+		}, nil
+	}
+
+	fallbackRun, err := s.createAndLaunchRun(ctx, experiment, &originalRun.ID, candidate, specMap, revalidated, mergeMetadataMaps(
+		map[string]any{
+			"launch_reason":             "fallback_after_modal_launch_failure",
+			"primary_provider":          ExecutionModeModal,
+			"launched_provider":         ExecutionModeLocalPython,
+			"fallback_from":             ExecutionModeModal,
+			"fallback_to":               ExecutionModeLocalPython,
+			"fallback_reason":           fallbackSummary,
+			"local_capability_snapshot": s.localCapability.Snapshot(),
+		},
+		launchMetadata,
+	))
+	result := launchRunResult{
+		RunIDs:   []string{originalRun.ID},
+		Fallback: true,
+	}
+	if fallbackRun.ID != "" {
+		result.RunIDs = append(result.RunIDs, fallbackRun.ID)
+	}
+	if err != nil {
+		if fallbackRun.ID != "" && isProviderLaunchErrorForProvider(err, ExecutionModeLocalPython) {
+			blockText := fmt.Sprintf("modal launch failed before provider run establishment: %s. local fallback launch failed: %s", fallbackSummary, err)
+			if failureErr := s.recordRunFailure(ctx, experiment.ID, fallbackRun.ID, revalidated, blockText, mergeMetadataMaps(
+				defaultLaunchMetadata(ExecutionModeModal, ExecutionModeLocalPython),
+				map[string]any{
+					"launch_reason":             "fallback_after_modal_launch_failure",
+					"launch_phase":              "provider_launch_failed",
+					"fallback_from":             ExecutionModeModal,
+					"fallback_to":               ExecutionModeLocalPython,
+					"fallback_reason":           fallbackSummary,
+					"local_capability_snapshot": s.localCapability.Snapshot(),
+					"error":                     err.Error(),
+				},
+				launchMetadata,
+			), "restore_modal_or_adjust_local_capability"); failureErr != nil {
+				return launchRunResult{}, failureErr
+			}
+			result.Blocked = true
+			result.BlockText = blockText
+			return result, nil
+		}
+		return launchRunResult{}, err
+	}
+
+	result.Run = fallbackRun
+	result.Launched = true
+	return result, nil
 }
 
 func (s *Service) createAndLaunchRun(
@@ -574,12 +820,9 @@ func (s *Service) createAndLaunchRun(
 		return run, err
 	}
 
-	preLaunchMetadata := map[string]any{
+	preLaunchMetadata := mergeMetadataMaps(defaultLaunchMetadata(validation.Resolved.ExecutionMode, validation.Resolved.ExecutionMode), map[string]any{
 		"launch_phase": "pre_launch",
-	}
-	for key, value := range launchMetadata {
-		preLaunchMetadata[key] = value
-	}
+	}, launchMetadata)
 	preLaunchMetadataJSON, err := runProviderMetadataJSON(validation, preLaunchMetadata)
 	if err != nil {
 		return run, err
@@ -602,16 +845,21 @@ func (s *Service) createAndLaunchRun(
 
 	provider, err := s.providers.Get(validation.Resolved.ExecutionMode)
 	if err != nil {
-		return run, err
+		return run, &providerLaunchError{Provider: validation.Resolved.ExecutionMode, Err: err}
 	}
 
 	runSpec := buildProviderRunSpec(experiment.ID, candidate, workspace, validation, specMap)
 	providerRun, err := provider.LaunchRun(ctx, runSpec)
 	if err != nil {
-		return run, err
+		return run, &providerLaunchError{Provider: validation.Resolved.ExecutionMode, Err: err}
 	}
 
-	providerMetadataJSON, err := runProviderMetadataJSON(validation, providerRun.Metadata)
+	providerMetadataJSON, err := runProviderMetadataJSON(validation, mergeMetadataMaps(
+		defaultLaunchMetadata(validation.Resolved.ExecutionMode, validation.Resolved.ExecutionMode),
+		map[string]any{"launch_phase": "launched"},
+		launchMetadata,
+		providerRun.Metadata,
+	))
 	if err != nil {
 		return run, fmt.Errorf("marshal provider launch metadata: %w", err)
 	}
@@ -643,121 +891,76 @@ func (s *Service) promoteLocalPreflightFailure(
 	templateManifest TemplateManifest,
 	validation RunSpecValidationResult,
 	launchErr error,
-) ([]string, error) {
+) (launchRunResult, error) {
 	failureSummary := launchErr.Error()
-	failureClass, failureStage, retryable, recommendedAction := classifyExperimentFailure("failed", failureSummary)
-	metadataJSON, _ := runProviderMetadataJSON(validation, map[string]any{
-		"provider":      ExecutionModeLocalPython,
-		"launch_reason": "preflight_failed",
-		"error":         failureSummary,
-	})
-	if err := s.research.ApplyExperimentRunSync(ctx, research.ApplyExperimentRunSyncParams{
-		ExperimentID:              experiment.ID,
-		RunID:                     originalRun.ID,
-		Status:                    "failed",
-		MetricsJSON:               json.RawMessage(`{}`),
-		FailureSummary:            failureSummary,
-		FailureClass:              failureClass,
-		FailureStage:              failureStage,
-		Retryable:                 retryable,
-		RecommendedOperatorAction: recommendedAction,
-		ProviderMetadataJSON:      metadataJSON,
-		FinishedAt:                timePointer(time.Now().UTC()),
-	}); err != nil {
-		return nil, err
-	}
-
-	modalProvider, err := s.providers.Get("modal")
-	if err != nil {
-		return nil, fmt.Errorf("local preflight failed and modal promotion unavailable: %w", err)
+	if err := s.recordRunFailure(ctx, experiment.ID, originalRun.ID, validation, failureSummary, mergeMetadataMaps(
+		defaultLaunchMetadata(ExecutionModeLocalPython, ExecutionModeLocalPython),
+		map[string]any{
+			"launch_reason":   "preflight_failed",
+			"launch_phase":    "provider_launch_failed",
+			"fallback_from":   ExecutionModeLocalPython,
+			"fallback_to":     ExecutionModeModal,
+			"fallback_reason": failureSummary,
+			"error":           failureSummary,
+		},
+	)); err != nil {
+		return launchRunResult{}, err
 	}
 
 	promotedValidation := validation
 	promotedValidation.Resolved.ExecutionMode = ExecutionModeModal
 	promotedValidation.Warnings = append(append([]string(nil), validation.Warnings...), "promoted_after_local_preflight_failure")
-	promotedValidation, err = validateRunSpec(promotedValidation.Resolved, templateManifest, s.config)
+	promotedValidation, err := validateRunSpec(promotedValidation.Resolved, templateManifest, s.config, s.localCapability)
 	if err != nil {
-		return nil, fmt.Errorf("revalidate promoted modal run: %w", err)
+		return launchRunResult{}, fmt.Errorf("revalidate promoted modal run: %w", err)
 	}
 
-	promotedRun, err := s.research.CreateExperimentRun(ctx, research.CreateExperimentRunParams{
-		ExperimentID:         experiment.ID,
-		ParentRunID:          &originalRun.ID,
-		ProviderName:         ExecutionModeModal,
-		RunStatus:            "queued",
-		CodeRef:              "",
-		DatasetRefsJSON:      json.RawMessage(`[]`),
-		EnvironmentRef:       ExecutionModeModal,
-		Seed:                 42,
-		RunConfigJSON:        json.RawMessage(`{}`),
-		WorkspaceURI:         "",
-		FailureSummary:       "",
-		ProviderMetadataJSON: json.RawMessage(`{}`),
+	promotedRun, err := s.createAndLaunchRun(ctx, experiment, &originalRun.ID, candidate, specMap, promotedValidation, map[string]any{
+		"launch_reason":     "promoted_after_local_preflight_failure",
+		"primary_provider":  ExecutionModeLocalPython,
+		"launched_provider": ExecutionModeModal,
+		"fallback_from":     ExecutionModeLocalPython,
+		"fallback_to":       ExecutionModeModal,
+		"fallback_reason":   failureSummary,
 	})
+	result := launchRunResult{
+		RunIDs:   []string{originalRun.ID},
+		Fallback: true,
+	}
+	if promotedRun.ID != "" {
+		result.RunIDs = append(result.RunIDs, promotedRun.ID)
+	}
 	if err != nil {
-		return nil, err
+		if promotedRun.ID != "" && isProviderLaunchErrorForProvider(err, ExecutionModeModal) {
+			blockText := fmt.Sprintf("modal promotion after local preflight failure failed: %s", err)
+			if failureErr := s.recordRunFailure(ctx, experiment.ID, promotedRun.ID, promotedValidation, blockText, mergeMetadataMaps(
+				defaultLaunchMetadata(ExecutionModeLocalPython, ExecutionModeModal),
+				map[string]any{
+					"launch_reason":   "promoted_after_local_preflight_failure",
+					"launch_phase":    "provider_launch_failed",
+					"fallback_from":   ExecutionModeLocalPython,
+					"fallback_to":     ExecutionModeModal,
+					"fallback_reason": failureSummary,
+					"error":           err.Error(),
+				},
+			)); failureErr != nil {
+				return launchRunResult{}, failureErr
+			}
+			result.Blocked = true
+			result.BlockText = blockText
+			return result, nil
+		}
+		return launchRunResult{}, err
 	}
 
-	promotedWorkspace, err := materializeWorkspace(ctx, s.config, experiment, promotedRun, candidate, promotedValidation, specMap)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.persistWorkspaceManifest(ctx, promotedRun.ID, promotedWorkspace); err != nil {
-		return nil, err
-	}
-
-	preLaunchMetadataJSON, err := runProviderMetadataJSON(promotedValidation, map[string]any{
-		"launch_reason": "promoted",
-		"launch_phase":  "pre_launch",
-	})
-	if err != nil {
-		return nil, err
-	}
-	if err := s.research.UpdateExperimentRunLaunch(ctx, research.UpdateExperimentRunLaunchParams{
-		ExperimentID:         experiment.ID,
-		RunID:                promotedRun.ID,
-		ProviderRunID:        "",
-		Status:               "queued",
-		CodeRef:              promotedWorkspace.CodeRef,
-		DatasetRefsJSON:      promotedWorkspace.DatasetRefsJSON,
-		EnvironmentRef:       promotedWorkspace.EnvironmentRef,
-		Seed:                 42,
-		RunConfigJSON:        promotedWorkspace.RunConfigJSON,
-		WorkspaceURI:         promotedWorkspace.URI,
-		ProviderMetadataJSON: preLaunchMetadataJSON,
-	}); err != nil {
-		return nil, err
-	}
-
-	runSpec := buildProviderRunSpec(experiment.ID, candidate, promotedWorkspace, promotedValidation, specMap)
-	providerRun, err := modalProvider.LaunchRun(ctx, runSpec)
-	if err != nil {
-		return nil, fmt.Errorf("launch promoted modal run: %w", err)
-	}
-
-	providerMetadataJSON, _ := runProviderMetadataJSON(promotedValidation, providerRun.Metadata)
-	if err := s.research.UpdateExperimentRunLaunch(ctx, research.UpdateExperimentRunLaunchParams{
-		ExperimentID:         experiment.ID,
-		RunID:                promotedRun.ID,
-		ProviderRunID:        providerRun.ProviderRunID,
-		Status:               providerRun.Status,
-		CodeRef:              promotedWorkspace.CodeRef,
-		DatasetRefsJSON:      promotedWorkspace.DatasetRefsJSON,
-		EnvironmentRef:       ExecutionModeModal,
-		Seed:                 42,
-		RunConfigJSON:        promotedWorkspace.RunConfigJSON,
-		WorkspaceURI:         promotedWorkspace.URI,
-		ProviderMetadataJSON: providerMetadataJSON,
-	}); err != nil {
-		return nil, err
-	}
-
-	return []string{originalRun.ID, promotedRun.ID}, nil
+	result.Run = promotedRun
+	result.Launched = true
+	return result, nil
 }
 
 func (s *Service) buildExperimentSpec(candidate research.EngineerDispatchCandidate, manifest TemplateManifest) (map[string]any, json.RawMessage, RunSpecValidationResult, error) {
 	originalRunSpec := buildAgentRunSpec(candidate, manifest, s.config)
-	validation, err := validateRunSpec(originalRunSpec, manifest, s.config)
+	validation, err := validateRunSpec(originalRunSpec, manifest, s.config, s.localCapability)
 	if err != nil {
 		return nil, nil, RunSpecValidationResult{}, err
 	}
@@ -938,6 +1141,101 @@ func (s *Service) saveArtifactBytes(ctx context.Context, runID, filename string,
 	return storageURI, hex.EncodeToString(checksum[:]), int64(len(data)), nil
 }
 
+func (s *Service) recordRunFailure(
+	ctx context.Context,
+	experimentID string,
+	runID string,
+	validation RunSpecValidationResult,
+	failureSummary string,
+	metadata map[string]any,
+	recommendedActionOverride ...string,
+) error {
+	failureClass, failureStage, retryable, recommendedAction := classifyExperimentFailure("failed", failureSummary)
+	if len(recommendedActionOverride) > 0 && strings.TrimSpace(recommendedActionOverride[0]) != "" {
+		recommendedAction = strings.TrimSpace(recommendedActionOverride[0])
+	}
+	metadataJSON, err := runProviderMetadataJSON(validation, metadata)
+	if err != nil {
+		return err
+	}
+	return s.research.ApplyExperimentRunSync(ctx, research.ApplyExperimentRunSyncParams{
+		ExperimentID:              experimentID,
+		RunID:                     runID,
+		Status:                    "failed",
+		MetricsJSON:               json.RawMessage(`{}`),
+		FailureSummary:            failureSummary,
+		FailureClass:              failureClass,
+		FailureStage:              failureStage,
+		Retryable:                 retryable,
+		RecommendedOperatorAction: recommendedAction,
+		ProviderMetadataJSON:      metadataJSON,
+		FinishedAt:                timePointer(time.Now().UTC()),
+	})
+}
+
+func defaultLaunchMetadata(primaryProvider, launchedProvider string) map[string]any {
+	return map[string]any{
+		"primary_provider":  primaryProvider,
+		"launched_provider": launchedProvider,
+	}
+}
+
+func mergeMetadataMaps(values ...map[string]any) map[string]any {
+	merged := make(map[string]any)
+	for _, value := range values {
+		for key, item := range value {
+			merged[key] = item
+		}
+	}
+	return merged
+}
+
+func isProviderLaunchError(err error) bool {
+	var target *providerLaunchError
+	return errors.As(err, &target)
+}
+
+func isProviderLaunchErrorForProvider(err error, provider string) bool {
+	var target *providerLaunchError
+	if !errors.As(err, &target) {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(target.Provider), strings.TrimSpace(provider))
+}
+
+func isModalFallbackEligibleError(err error) bool {
+	if !isProviderLaunchErrorForProvider(err, ExecutionModeModal) {
+		return false
+	}
+	summary := strings.ToLower(strings.TrimSpace(err.Error()))
+	switch {
+	case strings.Contains(summary, "modal provider not configured"):
+		return true
+	case strings.Contains(summary, "create modal client"):
+		return true
+	case strings.Contains(summary, "lookup modal app"):
+		return true
+	case strings.Contains(summary, "create modal sandbox"):
+		return true
+	case strings.Contains(summary, "resourceexhausted"):
+		return true
+	case strings.Contains(summary, "spend limit"):
+		return true
+	case strings.Contains(summary, "quota"):
+		return true
+	case strings.Contains(summary, "unauthenticated"):
+		return true
+	case strings.Contains(summary, "permissiondenied"):
+		return true
+	case strings.Contains(summary, "auth"):
+		return true
+	case providers.IsPreflightError(err):
+		return true
+	default:
+		return false
+	}
+}
+
 func buildProviderRunSpec(
 	experimentID string,
 	candidate research.EngineerDispatchCandidate,
@@ -1053,6 +1351,18 @@ func rawJSONToAny(data json.RawMessage) any {
 	return value
 }
 
+func rawJSONToMap(data json.RawMessage) map[string]any {
+	if len(data) == 0 {
+		return map[string]any{}
+	}
+
+	var value map[string]any
+	if err := json.Unmarshal(data, &value); err != nil {
+		return map[string]any{}
+	}
+	return value
+}
+
 func isTerminalRunStatus(status string) bool {
 	switch status {
 	case "succeeded", "failed", "cancelled", "timed_out":
@@ -1154,6 +1464,12 @@ func classifyExperimentFailure(status, failureSummary string) (string, string, b
 		return "operator_cancelled", "execution", true, "rerun_after_review"
 	case status == "timed_out" || strings.Contains(summary, "timed out") || strings.Contains(summary, "timeout"):
 		return "timeout", "execution", true, "inspect_logs_and_rerun"
+	case strings.Contains(summary, "local fallback unavailable"):
+		return "launch", "launch", true, "restore_modal_or_adjust_local_capability"
+	case strings.Contains(summary, "spend limit") || strings.Contains(summary, "quota") || strings.Contains(summary, "resourceexhausted"):
+		return "resource", "launch", true, "restore_provider_capacity_or_retry"
+	case strings.Contains(summary, "modal provider not configured") || strings.Contains(summary, "create modal client") || strings.Contains(summary, "lookup modal app") || strings.Contains(summary, "permissiondenied") || strings.Contains(summary, "unauthenticated"):
+		return "launch", "launch", true, "fix_provider_configuration_or_retry"
 	case strings.Contains(summary, "preflight") || strings.Contains(summary, "provider_run_id"):
 		return "launch", "launch", true, "fix_configuration_or_retry"
 	case strings.Contains(summary, "memory") || strings.Contains(summary, "oom"):
