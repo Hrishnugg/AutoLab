@@ -1,10 +1,11 @@
 import { Link, useParams } from '@tanstack/react-router';
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { fetchApi, postApi } from '@/lib/api-client';
+import { fetchApi, fetchApiParsed, postApi } from '@/lib/api-client';
 import { LiveBadge } from '@/components/ui/live-badge';
-import { truncateId } from '@/lib/format';
+import { formatApiError, truncateId } from '@/lib/format';
 import { useLiveSubscription } from '@/lib/live-updates';
+import { ExperimentDetailSchema } from '@/lib/schemas/experiments';
 import { getRunCircleClass, STATUS_BG, formatCents } from './experiments-constants';
 import type { ExperimentDetail } from '@/types/experiments';
 
@@ -89,8 +90,10 @@ export function ExperimentDetailPage() {
 
   const { data, isLoading, isError } = useQuery({
     queryKey: ['experiments', 'detail', experimentId],
-    queryFn: () =>
-      fetchApi<{ experiment: ExperimentDetail }>(`/api/v1/experiments/${experimentId}`),
+    queryFn: async () => {
+      const parsed = await fetchApiParsed(`/api/v1/experiments/${experimentId}`, undefined, ExperimentDetailSchema);
+      return parsed as unknown as { experiment: ExperimentDetail };
+    },
   });
   const experiment = data?.experiment;
   useLiveSubscription({
@@ -199,7 +202,7 @@ export function ExperimentDetailPage() {
       await invalidateExperimentData();
       setActionFeedback(successMessage);
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : 'Action failed');
+      setActionError(formatApiError(error, 'Action failed'));
     } finally {
       setPendingAction(null);
     }

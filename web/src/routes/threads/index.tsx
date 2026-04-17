@@ -1,8 +1,9 @@
 import { Link, useParams } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
-import { fetchApi } from '@/lib/api-client';
+import { fetchApi, fetchApiParsed } from '@/lib/api-client';
 import { formatRelativeTime } from '@/lib/format';
 import { useLiveSubscription } from '@/lib/live-updates';
+import { ThreadDetailSchema } from '@/lib/schemas/threads';
 import type { ManifestRecord } from '@/types/manifest';
 
 interface ThreadDetailResponse {
@@ -183,7 +184,10 @@ export function ThreadOverviewPage() {
 
   const { data, isLoading, isError } = useQuery({
     queryKey: ['threads', 'detail', threadId],
-    queryFn: () => fetchApi<ThreadDetailResponse>(`/api/v1/threads/${threadId}`),
+    queryFn: async () => {
+      const parsed = await fetchApiParsed(`/api/v1/threads/${threadId}`, undefined, ThreadDetailSchema);
+      return parsed as unknown as ThreadDetailResponse;
+    },
   });
 
   const detail = data?.thread;

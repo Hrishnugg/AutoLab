@@ -112,7 +112,11 @@ VALUES
 INSERT INTO experiment_runs (id, experiment_id, provider_name, provider_run_id, status, cost_cents, started_at, finished_at, failure_summary, failure_class, failure_stage, retryable, recommended_operator_action)
 VALUES
   ('77777777-7777-7777-7777-000000000001', '66666666-6666-6666-6666-000000000001', 'modal',         'modal-run-001', 'succeeded', 4850, NOW()-INTERVAL '3 hours',   NOW()-INTERVAL '1 hour', '',                                  '',                  '',           FALSE, ''),
-  ('77777777-7777-7777-7777-000000000002', '66666666-6666-6666-6666-000000000002', 'modal',         'modal-run-002', 'running',   1200, NOW()-INTERVAL '30 minutes',NULL,                    '',                                  '',                  '',           FALSE, ''),
+  -- Run 002 is seeded as 'succeeded' (not 'running') so engineer.Sync doesn't
+  -- pick it up against the mock modal provider which has no sandbox for the
+  -- fake 'modal-run-002' ID. To stress-test sync against real compute, set
+  -- status back to 'running' and stand up a matching modal sandbox.
+  ('77777777-7777-7777-7777-000000000002', '66666666-6666-6666-6666-000000000002', 'modal',         'modal-run-002', 'succeeded', 3200, NOW()-INTERVAL '30 minutes',NOW()-INTERVAL '5 minutes','',                                  '',                  '',           FALSE, ''),
   ('77777777-7777-7777-7777-000000000003', '66666666-6666-6666-6666-000000000003', 'modal',         '',              'queued',    0,    NULL,                       NULL,                    '',                                  '',                  '',           FALSE, ''),
   ('77777777-7777-7777-7777-000000000004', '66666666-6666-6666-6666-000000000004', 'local_python',  'local-run-004', 'failed',    1950, NOW()-INTERVAL '2 hours',   NOW()-INTERVAL '90 minutes','OOM at 64-expert run',           'out_of_memory',     'execution',  TRUE,  'reduce_batch_size_and_retry');
 

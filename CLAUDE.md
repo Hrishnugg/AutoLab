@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Build & Development Commands
 
 ```bash
-make run                  # go run ./cmd/lab (starts server on :8080)
+make run                  # go run ./cmd/lab via scripts/dev-backend.sh (loads .env, serves :8080)
 make build                # go build -o ./bin/lab ./cmd/lab
 make test                 # go test ./...
 make fmt                  # go fmt ./...
@@ -13,17 +13,22 @@ make tidy                 # go mod tidy
 make db-up                # docker compose up -d postgres (pgvector:pg17 on :5432)
 make db-down              # docker compose down
 make migrate              # Apply all migrations/*.up.sql via psql or docker exec
+make seed                 # Wipe + reload operator-visible tables with representative fixtures
 make smoke-live-planning  # End-to-end integration test (Python, needs running server)
+make web-dev              # cd web && npm run dev (Vite on :5173)
+make web-build            # cd web && npm run build
 ```
 
 Run a single test: `go test ./internal/scout/ -run TestScoutName -v`
+
+Preview-controlled dev servers (see `.claude/launch.json`): `postgres`, `adminer`, `backend`, `frontend`. Start all four with the Claude Preview MCP or run equivalents manually.
 
 DB credentials (local): `postgres://lab:lab@localhost:5432/autolab?sslmode=disable`
 Adminer UI: `http://localhost:8082`
 
 ## Architecture Overview
 
-AutoLab is a Go control plane that orchestrates an automated ML research lab. It discovers papers, triages them, generates experiment proposals, reviews them, dispatches execution, and publishes results.
+AutoLab is a Go control plane that orchestrates an automated ML research lab. It discovers papers, triages them, generates experiment proposals, reviews them, dispatches execution, and publishes results. A React operator frontend under `web/` provides the control surface — dashboards, queue inspection, approval flows, and live updates over WebSocket.
 
 ### Pipeline Flow
 
@@ -33,24 +38,40 @@ arXiv/OpenAlex/GitHub/HuggingFace → Ingest → Scout (triage) → Architect (p
 → Manifests (discovery board) → Memory (semantic embeddings)
 ```
 
-Each stage is an independent service in `internal/` with its own store interface, orchestrated by a background discovery loop (`internal/automation/discovery.go`) or triggered via admin API endpoints.
+Each stage is an independent service in `internal/` with its own store interface, orchestrated by a background automation loop (`internal/automation/`) or triggered via admin API endpoints. The operator UI surfaces each stage as its own screen.
 
 ### Key Directories
 
 - **`cmd/lab/`** — Entry point. Loads config, bootstraps `app.New()`, runs server + background workers.
 - **`internal/app/`** — Wires all dependencies: DB pool, provider registries, services, HTTP server, job manager, discovery loop.
-- **`internal/api/`** — Chi HTTP handlers. Single large `handlers.go` with all routes.
-- **`internal/config/`** — Env-var-based configuration with typed defaults. All config is environment variables, no config files.
+- **`internal/api/`** — Chi HTTP handlers. Main files: `handlers.go` (read routes + most writes), `operator_control.go` (operator-specific admin writes), `live.go` (WebSocket), `errors.go` (`writeError` envelope + error codes).
+- **`internal/httpserver/`** — Router, CORS, and admin-token middleware.
+- **`internal/config/`** — Env-var-based configuration with typed defaults. All config is environment variables; `.env.example` is the source of truth.
 - **`internal/providers/`** — Pluggable backends behind interfaces:
-  - **Analysis** (`analysis.go`): LLM calls for Scout/Architect/Reviewer. Implementations: `openai` (GPT-5.4, Responses API with structured outputs), `mock`.
+  - **Analysis** (`analysis.go`): LLM calls for Scout/Architect/Reviewer. Implementations: `openai` (GPT-5.4, Responses API with structured outputs), `anthropic`, `gemini`, `deepseek`, `kimi`, `mock`.
   - **Compute** (`compute.go`): Experiment execution. Implementations: `modal` (Modal Labs sandboxes), `local_python` (subprocess), `mock`.
-- **`internal/scout/`**, **`architect/`**, **`reviewer/`**, **`engineer/`**, **`chronicler/`** — Domain services implementing each pipeline stage.
-- **`internal/research/`** — Data store for research_items, proposals, experiments, reports, threads.
+- **`internal/scout/`**, **`architect/`**, **`reviewer/`**, **`council/`**, **`strategic/`**, **`engineer/`**, **`chronicler/`** — Domain services implementing each pipeline stage.
+- **`internal/research/`** — Data store for research_items, proposals, experiments, reports, threads. Also houses `operator_control.go` (control-plane aggregations consumed by the dashboard).
+- **`internal/live/`** — WebSocket broker. Publishes `UpdateEvent`s on 17 topics; per-subscriber dropped-event counters exposed via `/api/v1/admin/live-stats`.
+- **`internal/cache/`** — Generic TTL-cache + single-flight coalescing (`SingleValue[T]`). Used to cache the 30-subselect control-plane overview for 15s.
+- **`internal/confidence/`** — `Normalize(v) float64` maps LLM-emitted confidence values (either 0..1 or 0..100) into the canonical 0..1 range. Applied at council/strategic emit boundaries.
 - **`internal/memory/`** — Semantic search via pgvector embeddings (1536-dim).
 - **`internal/jobs/`** — Async job queue. Long-running endpoints accept `{"async": true}`.
 - **`internal/llmtrace/`** — Full audit trail: prompt versions, LLM request/response logging.
 - **`internal/engineer/workspace.go`** — Materializes execution workspaces under `.data/workspaces/{experiment-id}/{run-id}/`.
-- **`migrations/`** — Sequential numbered SQL migrations (000001–000013). Applied in sort order by `make migrate`.
+- **`migrations/`** — Sequential numbered SQL migrations (currently 000001–000029). Applied in sort order by `make migrate`.
+- **`web/`** — Operator frontend (Vite + React 19 + TanStack Router/Query, Tailwind 4, glass UI). Client source under `web/src/`. Routes live in `web/src/routes/<name>/index.tsx`; detail pages use `$paramId.tsx`. Shared libs in `web/src/lib/` (api-client, format, live-updates, schemas, telemetry).
+- **`scripts/seed.sql`** — Dev fixture script invoked by `make seed`. TRUNCATEs + repopulates 13 operator-visible tables.
+
+### Admin routes and token gate
+
+`/api/v1/admin/*` writes (plus `/experiments/{id}/{cancel,pause,rerun}`) are gated by a shared-secret `X-Operator-Token` header. The token is read from `OPERATOR_ADMIN_TOKEN` on the backend and `VITE_OPERATOR_TOKEN` (matching value) on the frontend. If unset, admin routes fail closed with 503 `admin_token_not_configured`. See [internal/httpserver/router.go](internal/httpserver/router.go) `requireAdminToken`.
+
+Diagnostic endpoints (no token):
+- `GET /api/v1/admin/live-stats` — broker subscriber count, published/dropped totals, per-subscriber buffer usage.
+- `POST /api/v1/client-errors` — ErrorBoundary telemetry sink; logs via `slog.Error`.
+
+Error envelope: every 4xx/5xx response uses `{code, message, error, details?}` — see [internal/api/errors.go](internal/api/errors.go). The `error` field is preserved for backward compat. Frontend maps known codes to human text via [web/src/lib/format.ts](web/src/lib/format.ts) `formatApiError`.
 
 ### Provider Pattern
 
@@ -63,23 +84,27 @@ Constructors accept interfaces → easy to swap `mock` for testing, `openai`/`mo
 
 ### Database
 
-PostgreSQL 17 with pgvector extension. Key tables: `research_items`, `source_documents`, `memory_chunks`, `research_threads`, `proposals`, `proposal_reviews`, `experiments`, `experiment_runs`, `reports`, `manifests`, `artifacts`, `prompt_versions`, `llm_runs`, `council_escalations`. Uses `pgx/v5` with connection pooling.
+PostgreSQL 17 with pgvector extension. Key tables: `research_items`, `scout_findings`, `source_documents`, `memory_chunks`, `research_threads`, `proposals`, `proposal_reviews`, `experiments`, `experiment_runs`, `reports`, `manifests`, `artifacts`, `prompt_versions`, `llm_runs`, `council_escalations`, `strategic_council_sessions`, `thread_allocations`, `thread_allocation_overrides`, `workflow_runs`, `audit_events`. Uses `pgx/v5` with connection pooling. Migration 000029 introduced structured failure diagnostics (`failure_class`, `failure_stage`, `retryable`, `recommended_operator_action`) plus operator-owned allocation overrides.
 
 ### Critical Environment Variables
 
-- `DEFAULT_ANALYSIS_PROVIDER` — `mock` (default) or `openai`
+- `DEFAULT_ANALYSIS_PROVIDER` — `mock` (default) or `openai`, `anthropic`, `gemini`, `deepseek`, `kimi`
 - `DEFAULT_COMPUTE_PROVIDER` — `modal` (default), `local_python`, or `mock`
+- `OPERATOR_ADMIN_TOKEN` — shared secret for admin writes; set matching `VITE_OPERATOR_TOKEN` in `web/.env.local`
 - `OPENAI_API_KEY`, `OPENAI_ANALYSIS_MODEL` (default `gpt-5.4`)
 - `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`, `MODAL_ENVIRONMENT`
 - `ENABLE_BACKGROUND_JOBS` (default `true`), `DISCOVERY_INTERVAL` (default `30m`)
 - `HTTP_REQUEST_TIMEOUT` (default `15m`) — long to accommodate LLM calls
+
+Full list in `.env.example`.
 
 ## Code Conventions
 
 - **Structured logging**: `log/slog` with JSON output. All services accept a `*slog.Logger`.
 - **Context propagation**: All long-running operations take `context.Context` with timeouts.
 - **Constructor injection**: `NewService(logger, store, provider)` pattern throughout.
-- **Error handling**: Custom types like `PreflightError` for validation; errors wrapped with context.
+- **Error handling**: Custom types like `PreflightError` for validation; errors wrapped with context. HTTP errors go through `writeError(w, status, code, message)`.
 - **Graceful shutdown**: Signal handling (SIGTERM/SIGINT) with configurable timeout.
 - **Module path**: `github.com/Hrishnugg/AutoLab`
 - **Go version**: 1.25.5
+- **Frontend**: React 19 functional components, TanStack Query + Router, zod validation at the fetch boundary (`fetchApiParsed`), route-level `ErrorBoundary`, `formatApiError` for user-facing error text, `useLiveSubscription` for WebSocket-driven cache invalidation.

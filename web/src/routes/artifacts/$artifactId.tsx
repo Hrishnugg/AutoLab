@@ -1,9 +1,10 @@
 import { Link, useParams } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
-import { fetchApi } from '@/lib/api-client';
+import { fetchApiParsed } from '@/lib/api-client';
 import { LiveBadge } from '@/components/ui/live-badge';
 import { formatRelativeTime, truncateId } from '@/lib/format';
 import { useLiveSubscription } from '@/lib/live-updates';
+import { ArtifactDetailSchema } from '@/lib/schemas/artifacts';
 import { getKindPillClass, formatBytes } from './artifacts-constants';
 import type { ArtifactRecord } from '@/types/artifacts';
 
@@ -28,8 +29,10 @@ export function ArtifactDetailPage() {
 
   const { data, isLoading, isError } = useQuery({
     queryKey: ['artifacts', 'detail', artifactId],
-    queryFn: () =>
-      fetchApi<{ artifact: ArtifactRecord }>(`/api/v1/artifacts/${artifactId}`),
+    queryFn: async () => {
+      const parsed = await fetchApiParsed(`/api/v1/artifacts/${artifactId}`, undefined, ArtifactDetailSchema);
+      return parsed as unknown as { artifact: ArtifactRecord };
+    },
   });
 
   const artifact = data?.artifact;
