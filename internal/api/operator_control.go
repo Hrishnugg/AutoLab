@@ -21,7 +21,9 @@ func (h *Handler) GetControlPlaneOverview(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	overview, err := h.research.GetControlPlaneOverview(r.Context())
+	overview, err := h.overviewCache.Get(r.Context(), func(ctx context.Context) (research.ControlPlaneOverview, error) {
+		return h.research.GetControlPlaneOverview(ctx)
+	})
 	if err != nil {
 		h.serverError(w, err)
 		return
@@ -64,7 +66,7 @@ func (h *Handler) GetLLMRun(w http.ResponseWriter, r *http.Request) {
 
 	runID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if runID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_llm_run_id"})
+		writeError(w, http.StatusBadRequest, "missing_llm_run_id", "")
 		return
 	}
 
@@ -74,7 +76,7 @@ func (h *Handler) GetLLMRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "llm_run_not_found"})
+		writeError(w, http.StatusNotFound, "llm_run_not_found", "")
 		return
 	}
 
@@ -139,7 +141,7 @@ func (h *Handler) ListManifests(w http.ResponseWriter, r *http.Request) {
 	if raw := strings.TrimSpace(r.URL.Query().Get("latest_only")); raw != "" {
 		parsed, err := strconv.ParseBool(raw)
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_latest_only"})
+			writeError(w, http.StatusBadRequest, "invalid_latest_only", "")
 			return
 		}
 		latestOnly = parsed
@@ -155,7 +157,7 @@ func (h *Handler) ListManifests(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		if strings.Contains(err.Error(), "unsupported manifest scope") {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_manifest_scope"})
+			writeError(w, http.StatusBadRequest, "invalid_manifest_scope", "")
 			return
 		}
 		h.serverError(w, err)
@@ -176,7 +178,7 @@ func (h *Handler) GetArtifact(w http.ResponseWriter, r *http.Request) {
 
 	artifactID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if artifactID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_artifact_id"})
+		writeError(w, http.StatusBadRequest, "missing_artifact_id", "")
 		return
 	}
 
@@ -186,7 +188,7 @@ func (h *Handler) GetArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "artifact_not_found"})
+		writeError(w, http.StatusNotFound, "artifact_not_found", "")
 		return
 	}
 
@@ -201,7 +203,7 @@ func (h *Handler) GetArtifactContent(w http.ResponseWriter, r *http.Request) {
 
 	artifactID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if artifactID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_artifact_id"})
+		writeError(w, http.StatusBadRequest, "missing_artifact_id", "")
 		return
 	}
 
@@ -211,7 +213,7 @@ func (h *Handler) GetArtifactContent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "artifact_not_found"})
+		writeError(w, http.StatusNotFound, "artifact_not_found", "")
 		return
 	}
 
@@ -221,9 +223,9 @@ func (h *Handler) GetArtifactContent(w http.ResponseWriter, r *http.Request) {
 		case strings.Contains(err.Error(), "escapes configured root"),
 			strings.Contains(err.Error(), "unsupported artifact scheme"),
 			strings.Contains(err.Error(), "artifact path missing"):
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_artifact_location"})
+			writeError(w, http.StatusBadRequest, "invalid_artifact_location", "")
 		case strings.Contains(err.Error(), "no such file or directory"):
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "artifact_content_not_found"})
+			writeError(w, http.StatusNotFound, "artifact_content_not_found", "")
 		default:
 			h.serverError(w, err)
 		}
@@ -269,7 +271,7 @@ func (h *Handler) PutThreadAllocationOverride(w http.ResponseWriter, r *http.Req
 
 	threadID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if threadID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_thread_id"})
+		writeError(w, http.StatusBadRequest, "missing_thread_id", "")
 		return
 	}
 
@@ -300,19 +302,19 @@ func (h *Handler) PutThreadAllocationOverride(w http.ResponseWriter, r *http.Req
 	maxParallel := mergeIntField(request.MaxParallelExperiments, current.MaxParallelExperiments, 1)
 
 	if portfolioTier != "moonshot" && portfolioTier != "core" && portfolioTier != "micro" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_portfolio_tier"})
+		writeError(w, http.StatusBadRequest, "invalid_portfolio_tier", "")
 		return
 	}
 	if dispatchPolicy != "eligible" && dispatchPolicy != "hold" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_dispatch_policy"})
+		writeError(w, http.StatusBadRequest, "invalid_dispatch_policy", "")
 		return
 	}
 	if queuePriority < 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_queue_priority"})
+		writeError(w, http.StatusBadRequest, "invalid_queue_priority", "")
 		return
 	}
 	if maxParallel <= 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_max_parallel_experiments"})
+		writeError(w, http.StatusBadRequest, "invalid_max_parallel_experiments", "")
 		return
 	}
 
@@ -358,7 +360,7 @@ func (h *Handler) DeleteThreadAllocationOverride(w http.ResponseWriter, r *http.
 
 	threadID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if threadID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_thread_id"})
+		writeError(w, http.StatusBadRequest, "missing_thread_id", "")
 		return
 	}
 
@@ -403,7 +405,7 @@ func (h *Handler) DeleteThreadAllocationOverride(w http.ResponseWriter, r *http.
 func (h *Handler) ReplanThread(w http.ResponseWriter, r *http.Request) {
 	threadID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if threadID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_thread_id"})
+		writeError(w, http.StatusBadRequest, "missing_thread_id", "")
 		return
 	}
 
@@ -475,18 +477,18 @@ func (h *Handler) RerunExperiment(w http.ResponseWriter, r *http.Request) {
 
 	experimentID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if experimentID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_experiment_id"})
+		writeError(w, http.StatusBadRequest, "missing_experiment_id", "")
 		return
 	}
 
 	run, err := h.engineerControl.Rerun(r.Context(), experimentID)
 	if err != nil {
 		if errors.Is(err, research.ErrExperimentNotFound) {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "experiment_not_found"})
+			writeError(w, http.StatusNotFound, "experiment_not_found", "")
 			return
 		}
 		if strings.Contains(err.Error(), "active run already exists") {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": "active_run_exists"})
+			writeError(w, http.StatusConflict, "active_run_exists", "")
 			return
 		}
 		h.serverError(w, err)

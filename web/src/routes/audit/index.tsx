@@ -1,11 +1,10 @@
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { useCallback } from 'react';
-import { useInfiniteQuery } from '@tanstack/react-query';
-import { fetchApi } from '@/lib/api-client';
 import { LiveBadge } from '@/components/ui/live-badge';
 import { formatRelativeTime } from '@/lib/format';
 import { useLiveSubscription } from '@/lib/live-updates';
 import { CursorPagination } from '@/components/ui/cursor-pagination';
+import { useCursorQuery } from '@/lib/use-cursor-query';
 import {
   ACTOR_KIND_OPTIONS,
   EVENT_TYPE_OPTIONS,
@@ -13,7 +12,6 @@ import {
   getEventDetails,
 } from './audit-constants';
 import type { AuditEvent, ListAuditEventsParams } from '@/types/audit';
-import type { CursorPage } from '@/types/common';
 
 const PRIMARY_EVENT_OPTIONS = EVENT_TYPE_OPTIONS.filter((option) =>
   ['', 'approve', 'resolve', 'override', 'cancel'].includes(option.value),
@@ -60,19 +58,12 @@ export function AuditPage() {
     ...(filters.event_type && { event_type: filters.event_type }),
   };
 
-  const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isLoading } =
-    useInfiniteQuery({
+  const { items, fetchNextPage, hasNextPage, isFetchingNextPage, isLoading } =
+    useCursorQuery<AuditEvent, Omit<ListAuditEventsParams, 'cursor'>>({
       queryKey: ['audit', 'list', apiFilters],
-      queryFn: ({ pageParam }) =>
-        fetchApi<CursorPage<AuditEvent>>('/api/v1/audit-events', {
-          ...apiFilters,
-          cursor: pageParam || undefined,
-        } as Record<string, string | number | boolean | undefined>),
-      initialPageParam: '' as string,
-      getNextPageParam: (lastPage) => lastPage.next_cursor || undefined,
+      endpoint: '/api/v1/audit-events',
+      filters: apiFilters,
     });
-
-  const items = data?.pages.flatMap((page) => page.items) ?? [];
 
   return (
     <div>

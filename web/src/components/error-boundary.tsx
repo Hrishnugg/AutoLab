@@ -1,16 +1,21 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { reportClientError } from '@/lib/telemetry';
 
 interface Props {
   children: ReactNode;
   fallback?: (error: Error, reset: () => void) => ReactNode;
+  onError?: (error: Error, info: ErrorInfo) => void;
 }
 
 interface State {
   error: Error | null;
 }
 
-class ErrorBoundaryImpl extends Component<Props & { onReset: () => void }, State> {
+class ErrorBoundaryImpl extends Component<
+  Props & { onReset: () => void },
+  State
+> {
   state: State = { error: null };
 
   static getDerivedStateFromError(error: Error): State {
@@ -21,6 +26,7 @@ class ErrorBoundaryImpl extends Component<Props & { onReset: () => void }, State
     if (import.meta.env.DEV) {
       console.error('[ErrorBoundary] caught', error, info.componentStack);
     }
+    this.props.onError?.(error, info);
   }
 
   reset = (): void => {
@@ -39,10 +45,18 @@ class ErrorBoundaryImpl extends Component<Props & { onReset: () => void }, State
   }
 }
 
-export function ErrorBoundary({ children, fallback }: Props) {
+export function ErrorBoundary({ children, fallback, onError }: Props) {
   const queryClient = useQueryClient();
+  const handleError = (error: Error, info: ErrorInfo) => {
+    reportClientError(error, { componentStack: info.componentStack ?? undefined });
+    onError?.(error, info);
+  };
   return (
-    <ErrorBoundaryImpl onReset={() => queryClient.invalidateQueries()} fallback={fallback}>
+    <ErrorBoundaryImpl
+      onReset={() => queryClient.invalidateQueries()}
+      fallback={fallback}
+      onError={handleError}
+    >
       {children}
     </ErrorBoundaryImpl>
   );

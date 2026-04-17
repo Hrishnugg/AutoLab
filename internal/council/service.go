@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/Hrishnugg/AutoLab/internal/architect"
+	confidencepkg "github.com/Hrishnugg/AutoLab/internal/confidence"
 	"github.com/Hrishnugg/AutoLab/internal/llmtrace"
 	"github.com/Hrishnugg/AutoLab/internal/manifests"
 	"github.com/Hrishnugg/AutoLab/internal/providers"
@@ -727,6 +728,9 @@ func (s *Service) reviewVote(ctx context.Context, candidate research.CouncilCand
 	if confidence <= 0 {
 		confidence = candidate.TasteConfidence
 	}
+	// Normalize at the emit boundary: LLMs return 0..1 or 0..100 depending
+	// on model/prompt; the council/proposal UIs assume 0..1.
+	confidence = confidencepkg.Normalize(confidence)
 
 	return councilVoteBuild{
 		vote: MemberVote{

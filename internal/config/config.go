@@ -13,6 +13,7 @@ type Config struct {
 	AppEnv                         string
 	HTTPAddr                       string
 	HTTPRequestTimeout             time.Duration
+	OperatorAdminToken             string
 	DatabaseURL                    string
 	LogLevelValue                  string
 	ShutdownTimeout                time.Duration
@@ -458,6 +459,7 @@ func Load() (Config, error) {
 		AppEnv:                         envOrDefault("APP_ENV", "development"),
 		HTTPAddr:                       envOrDefault("HTTP_ADDR", ":8080"),
 		HTTPRequestTimeout:             httpRequestTimeout,
+		OperatorAdminToken:             strings.TrimSpace(os.Getenv("OPERATOR_ADMIN_TOKEN")),
 		DatabaseURL:                    strings.TrimSpace(os.Getenv("DATABASE_URL")),
 		LogLevelValue:                  envOrDefault("LOG_LEVEL", "info"),
 		ShutdownTimeout:                shutdownTimeout,

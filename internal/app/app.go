@@ -93,6 +93,12 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	var jobManager *jobs.Manager
 	var artifactStore *storage.LocalStore
 	liveBroker := live.NewBroker()
+	liveBroker.SetDropHandler(func(subscriberID uint64, dropped uint64) {
+		logger.Debug("live broker dropped event",
+			"subscriber_id", subscriberID,
+			"dropped_total_for_subscriber", dropped,
+		)
+	})
 	backgroundJobs := make([]func(context.Context), 0)
 	if db != nil {
 		researchStore = research.NewStore(db).WithLiveBroker(liveBroker)
@@ -556,7 +562,10 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           httpserver.NewRouter(handler, cfg.HTTPRequestTimeout),
+		Handler: httpserver.NewRouterWithOptions(handler, httpserver.RouterOptions{
+			Timeout:    cfg.HTTPRequestTimeout,
+			AdminToken: cfg.OperatorAdminToken,
+		}),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

@@ -1,10 +1,11 @@
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { useCallback, useMemo } from 'react';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { fetchApi } from '@/lib/api-client';
 import { LiveBadge } from '@/components/ui/live-badge';
 import { formatRelativeTime } from '@/lib/format';
 import { useLiveSubscription } from '@/lib/live-updates';
+import { useCursorQuery } from '@/lib/use-cursor-query';
 import type { CursorPage } from '@/types/common';
 import type { ManifestListItem, ManifestRecord } from '@/types/manifest';
 import type { ControlPlaneOverview } from '@/types/overview';
@@ -53,49 +54,33 @@ export function ManifestExplorerPage() {
   });
 
   const {
-    data: threadData,
+    items: threadItems,
     fetchNextPage: fetchNextThreads,
     hasNextPage: hasNextThreads,
     isFetchingNextPage: isFetchingNextThreads,
     isLoading: isLoadingThreads,
-  } = useInfiniteQuery({
+  } = useCursorQuery<ManifestListItem, { scope: string; latest_only: boolean; limit: number }>({
     queryKey: ['manifests', 'thread', 'list'],
-    queryFn: ({ pageParam }) =>
-      fetchApi<CursorPage<ManifestListItem>>('/api/v1/manifests', {
-        scope: 'thread',
-        latest_only: true,
-        limit: LIST_LIMIT,
-        cursor: pageParam || undefined,
-      } as Record<string, string | number | boolean | undefined>),
-    initialPageParam: '' as string,
-    getNextPageParam: (lastPage) => lastPage.next_cursor || undefined,
+    endpoint: '/api/v1/manifests',
+    filters: { scope: 'thread', latest_only: true, limit: LIST_LIMIT },
     enabled: selectedScope === 'all' || selectedScope === 'thread',
   });
 
   const {
-    data: proposalData,
+    items: proposalItems,
     fetchNextPage: fetchNextProposals,
     hasNextPage: hasNextProposals,
     isFetchingNextPage: isFetchingNextProposals,
     isLoading: isLoadingProposals,
-  } = useInfiniteQuery({
+  } = useCursorQuery<ManifestListItem, { scope: string; latest_only: boolean; limit: number }>({
     queryKey: ['manifests', 'proposal', 'list'],
-    queryFn: ({ pageParam }) =>
-      fetchApi<CursorPage<ManifestListItem>>('/api/v1/manifests', {
-        scope: 'proposal',
-        latest_only: true,
-        limit: LIST_LIMIT,
-        cursor: pageParam || undefined,
-      } as Record<string, string | number | boolean | undefined>),
-    initialPageParam: '' as string,
-    getNextPageParam: (lastPage) => lastPage.next_cursor || undefined,
+    endpoint: '/api/v1/manifests',
+    filters: { scope: 'proposal', latest_only: true, limit: LIST_LIMIT },
     enabled: selectedScope === 'all' || selectedScope === 'proposal',
   });
 
   const overview = overviewData?.overview;
   const currentManifest = currentData?.manifest ?? null;
-  const threadItems = threadData?.pages.flatMap((page) => page.items) ?? [];
-  const proposalItems = proposalData?.pages.flatMap((page) => page.items) ?? [];
   const pendingRefreshes = (refreshJobsData?.items ?? []).filter((job) => job.status !== 'succeeded').length;
 
   const proposalManifestCount = useMemo(() => {

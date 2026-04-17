@@ -2,6 +2,18 @@ import type { ZodTypeAny, z } from 'zod';
 
 const BASE_URL = import.meta.env.VITE_API_URL ?? '';
 
+// Operator admin token. Loaded from the build env; pass on admin writes so
+// the backend token-check middleware accepts the request. Dev: usually
+// populated via VITE_OPERATOR_TOKEN in web/.env.local (git-ignored).
+const OPERATOR_TOKEN: string = import.meta.env.VITE_OPERATOR_TOKEN ?? '';
+
+function isAdminEndpoint(endpoint: string): boolean {
+  return (
+    endpoint.startsWith('/api/v1/admin/') ||
+    /^\/api\/v1\/experiments\/[^/]+\/(cancel|pause|rerun)$/.test(endpoint)
+  );
+}
+
 export class ApiError extends Error {
   status: number;
   code: string;
@@ -36,9 +48,15 @@ async function requestApi<T>(
     }
   }
 
+  const headers: Record<string, string> = {};
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (method !== 'GET' && OPERATOR_TOKEN && isAdminEndpoint(endpoint)) {
+    headers['X-Operator-Token'] = OPERATOR_TOKEN;
+  }
+
   const response = await fetch(url.toString(), {
     method,
-    headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+    headers: Object.keys(headers).length > 0 ? headers : undefined,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
 

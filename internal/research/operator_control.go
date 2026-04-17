@@ -140,6 +140,14 @@ type ControlPlaneOverview struct {
 	Failures    ControlPlaneFailureOverview     `json:"failures"`
 }
 
+// ControlPlaneScoutOverview reports scout throughput on the dashboard.
+//
+// ResearchItemsTriaged is defined as research_items with any status other
+// than 'ingested' (i.e. anything scout has made a decision on: triaged,
+// threaded, or archived). We deliberately keep the broader definition so
+// the "% triaged" metric does not shrink as items move to threaded/archived
+// over time. If a narrower "currently in triage queue" count is needed,
+// add a separate ResearchItemsInTriage (status = 'triaged' exactly) field.
 type ControlPlaneScoutOverview struct {
 	ResearchItemsTotal   int `json:"research_items_total"`
 	ResearchItemsTriaged int `json:"research_items_triaged"`

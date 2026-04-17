@@ -1,6 +1,6 @@
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { fetchApi, postApi } from '@/lib/api-client';
 import { LiveBadge } from '@/components/ui/live-badge';
 import { formatApiError, formatDuration, formatRelativeTime, truncateId } from '@/lib/format';
@@ -8,6 +8,7 @@ import { useLiveSubscription } from '@/lib/live-updates';
 import { CursorPagination } from '@/components/ui/cursor-pagination';
 import { EmptyState } from '@/components/ui/empty-state';
 import { StatusDot } from '@/components/ui/status-dot';
+import { useCursorQuery } from '@/lib/use-cursor-query';
 import type { CursorPage } from '@/types/common';
 import type { JobStatus, WorkflowRunOperatorRecord } from '@/types/jobs';
 
@@ -218,27 +219,12 @@ export function JobsPage() {
     staleTime: 60_000,
   });
 
-  const {
-    data: jobsPageData,
-    fetchNextPage,
-    hasNextPage,
-    isFetchingNextPage,
-    isLoading,
-  } = useInfiniteQuery({
-    queryKey: ['jobs', 'queue'],
-    queryFn: ({ pageParam }) =>
-      fetchApi<CursorPage<WorkflowRunOperatorRecord>>('/api/v1/jobs', {
-        limit: 50,
-        cursor: pageParam || undefined,
-      }),
-    initialPageParam: '' as string,
-    getNextPageParam: (lastPage) => lastPage.next_cursor || undefined,
-  });
-
-  const allJobs = useMemo(
-    () => jobsPageData?.pages.flatMap((page) => page.items) ?? [],
-    [jobsPageData],
-  );
+  const { items: allJobs, fetchNextPage, hasNextPage, isFetchingNextPage, isLoading } =
+    useCursorQuery<WorkflowRunOperatorRecord, { limit: number }>({
+      queryKey: ['jobs', 'queue'],
+      endpoint: '/api/v1/jobs',
+      filters: { limit: 50 },
+    });
   const items = useMemo(
     () =>
       allJobs

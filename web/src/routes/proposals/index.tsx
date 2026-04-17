@@ -1,8 +1,9 @@
 import { Link, useParams } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
-import { fetchApi } from '@/lib/api-client';
+import { fetchApi, fetchApiParsed } from '@/lib/api-client';
 import { truncateId } from '@/lib/format';
 import { useLiveSubscription } from '@/lib/live-updates';
+import { ProposalDetailEnvelopeSchema } from '@/lib/schemas/proposals';
 import type { ManifestRecord } from '@/types/manifest';
 import type { CouncilEscalation, ProposalDetail, ProposalReview } from '@/types/proposals';
 
@@ -165,7 +166,17 @@ export function ProposalReviewPage() {
 
   const { data, isLoading, isError } = useQuery({
     queryKey: ['proposals', 'detail', proposalId],
-    queryFn: () => fetchApi<{ proposal: ProposalDetail }>(`/api/v1/proposals/${proposalId}`),
+    queryFn: async () => {
+      // Validate envelope at the API boundary; schema is permissive
+      // (.passthrough()) and only guards the keys we rely on. We then cast
+      // to the richer ProposalDetail type downstream consumers expect.
+      const parsed = await fetchApiParsed(
+        `/api/v1/proposals/${proposalId}`,
+        undefined,
+        ProposalDetailEnvelopeSchema,
+      );
+      return parsed as unknown as { proposal: ProposalDetail };
+    },
   });
 
   const { data: reviewsData } = useQuery({

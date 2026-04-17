@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Hrishnugg/AutoLab/internal/architect"
+	"github.com/Hrishnugg/AutoLab/internal/cache"
 	"github.com/Hrishnugg/AutoLab/internal/chronicler"
 	"github.com/Hrishnugg/AutoLab/internal/council"
 	"github.com/Hrishnugg/AutoLab/internal/discoverymesh"
@@ -104,6 +105,7 @@ type Handler struct {
 	jobs             *jobs.Manager
 	artifactStore    *storage.LocalStore
 	live             *live.Broker
+	overviewCache    *cache.SingleValue[research.ControlPlaneOverview]
 }
 
 func NewHandler(
@@ -169,6 +171,9 @@ func NewHandler(
 		tasteInternal:    tasteInternalRunner,
 		tasteOutcomes:    tasteOutcomeBackfiller,
 		jobs:             jobManager,
+		// 15s TTL coalesces bursts of dashboard refreshes from concurrent
+		// operator tabs. Tolerable staleness for this surface.
+		overviewCache: cache.NewSingleValue[research.ControlPlaneOverview](15 * time.Second),
 	}
 }
 
@@ -196,6 +201,55 @@ func (h *Handler) Index(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// RecordClientError logs client-side rendering errors forwarded by the
+// frontend ErrorBoundary. We accept the payload, log it via slog (so it
+// lands in server logs and can be piped to any real telemetry backend),
+// and return 204. Never errors — telemetry should be best-effort from the
+// client's perspective.
+func (h *Handler) RecordClientError(w http.ResponseWriter, r *http.Request) {
+	var payload struct {
+		Type           string `json:"type"`
+		Route          string `json:"route"`
+		Error          struct {
+			Name    string `json:"name"`
+			Message string `json:"message"`
+			Stack   string `json:"stack,omitempty"`
+		} `json:"error"`
+		UserAgent      string `json:"user_agent"`
+		At             string `json:"at"`
+		ComponentStack string `json:"component_stack,omitempty"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		// Silently accept — we don't want a malformed client payload to
+		// surface as an error on the client; the goal is to capture what we
+		// can and move on.
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	h.logger.Error("client error reported",
+		"route", payload.Route,
+		"error_name", payload.Error.Name,
+		"error_message", payload.Error.Message,
+		"user_agent", payload.UserAgent,
+		"at", payload.At,
+		"component_stack", payload.ComponentStack,
+	)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// LiveStats returns broker observability counters (subscribers, total
+// events published, total events dropped on buffer overflow, plus a
+// per-subscriber snapshot). Surfaced on the /admin namespace because this
+// is operator-only diagnostic data.
+func (h *Handler) LiveStats(w http.ResponseWriter, r *http.Request) {
+	if h.live == nil {
+		writeError(w, http.StatusServiceUnavailable, "live_broker_unavailable",
+			"Live broker is not configured on this server.")
+		return
+	}
+	writeJSON(w, http.StatusOK, h.live.Stats())
+}
+
 func (h *Handler) Healthz(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{
 		"status": "ok",
@@ -212,10 +266,7 @@ func (h *Handler) Readyz(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	if err := h.readyCheck(ctx); err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-			"status": "not_ready",
-			"error":  err.Error(),
-		})
+		writeError(w, http.StatusServiceUnavailable, "not_ready", err.Error())
 		return
 	}
 
@@ -465,14 +516,14 @@ func (h *Handler) GetThreadDetail(w http.ResponseWriter, r *http.Request) {
 
 	threadID := chi.URLParam(r, "id")
 	if strings.TrimSpace(threadID) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_thread_id"})
+		writeError(w, http.StatusBadRequest, "missing_thread_id", "")
 		return
 	}
 
 	detail, err := h.research.GetThreadDetail(r.Context(), threadID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "thread_not_found"})
+			writeError(w, http.StatusNotFound, "thread_not_found", "")
 			return
 		}
 		h.serverError(w, err)
@@ -490,7 +541,7 @@ func (h *Handler) ListThreadPrograms(w http.ResponseWriter, r *http.Request) {
 
 	threadID := chi.URLParam(r, "id")
 	if strings.TrimSpace(threadID) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_thread_id"})
+		writeError(w, http.StatusBadRequest, "missing_thread_id", "")
 		return
 	}
 
@@ -511,7 +562,7 @@ func (h *Handler) ListThreadBacklog(w http.ResponseWriter, r *http.Request) {
 
 	threadID := chi.URLParam(r, "id")
 	if strings.TrimSpace(threadID) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_thread_id"})
+		writeError(w, http.StatusBadRequest, "missing_thread_id", "")
 		return
 	}
 
@@ -612,14 +663,14 @@ func (h *Handler) GetProposalDetail(w http.ResponseWriter, r *http.Request) {
 
 	proposalID := chi.URLParam(r, "id")
 	if strings.TrimSpace(proposalID) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_proposal_id"})
+		writeError(w, http.StatusBadRequest, "missing_proposal_id", "")
 		return
 	}
 
 	detail, err := h.research.GetProposalDetail(r.Context(), proposalID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "proposal_not_found"})
+			writeError(w, http.StatusNotFound, "proposal_not_found", "")
 			return
 		}
 		h.serverError(w, err)
@@ -739,14 +790,14 @@ func (h *Handler) GetExperiment(w http.ResponseWriter, r *http.Request) {
 
 	experimentID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if experimentID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_experiment_id"})
+		writeError(w, http.StatusBadRequest, "missing_experiment_id", "")
 		return
 	}
 
 	detail, err := h.engineerRead.GetExperiment(r.Context(), experimentID)
 	if err != nil {
 		if errors.Is(err, research.ErrExperimentNotFound) {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "experiment_not_found"})
+			writeError(w, http.StatusNotFound, "experiment_not_found", "")
 			return
 		}
 		h.serverError(w, err)
@@ -828,17 +879,17 @@ func (h *Handler) CancelExperiment(w http.ResponseWriter, r *http.Request) {
 
 	experimentID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if experimentID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_experiment_id"})
+		writeError(w, http.StatusBadRequest, "missing_experiment_id", "")
 		return
 	}
 
 	if err := h.engineerControl.Cancel(r.Context(), experimentID); err != nil {
 		if errors.Is(err, research.ErrExperimentNotFound) {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "experiment_not_found"})
+			writeError(w, http.StatusNotFound, "experiment_not_found", "")
 			return
 		}
 		if strings.Contains(err.Error(), "no active run found") {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": "no_active_run"})
+			writeError(w, http.StatusConflict, "no_active_run", "")
 			return
 		}
 		h.serverError(w, err)
@@ -869,21 +920,21 @@ func (h *Handler) PauseExperiment(w http.ResponseWriter, r *http.Request) {
 
 	experimentID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if experimentID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_experiment_id"})
+		writeError(w, http.StatusBadRequest, "missing_experiment_id", "")
 		return
 	}
 
 	if err := h.engineerControl.Pause(r.Context(), experimentID); err != nil {
 		if errors.Is(err, research.ErrExperimentNotFound) {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "experiment_not_found"})
+			writeError(w, http.StatusNotFound, "experiment_not_found", "")
 			return
 		}
 		if errors.Is(err, providers.ErrPauseUnsupported) {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": "pause_unsupported"})
+			writeError(w, http.StatusConflict, "pause_unsupported", "")
 			return
 		}
 		if strings.Contains(err.Error(), "no active run found") {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": "no_active_run"})
+			writeError(w, http.StatusConflict, "no_active_run", "")
 			return
 		}
 		h.serverError(w, err)
@@ -960,7 +1011,7 @@ func (h *Handler) GetDiscoveryDirectionDetail(w http.ResponseWriter, r *http.Req
 
 	directionKey := strings.TrimSpace(chi.URLParam(r, "direction_key"))
 	if directionKey == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_direction_key"})
+		writeError(w, http.StatusBadRequest, "missing_direction_key", "")
 		return
 	}
 
@@ -970,7 +1021,7 @@ func (h *Handler) GetDiscoveryDirectionDetail(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "direction_watch_not_found"})
+		writeError(w, http.StatusNotFound, "direction_watch_not_found", "")
 		return
 	}
 
@@ -987,7 +1038,7 @@ func (h *Handler) ListDiscoveryDirectionPlans(w http.ResponseWriter, r *http.Req
 
 	directionKey := strings.TrimSpace(chi.URLParam(r, "direction_key"))
 	if directionKey == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_direction_key"})
+		writeError(w, http.StatusBadRequest, "missing_direction_key", "")
 		return
 	}
 
@@ -1013,7 +1064,7 @@ func (h *Handler) GetDiscoveryDirectionPlan(w http.ResponseWriter, r *http.Reque
 
 	planID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if planID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_plan_id"})
+		writeError(w, http.StatusBadRequest, "missing_plan_id", "")
 		return
 	}
 
@@ -1023,7 +1074,7 @@ func (h *Handler) GetDiscoveryDirectionPlan(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "direction_plan_not_found"})
+		writeError(w, http.StatusNotFound, "direction_plan_not_found", "")
 		return
 	}
 
@@ -1040,7 +1091,7 @@ func (h *Handler) UpdateDiscoveryDirectionWatchStatus(w http.ResponseWriter, r *
 
 	directionKey := strings.TrimSpace(chi.URLParam(r, "direction_key"))
 	if directionKey == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_direction_key"})
+		writeError(w, http.StatusBadRequest, "missing_direction_key", "")
 		return
 	}
 
@@ -1053,7 +1104,7 @@ func (h *Handler) UpdateDiscoveryDirectionWatchStatus(w http.ResponseWriter, r *
 
 	status := normalizeDiscoveryDirectionWatchStatus(request.Status)
 	if !isValidDiscoveryDirectionWatchStatus(status) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_status"})
+		writeError(w, http.StatusBadRequest, "invalid_status", "")
 		return
 	}
 
@@ -1066,7 +1117,7 @@ func (h *Handler) UpdateDiscoveryDirectionWatchStatus(w http.ResponseWriter, r *
 		return
 	}
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "direction_watch_not_found"})
+		writeError(w, http.StatusNotFound, "direction_watch_not_found", "")
 		return
 	}
 	if err := h.recordAuditEvent(r.Context(), research.CreateAuditEventParams{
@@ -1096,9 +1147,7 @@ func (h *Handler) SearchMemory(w http.ResponseWriter, r *http.Request) {
 
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 	if query == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": "missing_query",
-		})
+		writeError(w, http.StatusBadRequest, "missing_query", "")
 		return
 	}
 
@@ -1143,7 +1192,7 @@ func (h *Handler) GetManifest(w http.ResponseWriter, r *http.Request) {
 
 	manifestID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if manifestID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_manifest_id"})
+		writeError(w, http.StatusBadRequest, "missing_manifest_id", "")
 		return
 	}
 
@@ -1153,7 +1202,7 @@ func (h *Handler) GetManifest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "manifest_not_found"})
+		writeError(w, http.StatusNotFound, "manifest_not_found", "")
 		return
 	}
 
@@ -1168,7 +1217,7 @@ func (h *Handler) GetThreadManifest(w http.ResponseWriter, r *http.Request) {
 
 	threadID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if threadID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_thread_id"})
+		writeError(w, http.StatusBadRequest, "missing_thread_id", "")
 		return
 	}
 
@@ -1193,7 +1242,7 @@ func (h *Handler) GetProposalManifest(w http.ResponseWriter, r *http.Request) {
 
 	proposalID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if proposalID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_proposal_id"})
+		writeError(w, http.StatusBadRequest, "missing_proposal_id", "")
 		return
 	}
 
@@ -1301,7 +1350,7 @@ func (h *Handler) GetStrategicCouncilSession(w http.ResponseWriter, r *http.Requ
 
 	sessionID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if sessionID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_session_id"})
+		writeError(w, http.StatusBadRequest, "missing_session_id", "")
 		return
 	}
 
@@ -1311,7 +1360,7 @@ func (h *Handler) GetStrategicCouncilSession(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "strategic_session_not_found"})
+		writeError(w, http.StatusNotFound, "strategic_session_not_found", "")
 		return
 	}
 
@@ -1401,7 +1450,7 @@ func (h *Handler) GetTasteBacktest(w http.ResponseWriter, r *http.Request) {
 	}
 	backtestID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if backtestID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_backtest_id"})
+		writeError(w, http.StatusBadRequest, "missing_backtest_id", "")
 		return
 	}
 	run, examples, ok, err := h.research.GetTasteBacktestRun(r.Context(), backtestID)
@@ -1410,7 +1459,7 @@ func (h *Handler) GetTasteBacktest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "taste_backtest_not_found"})
+		writeError(w, http.StatusNotFound, "taste_backtest_not_found", "")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -1442,7 +1491,7 @@ func (h *Handler) GetTasteComparison(w http.ResponseWriter, r *http.Request) {
 	}
 	comparisonID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if comparisonID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_comparison_id"})
+		writeError(w, http.StatusBadRequest, "missing_comparison_id", "")
 		return
 	}
 	run, examples, ok, err := h.research.GetTasteComparisonRun(r.Context(), comparisonID)
@@ -1451,7 +1500,7 @@ func (h *Handler) GetTasteComparison(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "taste_comparison_not_found"})
+		writeError(w, http.StatusNotFound, "taste_comparison_not_found", "")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -1683,9 +1732,7 @@ func (h *Handler) TriggerArxivIngest(w http.ResponseWriter, r *http.Request) {
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{
-				"error": "invalid_json",
-			})
+			writeError(w, http.StatusBadRequest, "invalid_json", "")
 			return
 		}
 	}
@@ -1726,9 +1773,7 @@ func (h *Handler) TriggerDiscoverySync(w http.ResponseWriter, r *http.Request) {
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{
-				"error": "invalid_json",
-			})
+			writeError(w, http.StatusBadRequest, "invalid_json", "")
 			return
 		}
 	}
@@ -1825,18 +1870,14 @@ func (h *Handler) HydrateResearchItemFullText(w http.ResponseWriter, r *http.Req
 
 	researchItemID := chi.URLParam(r, "id")
 	if researchItemID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": "missing_research_item_id",
-		})
+		writeError(w, http.StatusBadRequest, "missing_research_item_id", "")
 		return
 	}
 
 	result, err := h.fullText.HydrateResearchItem(r.Context(), researchItemID)
 	if err != nil {
 		if fulltext.IsNotFound(err) {
-			writeJSON(w, http.StatusNotFound, map[string]string{
-				"error": "research_item_not_found",
-			})
+			writeError(w, http.StatusNotFound, "research_item_not_found", "")
 			return
 		}
 		h.serverError(w, err)
@@ -1932,9 +1973,7 @@ func (h *Handler) GetDiscoveryBatch(w http.ResponseWriter, r *http.Request) {
 
 	batchID := chi.URLParam(r, "id")
 	if batchID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": "missing_batch_id",
-		})
+		writeError(w, http.StatusBadRequest, "missing_batch_id", "")
 		return
 	}
 
@@ -1944,9 +1983,7 @@ func (h *Handler) GetDiscoveryBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{
-			"error": "batch_not_found",
-		})
+		writeError(w, http.StatusNotFound, "batch_not_found", "")
 		return
 	}
 
@@ -1992,9 +2029,7 @@ func (h *Handler) ListDiscoveryTasks(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) GetDiscoveryTask(w http.ResponseWriter, r *http.Request) {
 	taskID := chi.URLParam(r, "id")
 	if taskID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": "missing_task_id",
-		})
+		writeError(w, http.StatusBadRequest, "missing_task_id", "")
 		return
 	}
 
@@ -2017,9 +2052,7 @@ func (h *Handler) GetDiscoveryTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{
-			"error": "task_not_found",
-		})
+		writeError(w, http.StatusNotFound, "task_not_found", "")
 		return
 	}
 
@@ -2236,7 +2269,7 @@ func (h *Handler) RunStrategicCouncil(w http.ResponseWriter, r *http.Request) {
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&payload); err != nil && !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+			writeError(w, http.StatusBadRequest, "invalid_json", "")
 			return
 		}
 		request = strategic.RunRequest{
@@ -2288,9 +2321,7 @@ func (h *Handler) RunEngineerDispatch(w http.ResponseWriter, r *http.Request) {
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{
-				"error": "invalid_json",
-			})
+			writeError(w, http.StatusBadRequest, "invalid_json", "")
 			return
 		}
 	}
@@ -2316,9 +2347,7 @@ func (h *Handler) RunEngineerSync(w http.ResponseWriter, r *http.Request) {
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{
-				"error": "invalid_json",
-			})
+			writeError(w, http.StatusBadRequest, "invalid_json", "")
 			return
 		}
 	}
@@ -2344,9 +2373,7 @@ func (h *Handler) RunChronicler(w http.ResponseWriter, r *http.Request) {
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{
-				"error": "invalid_json",
-			})
+			writeError(w, http.StatusBadRequest, "invalid_json", "")
 			return
 		}
 	}
@@ -2372,9 +2399,7 @@ func (h *Handler) RebuildManifest(w http.ResponseWriter, r *http.Request) {
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{
-				"error": "invalid_json",
-			})
+			writeError(w, http.StatusBadRequest, "invalid_json", "")
 			return
 		}
 	}
@@ -2565,9 +2590,7 @@ func (h *Handler) RunMemoryEmbedding(w http.ResponseWriter, r *http.Request) {
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{
-				"error": "invalid_json",
-			})
+			writeError(w, http.StatusBadRequest, "invalid_json", "")
 			return
 		}
 	}
@@ -2589,9 +2612,7 @@ func (h *Handler) ApproveProposal(w http.ResponseWriter, r *http.Request) {
 
 	proposalID := chi.URLParam(r, "id")
 	if proposalID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": "missing_proposal_id",
-		})
+		writeError(w, http.StatusBadRequest, "missing_proposal_id", "")
 		return
 	}
 
@@ -2603,9 +2624,7 @@ func (h *Handler) ApproveProposal(w http.ResponseWriter, r *http.Request) {
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{
-				"error": "invalid_json",
-			})
+			writeError(w, http.StatusBadRequest, "invalid_json", "")
 			return
 		}
 	}
@@ -2664,7 +2683,7 @@ func (h *Handler) ResolveCouncilEscalation(w http.ResponseWriter, r *http.Reques
 
 	escalationID := chi.URLParam(r, "id")
 	if strings.TrimSpace(escalationID) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_id"})
+		writeError(w, http.StatusBadRequest, "missing_id", "")
 		return
 	}
 
@@ -2678,7 +2697,7 @@ func (h *Handler) ResolveCouncilEscalation(w http.ResponseWriter, r *http.Reques
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+			writeError(w, http.StatusBadRequest, "invalid_json", "")
 			return
 		}
 	}
@@ -2687,7 +2706,7 @@ func (h *Handler) ResolveCouncilEscalation(w http.ResponseWriter, r *http.Reques
 	switch decision {
 	case "approve", "revise", "reject":
 	default:
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_decision"})
+		writeError(w, http.StatusBadRequest, "invalid_decision", "")
 		return
 	}
 
@@ -2746,7 +2765,7 @@ func (h *Handler) ResolveStrategicCouncilSession(w http.ResponseWriter, r *http.
 
 	sessionID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if sessionID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_session_id"})
+		writeError(w, http.StatusBadRequest, "missing_session_id", "")
 		return
 	}
 
@@ -2759,7 +2778,7 @@ func (h *Handler) ResolveStrategicCouncilSession(w http.ResponseWriter, r *http.
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+			writeError(w, http.StatusBadRequest, "invalid_json", "")
 			return
 		}
 	}
@@ -2768,7 +2787,7 @@ func (h *Handler) ResolveStrategicCouncilSession(w http.ResponseWriter, r *http.
 	switch decision {
 	case "apply", "dismiss":
 	default:
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_decision"})
+		writeError(w, http.StatusBadRequest, "invalid_decision", "")
 		return
 	}
 
@@ -2821,7 +2840,7 @@ func (h *Handler) UpdateAllocationPolicy(w http.ResponseWriter, r *http.Request)
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+			writeError(w, http.StatusBadRequest, "invalid_json", "")
 			return
 		}
 	}
@@ -2948,9 +2967,7 @@ func (h *Handler) ListJobs(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) GetJob(w http.ResponseWriter, r *http.Request) {
 	jobID := chi.URLParam(r, "id")
 	if jobID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": "missing_job_id",
-		})
+		writeError(w, http.StatusBadRequest, "missing_job_id", "")
 		return
 	}
 
@@ -2961,9 +2978,7 @@ func (h *Handler) GetJob(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !ok {
-			writeJSON(w, http.StatusNotFound, map[string]string{
-				"error": "job_not_found",
-			})
+			writeError(w, http.StatusNotFound, "job_not_found", "")
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -2983,9 +2998,7 @@ func (h *Handler) GetJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{
-			"error": "job_not_found",
-		})
+		writeError(w, http.StatusNotFound, "job_not_found", "")
 		return
 	}
 
@@ -3248,7 +3261,7 @@ func parseOptionalDate(w http.ResponseWriter, raw string) (*time.Time, bool) {
 	}
 	parsed, err := time.Parse("2006-01-02", raw)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_date"})
+		writeError(w, http.StatusBadRequest, "invalid_date", "")
 		return nil, false
 	}
 	parsed = parsed.UTC()
@@ -3265,9 +3278,7 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, target any) bool {
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(target); err != nil && !errors.Is(err, io.EOF) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": "invalid_json",
-		})
+		writeError(w, http.StatusBadRequest, "invalid_json", "")
 		return false
 	}
 

@@ -122,16 +122,37 @@ func (s Subscription) Matches(event UpdateEvent) bool {
 	return false
 }
 
+type subscriberState struct {
+	ch      chan UpdateEvent
+	dropped uint64
+	joined  time.Time
+}
+
 type Broker struct {
-	mu          sync.RWMutex
-	nextID      uint64
-	subscribers map[uint64]chan UpdateEvent
+	mu             sync.RWMutex
+	nextID         uint64
+	subscribers    map[uint64]*subscriberState
+	publishedTotal uint64
+	droppedTotal   uint64
+	onDrop         func(subscriberID uint64, dropped uint64)
 }
 
 func NewBroker() *Broker {
 	return &Broker{
-		subscribers: make(map[uint64]chan UpdateEvent),
+		subscribers: make(map[uint64]*subscriberState),
 	}
+}
+
+// SetDropHandler installs an observer that fires once per dropped event.
+// Useful for wiring structured logging or metrics without coupling the
+// broker to a logger package.
+func (b *Broker) SetDropHandler(fn func(subscriberID uint64, dropped uint64)) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.onDrop = fn
 }
 
 func (b *Broker) Subscribe() (uint64, <-chan UpdateEvent, func()) {
@@ -145,14 +166,14 @@ func (b *Broker) Subscribe() (uint64, <-chan UpdateEvent, func()) {
 	b.nextID++
 	id := b.nextID
 	ch := make(chan UpdateEvent, subscriberBufferSize)
-	b.subscribers[id] = ch
+	b.subscribers[id] = &subscriberState{ch: ch, joined: time.Now().UTC()}
 
 	unsubscribe := func() {
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		if existing, ok := b.subscribers[id]; ok {
 			delete(b.subscribers, id)
-			close(existing)
+			close(existing.ch)
 		}
 	}
 
@@ -164,14 +185,65 @@ func (b *Broker) Publish(event UpdateEvent) {
 		return
 	}
 
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	b.publishedTotal++
+	for id, sub := range b.subscribers {
+		select {
+		case sub.ch <- event:
+		default:
+			sub.dropped++
+			b.droppedTotal++
+			if b.onDrop != nil {
+				b.onDrop(id, sub.dropped)
+			}
+		}
+	}
+}
+
+// SubscriberStats is a snapshot of one subscriber's buffer health.
+type SubscriberStats struct {
+	ID         uint64    `json:"id"`
+	BufferUsed int       `json:"buffer_used"`
+	BufferCap  int       `json:"buffer_cap"`
+	Dropped    uint64    `json:"dropped"`
+	JoinedAt   time.Time `json:"joined_at"`
+}
+
+// BrokerStats is a point-in-time snapshot of broker observability counters.
+type BrokerStats struct {
+	Subscribers    int               `json:"subscribers"`
+	PublishedTotal uint64            `json:"published_total"`
+	DroppedTotal   uint64            `json:"dropped_total"`
+	BufferCap      int               `json:"buffer_cap"`
+	PerSubscriber  []SubscriberStats `json:"per_subscriber"`
+}
+
+// Stats returns a snapshot of broker counters. Safe to call concurrently.
+func (b *Broker) Stats() BrokerStats {
+	if b == nil {
+		return BrokerStats{BufferCap: subscriberBufferSize}
+	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 
-	for _, ch := range b.subscribers {
-		select {
-		case ch <- event:
-		default:
-		}
+	per := make([]SubscriberStats, 0, len(b.subscribers))
+	for id, sub := range b.subscribers {
+		per = append(per, SubscriberStats{
+			ID:         id,
+			BufferUsed: len(sub.ch),
+			BufferCap:  cap(sub.ch),
+			Dropped:    sub.dropped,
+			JoinedAt:   sub.joined,
+		})
+	}
+	return BrokerStats{
+		Subscribers:    len(b.subscribers),
+		PublishedTotal: b.publishedTotal,
+		DroppedTotal:   b.droppedTotal,
+		BufferCap:      subscriberBufferSize,
+		PerSubscriber:  per,
 	}
 }
 

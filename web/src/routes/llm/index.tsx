@@ -1,12 +1,13 @@
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { useCallback, useMemo, useState } from 'react';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { fetchApi } from '@/lib/api-client';
 import { formatRelativeTime } from '@/lib/format';
 import { useLiveSubscription } from '@/lib/live-updates';
 import { StatusDot } from '@/components/ui/status-dot';
 import { CursorPagination } from '@/components/ui/cursor-pagination';
 import { EmptyState } from '@/components/ui/empty-state';
+import { useCursorQuery } from '@/lib/use-cursor-query';
 import type { LLMRunRecord, PromptVersionRecord } from '@/types/llm';
 import type { CursorPage } from '@/types/common';
 import type { JobStatus } from '@/types/jobs';
@@ -93,20 +94,13 @@ export function LLMObservabilityPage() {
     ...(filters.status && { status: filters.status }),
   };
 
-  // LLM Runs (cursor-paginated)
-  const { data: runsData, fetchNextPage, hasNextPage, isFetchingNextPage, isLoading } =
-    useInfiniteQuery({
+  // LLM Runs (cursor-paginated via shared helper)
+  const { items: runs, fetchNextPage, hasNextPage, isFetchingNextPage, isLoading } =
+    useCursorQuery<LLMRunRecord, typeof apiFilters>({
       queryKey: ['llm-runs', 'list', apiFilters],
-      queryFn: ({ pageParam }) =>
-        fetchApi<CursorPage<LLMRunRecord>>('/api/v1/llm-runs', {
-          ...apiFilters,
-          cursor: pageParam || undefined,
-        } as Record<string, string | number | boolean | undefined>),
-      initialPageParam: '' as string,
-      getNextPageParam: (lastPage) => lastPage.next_cursor || undefined,
+      endpoint: '/api/v1/llm-runs',
+      filters: apiFilters,
     });
-
-  const runs = runsData?.pages.flatMap((page) => page.items) ?? [];
   const scopedRuns = useMemo(() => filterRunsByWindow(runs, timeWindow), [runs, timeWindow]);
 
   // Prompt Versions (separate fetch, used for the role cards)

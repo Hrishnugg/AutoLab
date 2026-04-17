@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	confidencepkg "github.com/Hrishnugg/AutoLab/internal/confidence"
 	"github.com/Hrishnugg/AutoLab/internal/llmtrace"
 	"github.com/Hrishnugg/AutoLab/internal/manifests"
 	"github.com/Hrishnugg/AutoLab/internal/providers"
@@ -756,7 +757,8 @@ func (s *Service) resolveDecision(roundOne []memberVote, roundTwo []memberVote, 
 	for _, vote := range activeVotes {
 		counts[vote.Recommendation]++
 		totalScore += weightedVoteScore(vote, s.config.PrimaryAxisWeight)
-		totalConfidence += vote.Confidence
+		// Normalize: LLM-emitted confidence may be 0..1 or 0..100.
+		totalConfidence += confidencepkg.Normalize(vote.Confidence)
 		if summary := strings.TrimSpace(vote.Summary); summary != "" {
 			summaries = append(summaries, fmt.Sprintf("%s: %s", vote.SeatRole, summary))
 		}
