@@ -91,8 +91,7 @@ export function ExperimentDetailPage() {
   const { data, isLoading, isError } = useQuery({
     queryKey: ['experiments', 'detail', experimentId],
     queryFn: async () => {
-      const parsed = await fetchApiParsed(`/api/v1/experiments/${experimentId}`, undefined, ExperimentDetailSchema);
-      return parsed as unknown as { experiment: ExperimentDetail };
+      return fetchApiParsed(`/api/v1/experiments/${experimentId}`, undefined, ExperimentDetailSchema);
     },
   });
   const experiment = data?.experiment;

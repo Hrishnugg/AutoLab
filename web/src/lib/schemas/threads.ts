@@ -29,7 +29,21 @@ export const ThreadDetailSchema = z.object({
       status: z.string(),
       revision_number: z.number(),
     }).passthrough().nullable().optional(),
-    latest_experiment: z.record(z.string(), z.unknown()).nullable().optional(),
+    latest_experiment: z.object({
+      id: z.string().optional(),
+      name: z.string().optional(),
+      status: z.string().optional(),
+      cost_cents: z.number().optional(),
+      experiment: z.object({
+        ID: z.string().optional(),
+        Name: z.string().optional(),
+        Status: z.string().optional(),
+      }).passthrough().optional(),
+      runs: z.array(z.object({
+        cost_cents: z.number().optional(),
+        CostCents: z.number().optional(),
+      }).passthrough()).optional(),
+    }).passthrough().nullable().optional(),
     latest_report: z.object({
       id: z.string(),
       title: z.string(),
@@ -37,11 +51,17 @@ export const ThreadDetailSchema = z.object({
       status: z.string(),
       created_at: z.string(),
     }).passthrough().nullable().optional(),
-    active_program: z.record(z.string(), z.unknown()).nullable().optional(),
+    active_program: z.object({
+      plan: z.object({
+        summary: z.string().optional(),
+        trigger_kind: z.string().optional(),
+      }).passthrough().nullable().optional(),
+    }).passthrough().nullable().optional(),
     backlog_status_counts: z.record(z.string(), z.number()).optional(),
     program_revision_count: z.number().optional(),
     active_revision_request_count: z.number().optional(),
   }).passthrough(),
 });
 
-export type ThreadDetailParsed = z.infer<typeof ThreadDetailSchema>;
+export type ThreadDetailResponse = z.infer<typeof ThreadDetailSchema>;
+export type ThreadRecord = ThreadDetailResponse['thread']['thread'];

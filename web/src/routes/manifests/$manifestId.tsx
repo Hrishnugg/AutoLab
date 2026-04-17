@@ -201,8 +201,7 @@ export function ManifestDetailPage() {
   const { data, isLoading, isError } = useQuery({
     queryKey: ['manifests', 'detail', manifestId],
     queryFn: async () => {
-      const parsed = await fetchApiParsed(`/api/v1/manifests/${manifestId}`, undefined, ManifestDetailSchema);
-      return parsed as unknown as { manifest: ManifestRecord };
+      return fetchApiParsed(`/api/v1/manifests/${manifestId}`, undefined, ManifestDetailSchema);
     },
   });
 

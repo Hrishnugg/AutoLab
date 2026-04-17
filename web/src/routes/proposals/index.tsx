@@ -167,15 +167,11 @@ export function ProposalReviewPage() {
   const { data, isLoading, isError } = useQuery({
     queryKey: ['proposals', 'detail', proposalId],
     queryFn: async () => {
-      // Validate envelope at the API boundary; schema is permissive
-      // (.passthrough()) and only guards the keys we rely on. We then cast
-      // to the richer ProposalDetail type downstream consumers expect.
-      const parsed = await fetchApiParsed(
+      return fetchApiParsed(
         `/api/v1/proposals/${proposalId}`,
         undefined,
         ProposalDetailEnvelopeSchema,
       );
-      return parsed as unknown as { proposal: ProposalDetail };
     },
   });
 
