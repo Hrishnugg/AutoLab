@@ -244,6 +244,10 @@ func (h *Handler) ListResearchItems(w http.ResponseWriter, r *http.Request) {
 		Domain              string     `json:"domain"`
 		ScoutKey            string     `json:"scout_key"`
 		ScoutRecommendation string     `json:"scout_recommendation"`
+		ScoutRelevance      float64    `json:"scout_relevance"`
+		ScoutNovelty        float64    `json:"scout_novelty"`
+		ScoutUrgency        float64    `json:"scout_urgency"`
+		ScoutConfidence     float64    `json:"scout_confidence"`
 		TasteVersion        string     `json:"taste_version"`
 		TasteScore          float64    `json:"taste_score"`
 		TasteConfidence     float64    `json:"taste_confidence"`
@@ -265,6 +269,10 @@ func (h *Handler) ListResearchItems(w http.ResponseWriter, r *http.Request) {
 			&item.Domain,
 			&item.ScoutKey,
 			&item.ScoutRecommendation,
+			&item.ScoutRelevance,
+			&item.ScoutNovelty,
+			&item.ScoutUrgency,
+			&item.ScoutConfidence,
 			&item.TasteVersion,
 			&item.TasteScore,
 			&item.TasteConfidence,
@@ -309,6 +317,10 @@ func buildListResearchItemsQuery(r *http.Request) (string, []any) {
 			domain,
 			COALESCE(sf.scout_key, '') AS scout_key,
 			COALESCE(sf.recommendation, '') AS scout_recommendation,
+			COALESCE(sf.relevance_score, 0) AS scout_relevance,
+			COALESCE(sf.novelty_score, 0) AS scout_novelty,
+			COALESCE(sf.urgency_score, 0) AS scout_urgency,
+			COALESCE(sf.confidence, 0) AS scout_confidence,
 			COALESCE(ts.version_name, '') AS taste_version,
 			COALESCE(ts.final_score, 0) AS taste_score,
 			COALESCE(ts.confidence, 0) AS taste_confidence,
@@ -329,7 +341,7 @@ func buildListResearchItemsQuery(r *http.Request) (string, []any) {
 			created_at
 		FROM research_items
 		LEFT JOIN LATERAL (
-			SELECT scout_key, recommendation
+			SELECT scout_key, recommendation, relevance_score, novelty_score, urgency_score, confidence
 			FROM scout_findings sf
 			WHERE sf.research_item_id = research_items.id
 			  AND sf.scout_key = 'merged__all'
@@ -3263,10 +3275,9 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, target any) bool {
 }
 
 func notImplemented(w http.ResponseWriter, resource string) {
-	writeJSON(w, http.StatusNotImplemented, map[string]string{
-		"error":    "not_implemented",
-		"resource": resource,
-	})
+	writeError(w, http.StatusNotImplemented, ErrNotImplemented,
+		"This endpoint is not yet implemented.",
+		map[string]any{"resource": resource})
 }
 
 func writeJSON(w http.ResponseWriter, statusCode int, payload any) {
@@ -3283,17 +3294,15 @@ func (h *Handler) requireDB(w http.ResponseWriter) bool {
 		return true
 	}
 
-	writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-		"error": "database_not_configured",
-	})
+	writeError(w, http.StatusServiceUnavailable, ErrDatabaseNotConfigured,
+		"Database is not configured on this server.")
 	return false
 }
 
 func (h *Handler) serverError(w http.ResponseWriter, err error) {
 	h.logger.Error("request failed", "error", err)
-	writeJSON(w, http.StatusInternalServerError, map[string]string{
-		"error": "internal_error",
-	})
+	writeError(w, http.StatusInternalServerError, ErrInternalError,
+		"The server couldn't complete the request. Check the server logs for detail.")
 }
 
 func parseLimit(r *http.Request) int {

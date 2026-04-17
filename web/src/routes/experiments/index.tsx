@@ -24,7 +24,7 @@ export function ExperimentsPage() {
   const search = useSearch({ from: '/experiments' });
   const navigate = useNavigate();
   useLiveSubscription({
-    topics: ['experiments'],
+    topics: ['experiments', 'jobs'],
     queryKeys: [['experiments']],
     fallbackIntervalMs: 15_000,
   });

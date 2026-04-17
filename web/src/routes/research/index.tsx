@@ -41,7 +41,7 @@ export function ResearchPage() {
   const search = useSearch({ from: '/research' });
   const navigate = useNavigate();
   useLiveSubscription({
-    topics: ['research', 'artifacts'],
+    topics: ['research', 'artifacts', 'jobs', 'discovery'],
     queryKeys: [['research'], ['artifacts']],
     fallbackIntervalMs: 30_000,
   });
@@ -153,10 +153,11 @@ export function ResearchPage() {
 }
 
 function ResearchItemCard({ item }: { item: ResearchItem }) {
-  const relevance = normalizePercent(item.taste_score);
-  const confidence = normalizePercent(item.taste_confidence);
-  const novelty = Math.max(0, Math.min(100, Math.round(relevance * 0.82)));
-  const urgency = Math.max(0, Math.min(100, Math.round(relevance * 0.68)));
+  // Prefer scout-computed axes when available; fall back to taste score.
+  const relevance = normalizePercent(item.scout_relevance || item.taste_score);
+  const novelty = normalizePercent(item.scout_novelty);
+  const urgency = normalizePercent(item.scout_urgency);
+  const confidence = normalizePercent(item.scout_confidence || item.taste_confidence);
 
   return (
     <div className="flex gap-8 border-b border-black/6 py-5 last:border-b-0">

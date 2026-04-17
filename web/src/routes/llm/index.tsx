@@ -103,7 +103,7 @@ export function LLMObservabilityPage() {
           cursor: pageParam || undefined,
         } as Record<string, string | number | boolean | undefined>),
       initialPageParam: '' as string,
-      getNextPageParam: (lastPage) => lastPage.next_cursor ?? undefined,
+      getNextPageParam: (lastPage) => lastPage.next_cursor || undefined,
     });
 
   const runs = runsData?.pages.flatMap((page) => page.items) ?? [];
@@ -196,7 +196,7 @@ export function LLMObservabilityPage() {
         { value: coverageStats.catalogRoles.toLocaleString(), label: 'roles in catalog' },
       ];
 
-  const tableRuns = scopedRuns.slice(0, 7);
+  const tableRuns = scopedRuns;
 
   return (
     <div>

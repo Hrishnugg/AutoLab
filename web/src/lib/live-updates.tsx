@@ -398,6 +398,15 @@ export function useLiveSubscription(options: UseLiveSubscriptionOptions) {
   const enabled = options.enabled ?? true;
   const fallbackIntervalMs = options.fallbackIntervalMs ?? false;
 
+  if (import.meta.env.DEV) {
+    if (normalizedTopics.length === 0 && normalizedRefs.length === 0) {
+      console.warn('[useLiveSubscription] empty topics and refs — this subscription will never fire');
+    }
+    if (normalizedQueryKeys.length === 0) {
+      console.warn('[useLiveSubscription] empty queryKeys — live events will not invalidate any React Query cache');
+    }
+  }
+
   useEffect(() => {
     context.register({
       id: registrationIdRef.current,

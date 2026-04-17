@@ -68,7 +68,7 @@ export function ManifestExplorerPage() {
         cursor: pageParam || undefined,
       } as Record<string, string | number | boolean | undefined>),
     initialPageParam: '' as string,
-    getNextPageParam: (lastPage) => lastPage.next_cursor ?? undefined,
+    getNextPageParam: (lastPage) => lastPage.next_cursor || undefined,
     enabled: selectedScope === 'all' || selectedScope === 'thread',
   });
 
@@ -88,7 +88,7 @@ export function ManifestExplorerPage() {
         cursor: pageParam || undefined,
       } as Record<string, string | number | boolean | undefined>),
     initialPageParam: '' as string,
-    getNextPageParam: (lastPage) => lastPage.next_cursor ?? undefined,
+    getNextPageParam: (lastPage) => lastPage.next_cursor || undefined,
     enabled: selectedScope === 'all' || selectedScope === 'proposal',
   });
 

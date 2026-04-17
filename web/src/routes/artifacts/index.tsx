@@ -49,7 +49,7 @@ export function ArtifactsPage() {
   const search = useSearch({ from: '/artifacts' });
   const navigate = useNavigate();
   useLiveSubscription({
-    topics: ['artifacts'],
+    topics: ['artifacts', 'jobs'],
     queryKeys: [['artifacts']],
     fallbackIntervalMs: 15_000,
   });

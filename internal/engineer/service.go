@@ -64,6 +64,7 @@ type SyncResult struct {
 	Failed        int      `json:"failed"`
 	Running       int      `json:"running"`
 	Cancelled     int      `json:"cancelled"`
+	Skipped       int      `json:"skipped"`
 	ExperimentIDs []string `json:"experiment_ids"`
 	RunIDs        []string `json:"run_ids"`
 }
@@ -257,6 +258,18 @@ func (s *Service) Sync(ctx context.Context, req SyncRequest) (SyncResult, error)
 	}
 
 	for _, candidate := range candidates {
+		if strings.TrimSpace(candidate.ProviderRunID) == "" {
+			result.Skipped++
+			if s.logger != nil {
+				s.logger.Warn("engineer sync skipped: empty provider_run_id",
+					slog.String("run_id", candidate.RunID),
+					slog.String("experiment_id", candidate.ExperimentID),
+					slog.String("provider", candidate.ProviderName),
+					slog.String("status", candidate.Status))
+			}
+			continue
+		}
+
 		provider, err := s.providers.Get(candidate.ProviderName)
 		if err != nil {
 			return SyncResult{}, err

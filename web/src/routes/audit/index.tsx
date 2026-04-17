@@ -69,7 +69,7 @@ export function AuditPage() {
           cursor: pageParam || undefined,
         } as Record<string, string | number | boolean | undefined>),
       initialPageParam: '' as string,
-      getNextPageParam: (lastPage) => lastPage.next_cursor ?? undefined,
+      getNextPageParam: (lastPage) => lastPage.next_cursor || undefined,
     });
 
   const items = data?.pages.flatMap((page) => page.items) ?? [];

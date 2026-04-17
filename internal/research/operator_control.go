@@ -131,12 +131,18 @@ type ControlPlaneOverview struct {
 	GeneratedAt time.Time                       `json:"generated_at"`
 	Inbox       ControlPlaneInboxOverview       `json:"inbox"`
 	Discovery   ControlPlaneDiscoveryOverview   `json:"discovery"`
+	Scout       ControlPlaneScoutOverview       `json:"scout"`
 	Governance  ControlPlaneGovernanceOverview  `json:"governance"`
 	Experiments ControlPlaneExperimentsOverview `json:"experiments"`
 	Cost        ControlPlaneCostOverview        `json:"cost"`
 	Manifests   ControlPlaneManifestOverview    `json:"manifests"`
 	Taste       ControlPlaneTasteOverview       `json:"taste"`
 	Failures    ControlPlaneFailureOverview     `json:"failures"`
+}
+
+type ControlPlaneScoutOverview struct {
+	ResearchItemsTotal   int `json:"research_items_total"`
+	ResearchItemsTriaged int `json:"research_items_triaged"`
 }
 
 type ControlPlaneInboxOverview struct {
@@ -907,6 +913,8 @@ func (s *Store) GetControlPlaneOverview(ctx context.Context) (ControlPlaneOvervi
 			(SELECT COUNT(*) FROM discovery_tasks WHERE status = 'queued'),
 			(SELECT COUNT(*) FROM discovery_tasks WHERE status = 'running'),
 			(SELECT COUNT(*) FROM discovery_tasks WHERE status = 'failed'),
+			(SELECT COUNT(*) FROM research_items),
+			(SELECT COUNT(*) FROM research_items WHERE status <> 'ingested'),
 			(SELECT COUNT(*) FROM strategic_council_sessions WHERE status IN ('pending', 'under_review', 'blocked_configuration')),
 			(SELECT COUNT(*) FROM strategic_council_sessions WHERE status = 'human_gate_required'),
 			(SELECT COUNT(*) FROM experiment_runs WHERE status IN ('queued', 'starting', 'running')),
@@ -933,6 +941,8 @@ func (s *Store) GetControlPlaneOverview(ctx context.Context) (ControlPlaneOvervi
 		&overview.Discovery.QueuedTasks,
 		&overview.Discovery.RunningTasks,
 		&overview.Discovery.FailedTasks,
+		&overview.Scout.ResearchItemsTotal,
+		&overview.Scout.ResearchItemsTriaged,
 		&overview.Governance.PendingStrategicSessions,
 		&overview.Governance.HumanGateStrategicSessions,
 		&overview.Experiments.ActiveRuns,

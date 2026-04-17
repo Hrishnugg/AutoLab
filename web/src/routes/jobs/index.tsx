@@ -1,10 +1,11 @@
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { fetchApi, postApi } from '@/lib/api-client';
 import { LiveBadge } from '@/components/ui/live-badge';
-import { formatDuration, formatRelativeTime, truncateId } from '@/lib/format';
+import { formatApiError, formatDuration, formatRelativeTime, truncateId } from '@/lib/format';
 import { useLiveSubscription } from '@/lib/live-updates';
+import { CursorPagination } from '@/components/ui/cursor-pagination';
 import { EmptyState } from '@/components/ui/empty-state';
 import { StatusDot } from '@/components/ui/status-dot';
 import type { CursorPage } from '@/types/common';
@@ -217,27 +218,32 @@ export function JobsPage() {
     staleTime: 60_000,
   });
 
-  const { data: recentJobsData, isLoading } = useQuery({
-    queryKey: ['jobs', 'queue-snapshot'],
-    queryFn: () =>
+  const {
+    data: jobsPageData,
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+    isLoading,
+  } = useInfiniteQuery({
+    queryKey: ['jobs', 'queue'],
+    queryFn: ({ pageParam }) =>
       fetchApi<CursorPage<WorkflowRunOperatorRecord>>('/api/v1/jobs', {
-        limit: 120,
+        limit: 50,
+        cursor: pageParam || undefined,
       }),
+    initialPageParam: '' as string,
+    getNextPageParam: (lastPage) => lastPage.next_cursor || undefined,
   });
 
-  const allJobs = recentJobsData?.items ?? [];
+  const allJobs = useMemo(
+    () => jobsPageData?.pages.flatMap((page) => page.items) ?? [],
+    [jobsPageData],
+  );
   const items = useMemo(
-    () => {
-      const filtered = allJobs
+    () =>
+      allJobs
         .filter((job) => matchesWorkflowFilter(job, filters.workflow_kind))
-        .filter((job) => matchesStatusFilter(job, filters.status));
-
-      if (filters.workflow_kind || filters.status) {
-        return filtered.slice(0, 10);
-      }
-
-      return buildRepresentativeRows(filtered);
-    },
+        .filter((job) => matchesStatusFilter(job, filters.status)),
     [allJobs, filters.status, filters.workflow_kind],
   );
 
@@ -255,7 +261,7 @@ export function JobsPage() {
           queryClient.invalidateQueries({ queryKey: ['audit'] }),
         ]);
       } catch (error) {
-        setActionError(error instanceof Error ? error.message : 'Action failed');
+        setActionError(formatApiError(error, `${action.label} failed`));
       } finally {
         setPendingAction(null);
       }
@@ -383,6 +389,14 @@ export function JobsPage() {
             </>
           )}
         </div>
+        <CursorPagination
+          hasNextPage={!!hasNextPage}
+          isFetchingNextPage={isFetchingNextPage}
+          onLoadMore={() => fetchNextPage()}
+          itemCount={items.length}
+          itemLabelSingular="job"
+          itemLabelPlural="jobs"
+        />
       </div>
 
       <div className="px-1 pb-8 pt-14">
@@ -486,32 +500,3 @@ function compactTargetLabel(value: string): string {
   return normalized.length > 24 ? `${normalized.slice(0, 21)}...` : normalized;
 }
 
-function buildRepresentativeRows(items: WorkflowRunOperatorRecord[]): WorkflowRunOperatorRecord[] {
-  const selected: WorkflowRunOperatorRecord[] = [];
-  const seenKinds = new Set<string>();
-
-  for (const status of ['failed', 'running', 'queued', 'succeeded'] as const) {
-    for (const item of items) {
-      if (item.status !== status || seenKinds.has(item.workflow_kind)) {
-        continue;
-      }
-      selected.push(item);
-      seenKinds.add(item.workflow_kind);
-      if (selected.length === 10) {
-        return selected;
-      }
-    }
-  }
-
-  for (const item of items) {
-    if (selected.find((entry) => entry.id === item.id)) {
-      continue;
-    }
-    selected.push(item);
-    if (selected.length === 10) {
-      break;
-    }
-  }
-
-  return selected;
-}

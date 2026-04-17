@@ -11,6 +11,10 @@ export interface ControlPlaneOverview {
     running_tasks: number;
     failed_tasks: number;
   };
+  scout: {
+    research_items_total: number;
+    research_items_triaged: number;
+  };
   governance: {
     pending_strategic_sessions: number;
     human_gate_strategic_sessions: number;

@@ -2350,6 +2350,8 @@ func (s *Store) ListEngineerSyncCandidates(ctx context.Context, limit int) ([]En
 		FROM experiment_runs er
 		JOIN experiments e ON e.id = er.experiment_id
 		WHERE er.status IN ('queued', 'starting', 'running')
+		  AND er.provider_run_id IS NOT NULL
+		  AND er.provider_run_id <> ''
 		ORDER BY er.updated_at ASC
 		LIMIT $1
 	`, limit)

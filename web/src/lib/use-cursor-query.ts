@@ -20,7 +20,7 @@ export function useCursorQuery<TItem, TFilters extends Record<string, unknown>>(
         cursor: pageParam || undefined,
       } as Record<string, string | number | boolean | undefined>),
     initialPageParam: '' as string,
-    getNextPageParam: (lastPage) => lastPage.next_cursor ?? undefined,
+    getNextPageParam: (lastPage) => lastPage.next_cursor || undefined,
     enabled: options.enabled,
   });
 

@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { deleteApi, fetchApi, postApi, putApi } from '@/lib/api-client';
 import { LiveBadge } from '@/components/ui/live-badge';
-import { formatRelativeTime } from '@/lib/format';
+import { formatApiError, formatConfidence, formatRelativeTime } from '@/lib/format';
 import { useLiveSubscription } from '@/lib/live-updates';
 import { EmptyState } from '@/components/ui/empty-state';
 import type { ControlPlaneOverview } from '@/types/overview';
@@ -200,7 +200,7 @@ export function StrategicCouncilPage() {
       setActionFeedback(`Override saved for ${formatThreadTitle(editingAllocation.thread_title)}.`);
       closeEditor();
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : 'Failed to save override');
+      setActionError(formatApiError(error, 'Failed to save override'));
     } finally {
       setActionState(null);
     }
@@ -218,7 +218,7 @@ export function StrategicCouncilPage() {
         closeEditor();
       }
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : 'Failed to clear override');
+      setActionError(formatApiError(error, 'Failed to clear override'));
     } finally {
       setActionState(null);
     }
@@ -233,7 +233,7 @@ export function StrategicCouncilPage() {
       await invalidateCouncilData();
       setActionFeedback(`Replan queued for ${formatThreadTitle(allocation.thread_title)}.`);
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : 'Failed to queue replan');
+      setActionError(formatApiError(error, 'Failed to queue replan'));
     } finally {
       setActionState(null);
     }
@@ -360,7 +360,7 @@ export function StrategicCouncilPage() {
                       </span>
                     </div>
                     <p className="font-body text-[10px] text-text-muted">
-                      conf {vote.confidence.toFixed(2)} · {vote.hard_veto ? 'VETO' : 'no veto'}
+                      conf {formatConfidence(vote.confidence)} · {vote.hard_veto ? 'VETO' : 'no veto'}
                     </p>
                   </div>
                 ))}

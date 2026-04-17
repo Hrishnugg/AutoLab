@@ -1,12 +1,16 @@
+import type { ZodTypeAny, z } from 'zod';
+
 const BASE_URL = import.meta.env.VITE_API_URL ?? '';
 
 export class ApiError extends Error {
   status: number;
+  code: string;
 
-  constructor(status: number, message: string) {
-    super(message);
+  constructor(status: number, code: string, message?: string) {
+    super(message ?? code);
     this.name = 'ApiError';
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -39,11 +43,18 @@ async function requestApi<T>(
   });
 
   if (!response.ok) {
-    const body = await response.json().catch(() => ({}));
-    throw new ApiError(
-      response.status,
-      body.error ?? `Request failed with status ${response.status}`,
-    );
+    const body = await response.json().catch(() => ({} as Record<string, unknown>));
+    const code = typeof body.code === 'string'
+      ? body.code
+      : typeof body.error === 'string'
+        ? body.error
+        : `http_${response.status}`;
+    const message = typeof body.message === 'string'
+      ? body.message
+      : typeof body.error === 'string'
+        ? body.error
+        : `Request failed with status ${response.status}`;
+    throw new ApiError(response.status, code, message);
   }
 
   if (response.status === 204) {
@@ -75,4 +86,27 @@ export async function putApi<T>(endpoint: string, body?: unknown): Promise<T> {
 
 export async function deleteApi<T>(endpoint: string): Promise<T> {
   return requestApi<T>(endpoint, { method: 'DELETE' });
+}
+
+/**
+ * Fetch and validate a response against a zod schema. Throws ApiError with
+ * code `contract_violation` if the response shape doesn't match. Use this at
+ * the API boundary for pages that previously hand-parsed nested JSON with
+ * defensive helpers (asRecord / readString / readNumber).
+ */
+export async function fetchApiParsed<S extends ZodTypeAny>(
+  endpoint: string,
+  params: Record<string, string | number | boolean | undefined | null> | undefined,
+  schema: S,
+): Promise<z.infer<S>> {
+  const raw = await requestApi<unknown>(endpoint, { params });
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) {
+    throw new ApiError(
+      400,
+      'contract_violation',
+      `Server response did not match the expected shape for ${endpoint}: ${parsed.error.message}`,
+    );
+  }
+  return parsed.data;
 }

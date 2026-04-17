@@ -9,6 +9,8 @@ import (
 	"github.com/google/uuid"
 )
 
+const subscriberBufferSize = 256
+
 const (
 	TopicControlPlane  = "control-plane"
 	TopicJobs          = "jobs"
@@ -142,7 +144,7 @@ func (b *Broker) Subscribe() (uint64, <-chan UpdateEvent, func()) {
 
 	b.nextID++
 	id := b.nextID
-	ch := make(chan UpdateEvent, 64)
+	ch := make(chan UpdateEvent, subscriberBufferSize)
 	b.subscribers[id] = ch
 
 	unsubscribe := func() {

@@ -31,8 +31,23 @@ interface ThreadBadgeResponse {
 export function PipelineDashboardPage() {
   const navigate = useNavigate();
   const live = useLiveSubscription({
-    topics: ['control-plane', 'experiments', 'reports', 'threads'],
-    queryKeys: [['control-plane', 'overview'], ['experiments'], ['reports'], ['threads', 'detail']],
+    topics: [
+      'control-plane',
+      'experiments',
+      'reports',
+      'threads',
+      'proposals',
+      'council',
+      'discovery',
+      'jobs',
+      'manifests',
+    ],
+    queryKeys: [
+      ['control-plane', 'overview'],
+      ['experiments'],
+      ['reports'],
+      ['threads', 'detail'],
+    ],
     fallbackIntervalMs: 30_000,
   });
 
@@ -115,7 +130,12 @@ export function PipelineDashboardPage() {
 
   const stages = overview ? [
     { label: 'Ingest', count: overview.discovery.active_direction_watches, note: `${overview.discovery.queued_tasks} queued tasks` },
-    { label: 'Scout', count: overview.discovery.running_tasks, note: `${overview.discovery.failed_tasks} failed`, warn: overview.discovery.failed_tasks > 0 },
+    {
+      label: 'Scout',
+      count: overview.scout.research_items_total,
+      note: formatScoutNote(overview.scout.research_items_total, overview.scout.research_items_triaged, overview.discovery.failed_tasks),
+      warn: overview.discovery.failed_tasks > 0,
+    },
     { label: 'Architect', count: overview.inbox.under_review_proposals, note: `${overview.inbox.council_required_proposals} council-bound` },
     {
       label: 'Review',
@@ -301,6 +321,14 @@ function SectionLabel({ children }: { children: React.ReactNode }) {
 
 function formatCents(cents: number): string {
   return `$${(cents / 100).toFixed(2)}`;
+}
+
+function formatScoutNote(total: number, triaged: number, failed: number): string {
+  if (total === 0) {
+    return failed > 0 ? `${failed} failed` : 'no items ingested';
+  }
+  const pct = Math.round((triaged / total) * 100);
+  return failed > 0 ? `${pct}% triaged · ${failed} failed` : `${pct}% triaged`;
 }
 
 function formatExperimentName(name: string): string {

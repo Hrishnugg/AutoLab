@@ -7,6 +7,10 @@ export interface ResearchItem {
   domain: string;
   scout_key: string;
   scout_recommendation: string;
+  scout_relevance: number;
+  scout_novelty: number;
+  scout_urgency: number;
+  scout_confidence: number;
   taste_version: string;
   taste_score: number;
   taste_confidence: number;
