@@ -5,7 +5,7 @@ import { formatRelativeTime } from '@/lib/format';
 import { useLiveSubscription } from '@/lib/live-updates';
 import { EmptyState } from '@/components/ui/empty-state';
 import { TasteDiagnosticsSchema } from '@/lib/schemas/taste';
-import type { TasteDiagnostics, TasteThreadRollup } from '@/types/taste';
+import type { TasteThreadRollup } from '@/types/taste';
 
 interface ComparisonRun {
   id: string;
@@ -257,21 +257,21 @@ function RollupsTable({ rows }: { rows: TasteThreadRollup[] }) {
                 <td className="py-3 pr-3 font-body text-sm text-text-primary">
                   <span className="block truncate">{compactTitle(row.thread_title || row.thread_slug)}</span>
                 </td>
-                <td className={`py-3 text-right font-data text-xs ${row.quality_score < 0.45 ? 'text-coral' : 'text-forest'}`}>
-                  {row.quality_score.toFixed(2)}
+                <td className={`py-3 text-right font-data text-xs ${(row.quality_score ?? 0) < 0.45 ? 'text-coral' : 'text-forest'}`}>
+                  {(row.quality_score ?? 0).toFixed(2)}
                 </td>
                 <td className="py-3 text-right font-data text-xs text-text-secondary">
-                  {row.calibration_confidence.toFixed(2)}
+                  {(row.calibration_confidence ?? 0).toFixed(2)}
                 </td>
                 <td
                   className={`py-3 text-right font-data text-xs ${
-                    row.outcome_momentum < 0 ? 'text-coral' : row.outcome_momentum > 0 ? 'text-amber' : 'text-text-secondary'
+                    (row.outcome_momentum ?? 0) < 0 ? 'text-coral' : (row.outcome_momentum ?? 0) > 0 ? 'text-amber' : 'text-text-secondary'
                   }`}
                 >
-                  {formatSignedDecimal(row.outcome_momentum)}
+                  {formatSignedDecimal(row.outcome_momentum ?? 0)}
                 </td>
                 <td className="py-3 text-right font-data text-xs text-text-secondary">
-                  {row.evidence_breadth.toFixed(2)}
+                  {(row.evidence_breadth ?? 0).toFixed(2)}
                 </td>
               </tr>
             ))}
@@ -294,8 +294,7 @@ export function TasteDeepDivePage() {
   const { data: diagnosticsData } = useQuery({
     queryKey: ['taste', 'diagnostics'],
     queryFn: async () => {
-      const parsed = await fetchApiParsed('/api/v1/taste/diagnostics', undefined, TasteDiagnosticsSchema);
-      return parsed as unknown as TasteDiagnostics;
+      return fetchApiParsed('/api/v1/taste/diagnostics', undefined, TasteDiagnosticsSchema);
     },
   });
 

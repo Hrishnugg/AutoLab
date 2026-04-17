@@ -156,8 +156,7 @@ export function JobDetailPage() {
   const { data, isLoading, isError } = useQuery({
     queryKey: queryKeys.jobs.detail(jobId),
     queryFn: async () => {
-      const parsed = await fetchApiParsed(`/api/v1/jobs/${jobId}`, undefined, JobDetailSchema);
-      return parsed as unknown as { job: WorkflowRunOperatorRecord };
+      return fetchApiParsed(`/api/v1/jobs/${jobId}`, undefined, JobDetailSchema);
     },
   });
   useLiveSubscription({

@@ -4,57 +4,8 @@ import { fetchApi, fetchApiParsed } from '@/lib/api-client';
 import { formatRelativeTime } from '@/lib/format';
 import { useLiveSubscription } from '@/lib/live-updates';
 import { ThreadDetailSchema } from '@/lib/schemas/threads';
+import type { ThreadDetailResponse, ThreadRecord } from '@/lib/schemas/threads';
 import type { ManifestRecord } from '@/types/manifest';
-
-interface ThreadDetailResponse {
-  thread: {
-    thread: {
-      id: string;
-      slug: string;
-      title: string;
-      goal: string;
-      status: string;
-      domain: string;
-      priority: number;
-      current_manifest_id?: string | null;
-      metadata?: Record<string, unknown>;
-    };
-    allocation?: {
-      portfolio_tier: string;
-      queue_priority: number;
-      dispatch_policy: string;
-      target_budget_cents: number;
-    } | null;
-    latest_proposal?: { id: string; title: string; status: string; revision_number: number } | null;
-    latest_experiment?: {
-      id?: string;
-      name?: string;
-      status?: string;
-      cost_cents?: number;
-      experiment?: {
-        ID?: string;
-        Name?: string;
-        Status?: string;
-      };
-      runs?: Array<{
-        cost_cents?: number;
-        CostCents?: number;
-      }>;
-    } | null;
-    latest_report?: { id: string; title: string; summary: string; status: string; created_at: string } | null;
-    active_program?: {
-      plan?: {
-        summary?: string;
-        trigger_kind?: string;
-      } | null;
-    } | null;
-    backlog_status_counts?: Record<string, number>;
-    program_revision_count?: number;
-    active_revision_request_count?: number;
-  };
-}
-
-type ThreadRecord = ThreadDetailResponse['thread']['thread'];
 
 const STATUS_BG: Record<string, string> = {
   active: 'bg-forest/80 text-white',
@@ -185,8 +136,7 @@ export function ThreadOverviewPage() {
   const { data, isLoading, isError } = useQuery({
     queryKey: ['threads', 'detail', threadId],
     queryFn: async () => {
-      const parsed = await fetchApiParsed(`/api/v1/threads/${threadId}`, undefined, ThreadDetailSchema);
-      return parsed as unknown as ThreadDetailResponse;
+      return fetchApiParsed(`/api/v1/threads/${threadId}`, undefined, ThreadDetailSchema);
     },
   });
 

@@ -1,20 +1,15 @@
 import { z } from 'zod';
 
-// The proposal detail endpoint wraps everything under two `proposal` levels:
-// the outer envelope key and the inner record. Keep the schema permissive
-// (.passthrough()) so extra fields from the server round-trip; only guard
-// the handful of keys the page actually reads.
-
 const ProposalRecordSchema = z.object({
   id: z.string(),
   thread_id: z.string(),
   source_research_item_id: z.string().nullable().optional(),
   title: z.string(),
-  summary: z.string().optional(),
-  hypothesis: z.string().optional(),
+  summary: z.string(),
+  hypothesis: z.string(),
   status: z.string(),
   revision_number: z.number(),
-  revision_reason: z.string().optional(),
+  revision_reason: z.string(),
   execution_plan: z.record(z.string(), z.unknown()).optional(),
   evaluation_plan: z.record(z.string(), z.unknown()).optional(),
   compute_estimate: z.record(z.string(), z.unknown()).optional(),
@@ -23,15 +18,55 @@ const ProposalRecordSchema = z.object({
   updated_at: z.string(),
 }).passthrough();
 
+const ExperimentRefSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  status: z.string(),
+}).passthrough();
+
+const LatestReportSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  summary: z.string(),
+}).passthrough();
+
 export const ProposalDetailSchema = z.object({
   proposal: ProposalRecordSchema,
   current_manifest_id: z.string().nullable().optional(),
-  experiments: z.array(z.record(z.string(), z.unknown())).optional(),
-  latest_report: z.record(z.string(), z.unknown()).nullable().optional(),
+  experiments: z.array(ExperimentRefSchema),
+  latest_report: LatestReportSchema.nullable().optional(),
 }).passthrough();
 
 export const ProposalDetailEnvelopeSchema = z.object({
   proposal: ProposalDetailSchema,
 });
 
-export type ProposalDetailParsed = z.infer<typeof ProposalDetailSchema>;
+export const ProposalReviewSchema = z.object({
+  id: z.string(),
+  proposal_id: z.string(),
+  reviewer_role: z.string(),
+  model_provider: z.string(),
+  model_name: z.string(),
+  primary_axis: z.string(),
+  recommendation: z.string(),
+  created_at: z.string(),
+}).passthrough();
+
+export const CouncilEscalationSchema = z.object({
+  id: z.string(),
+  proposal_id: z.string(),
+  route: z.string(),
+  status: z.string(),
+  reasons: z.array(z.string()).optional(),
+  summary: z.string(),
+  current_round: z.number(),
+  final_recommendation: z.string(),
+  resolved_by: z.string(),
+  created_at: z.string(),
+  updated_at: z.string(),
+}).passthrough();
+
+export type ProposalDetail = z.infer<typeof ProposalDetailSchema>;
+export type ProposalDetailEnvelope = z.infer<typeof ProposalDetailEnvelopeSchema>;
+export type ProposalReview = z.infer<typeof ProposalReviewSchema>;
+export type CouncilEscalation = z.infer<typeof CouncilEscalationSchema>;
