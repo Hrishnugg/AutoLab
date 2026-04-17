@@ -14,6 +14,29 @@ function isAdminEndpoint(endpoint: string): boolean {
   );
 }
 
+// Dev-only once-per-session guards surface likely misconfigurations — easier
+// to diagnose than a silent 401 from the backend.
+let warnedMissingToken = false;
+let warned401FromAdmin = false;
+function warnIfTokenMissing(): void {
+  if (!import.meta.env.DEV || warnedMissingToken || OPERATOR_TOKEN) return;
+  warnedMissingToken = true;
+  console.warn(
+    '[api-client] VITE_OPERATOR_TOKEN is unset. Admin writes will 401 from ' +
+      'the backend. Copy OPERATOR_ADMIN_TOKEN from .env into web/.env.local as ' +
+      'VITE_OPERATOR_TOKEN=... and restart the dev server.',
+  );
+}
+function warnIf401AdminMismatch(endpoint: string): void {
+  if (!import.meta.env.DEV || warned401FromAdmin || !isAdminEndpoint(endpoint)) return;
+  warned401FromAdmin = true;
+  console.warn(
+    `[api-client] 401 on ${endpoint}: the frontend VITE_OPERATOR_TOKEN ` +
+      'likely does not match the backend OPERATOR_ADMIN_TOKEN. Confirm both ' +
+      'files have the same value and restart both servers.',
+  );
+}
+
 export class ApiError extends Error {
   status: number;
   code: string;
@@ -50,8 +73,12 @@ async function requestApi<T>(
 
   const headers: Record<string, string> = {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  if (method !== 'GET' && OPERATOR_TOKEN && isAdminEndpoint(endpoint)) {
-    headers['X-Operator-Token'] = OPERATOR_TOKEN;
+  if (method !== 'GET' && isAdminEndpoint(endpoint)) {
+    if (OPERATOR_TOKEN) {
+      headers['X-Operator-Token'] = OPERATOR_TOKEN;
+    } else {
+      warnIfTokenMissing();
+    }
   }
 
   const response = await fetch(url.toString(), {
@@ -61,6 +88,9 @@ async function requestApi<T>(
   });
 
   if (!response.ok) {
+    if (response.status === 401) {
+      warnIf401AdminMismatch(endpoint);
+    }
     const body = await response.json().catch(() => ({} as Record<string, unknown>));
     const code = typeof body.code === 'string'
       ? body.code

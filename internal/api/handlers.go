@@ -237,6 +237,50 @@ func (h *Handler) RecordClientError(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// overviewCacheInvalidateTopics lists the broker topics whose events should
+// invalidate the /control-plane/overview TTL cache immediately instead of
+// waiting for the 15s TTL. Anything that affects the dashboard's aggregation
+// belongs here.
+var overviewCacheInvalidateTopics = map[string]struct{}{
+	"control-plane": {},
+	"proposals":     {},
+	"experiments":   {},
+	"jobs":          {},
+	"discovery":     {},
+	"manifests":     {},
+	"reports":       {},
+	"council":       {},
+}
+
+// StartOverviewCacheInvalidator subscribes to the live broker and invalidates
+// the overview cache on every event whose topics overlap
+// overviewCacheInvalidateTopics. The goroutine exits when ctx is cancelled.
+func (h *Handler) StartOverviewCacheInvalidator(ctx context.Context, broker *live.Broker) {
+	if h == nil || h.overviewCache == nil || broker == nil {
+		return
+	}
+	_, ch, unsubscribe := broker.Subscribe()
+	go func() {
+		defer unsubscribe()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case event, ok := <-ch:
+				if !ok {
+					return
+				}
+				for _, topic := range event.Topics {
+					if _, matched := overviewCacheInvalidateTopics[topic]; matched {
+						h.overviewCache.Invalidate()
+						break
+					}
+				}
+			}
+		}
+	}()
+}
+
 // LiveStats returns broker observability counters (subscribers, total
 // events published, total events dropped on buffer overflow, plus a
 // per-subscriber snapshot). Surfaced on the /admin namespace because this

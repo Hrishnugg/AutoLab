@@ -82,6 +82,14 @@ type ComputeProvider interface { ... }   // LaunchRun, GetRun, CancelRun, PauseR
 ```
 Constructors accept interfaces → easy to swap `mock` for testing, `openai`/`modal` for production. Set via `DEFAULT_ANALYSIS_PROVIDER` and `DEFAULT_COMPUTE_PROVIDER` env vars.
 
+When a compute provider can't resolve a previously-launched run (sandbox GC'd, cluster forgot), `GetRun` returns `providers.ErrProviderRunNotFound`. The engineer sync loop catches that sentinel and marks the run failed with `failure_class="provider_run_expired"` / `retryable=true` so operators can rerun cleanly.
+
+### Observability hooks
+
+- `GET /api/v1/admin/live-stats` returns broker counters (subscribers, total published/dropped, per-subscriber buffer state).
+- `POST /api/v1/client-errors` accepts rendered-error telemetry from the operator UI ErrorBoundary; logs via `slog.Error`.
+- The `/api/v1/control-plane/overview` endpoint is backed by a 15s TTL cache that also listens to broker events — any publish on `control-plane`/`proposals`/`experiments`/`jobs`/`discovery`/`manifests`/`reports`/`council` invalidates the cache immediately, so the dashboard reflects pipeline transitions in seconds rather than TTL expiry.
+
 ### Database
 
 PostgreSQL 17 with pgvector extension. Key tables: `research_items`, `scout_findings`, `source_documents`, `memory_chunks`, `research_threads`, `proposals`, `proposal_reviews`, `experiments`, `experiment_runs`, `reports`, `manifests`, `artifacts`, `prompt_versions`, `llm_runs`, `council_escalations`, `strategic_council_sessions`, `thread_allocations`, `thread_allocation_overrides`, `workflow_runs`, `audit_events`. Uses `pgx/v5` with connection pooling. Migration 000029 introduced structured failure diagnostics (`failure_class`, `failure_stage`, `retryable`, `recommended_operator_action`) plus operator-owned allocation overrides.

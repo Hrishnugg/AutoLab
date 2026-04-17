@@ -12,6 +12,10 @@ dist
 dist-ssr
 *.local
 
+# Vite cache + local env overrides
+.vite/
+.env.local
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
