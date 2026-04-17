@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Hrishnugg/AutoLab/internal/architect"
+	"github.com/Hrishnugg/AutoLab/internal/cache"
 	"github.com/Hrishnugg/AutoLab/internal/chronicler"
 	"github.com/Hrishnugg/AutoLab/internal/council"
 	"github.com/Hrishnugg/AutoLab/internal/discoverymesh"
@@ -25,49 +26,53 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/fulltext"
 	"github.com/Hrishnugg/AutoLab/internal/ingest"
 	"github.com/Hrishnugg/AutoLab/internal/jobs"
+	"github.com/Hrishnugg/AutoLab/internal/live"
 	"github.com/Hrishnugg/AutoLab/internal/manifests"
 	"github.com/Hrishnugg/AutoLab/internal/memory"
 	"github.com/Hrishnugg/AutoLab/internal/providers"
 	"github.com/Hrishnugg/AutoLab/internal/research"
 	"github.com/Hrishnugg/AutoLab/internal/reviewer"
 	"github.com/Hrishnugg/AutoLab/internal/scout"
+	"github.com/Hrishnugg/AutoLab/internal/storage"
 	"github.com/Hrishnugg/AutoLab/internal/strategic"
 	"github.com/Hrishnugg/AutoLab/internal/taste"
 )
 
 type ReadyChecker func(context.Context) error
 
-const listExperimentsQuery = `
-	SELECT
-		experiments.id::text,
-		experiments.proposal_id::text,
-		experiments.name,
-		COALESCE(
-			CASE latest_run.status
-				WHEN 'starting' THEN 'running'
-				WHEN 'running' THEN 'running'
-				WHEN 'queued' THEN 'queued'
-				WHEN 'succeeded' THEN 'succeeded'
-				WHEN 'failed' THEN 'failed'
-				WHEN 'timed_out' THEN 'failed'
-				WHEN 'cancelled' THEN 'cancelled'
-				ELSE NULL
-			END,
-			experiments.status
-		) AS status,
-		COALESCE(latest_run.provider_name, '') AS provider_name,
-		COALESCE(latest_run.status, '') AS latest_run_status,
-		experiments.updated_at
-	FROM experiments
-	LEFT JOIN LATERAL (
-		SELECT provider_name, status
-		FROM experiment_runs er
-		WHERE er.experiment_id = experiments.id
-		ORDER BY er.created_at DESC, er.updated_at DESC
-		LIMIT 1
-	) latest_run ON TRUE
-	ORDER BY experiments.updated_at DESC
-	LIMIT $1
+const listExperimentsBaseQuery = `
+	FROM (
+		SELECT
+			experiments.id::text AS id,
+			experiments.proposal_id::text AS proposal_id,
+			experiments.thread_id::text AS thread_id,
+			experiments.name AS name,
+			COALESCE(
+				CASE latest_run.status
+					WHEN 'starting' THEN 'running'
+					WHEN 'running' THEN 'running'
+					WHEN 'queued' THEN 'queued'
+					WHEN 'succeeded' THEN 'succeeded'
+					WHEN 'failed' THEN 'failed'
+					WHEN 'timed_out' THEN 'failed'
+					WHEN 'cancelled' THEN 'cancelled'
+					ELSE NULL
+				END,
+				experiments.status
+			) AS status,
+			COALESCE(latest_run.provider_name, '') AS provider_name,
+			COALESCE(latest_run.status, '') AS latest_run_status,
+			COALESCE(latest_run.failure_class, '') AS latest_run_failure_class,
+			experiments.updated_at AS updated_at
+		FROM experiments
+		LEFT JOIN LATERAL (
+			SELECT provider_name, status, failure_class
+			FROM experiment_runs er
+			WHERE er.experiment_id = experiments.id
+			ORDER BY er.created_at DESC, er.updated_at DESC
+			LIMIT 1
+		) latest_run ON TRUE
+	) experiment_list
 `
 
 type Handler struct {
@@ -98,6 +103,9 @@ type Handler struct {
 	tasteInternal    taste.InternalConsistencyRunner
 	tasteOutcomes    taste.OutcomeBackfiller
 	jobs             *jobs.Manager
+	artifactStore    *storage.LocalStore
+	live             *live.Broker
+	overviewCache    *cache.SingleValue[research.ControlPlaneOverview]
 }
 
 func NewHandler(
@@ -163,7 +171,20 @@ func NewHandler(
 		tasteInternal:    tasteInternalRunner,
 		tasteOutcomes:    tasteOutcomeBackfiller,
 		jobs:             jobManager,
+		// 15s TTL coalesces bursts of dashboard refreshes from concurrent
+		// operator tabs. Tolerable staleness for this surface.
+		overviewCache: cache.NewSingleValue[research.ControlPlaneOverview](15 * time.Second),
 	}
+}
+
+func (h *Handler) WithArtifactStore(store *storage.LocalStore) *Handler {
+	h.artifactStore = store
+	return h
+}
+
+func (h *Handler) WithLiveBroker(broker *live.Broker) *Handler {
+	h.live = broker
+	return h
 }
 
 func (h *Handler) Index(w http.ResponseWriter, r *http.Request) {
@@ -178,6 +199,55 @@ func (h *Handler) Index(w http.ResponseWriter, r *http.Request) {
 			"current_api_namespace": "/api/v1",
 		},
 	})
+}
+
+// RecordClientError logs client-side rendering errors forwarded by the
+// frontend ErrorBoundary. We accept the payload, log it via slog (so it
+// lands in server logs and can be piped to any real telemetry backend),
+// and return 204. Never errors — telemetry should be best-effort from the
+// client's perspective.
+func (h *Handler) RecordClientError(w http.ResponseWriter, r *http.Request) {
+	var payload struct {
+		Type           string `json:"type"`
+		Route          string `json:"route"`
+		Error          struct {
+			Name    string `json:"name"`
+			Message string `json:"message"`
+			Stack   string `json:"stack,omitempty"`
+		} `json:"error"`
+		UserAgent      string `json:"user_agent"`
+		At             string `json:"at"`
+		ComponentStack string `json:"component_stack,omitempty"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		// Silently accept — we don't want a malformed client payload to
+		// surface as an error on the client; the goal is to capture what we
+		// can and move on.
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	h.logger.Error("client error reported",
+		"route", payload.Route,
+		"error_name", payload.Error.Name,
+		"error_message", payload.Error.Message,
+		"user_agent", payload.UserAgent,
+		"at", payload.At,
+		"component_stack", payload.ComponentStack,
+	)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// LiveStats returns broker observability counters (subscribers, total
+// events published, total events dropped on buffer overflow, plus a
+// per-subscriber snapshot). Surfaced on the /admin namespace because this
+// is operator-only diagnostic data.
+func (h *Handler) LiveStats(w http.ResponseWriter, r *http.Request) {
+	if h.live == nil {
+		writeError(w, http.StatusServiceUnavailable, "live_broker_unavailable",
+			"Live broker is not configured on this server.")
+		return
+	}
+	writeJSON(w, http.StatusOK, h.live.Stats())
 }
 
 func (h *Handler) Healthz(w http.ResponseWriter, r *http.Request) {
@@ -196,10 +266,7 @@ func (h *Handler) Readyz(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	if err := h.readyCheck(ctx); err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-			"status": "not_ready",
-			"error":  err.Error(),
-		})
+		writeError(w, http.StatusServiceUnavailable, "not_ready", err.Error())
 		return
 	}
 
@@ -211,55 +278,8 @@ func (h *Handler) ListResearchItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rows, err := h.db.Query(r.Context(), `
-		SELECT
-			id::text,
-			kind,
-			source,
-			title,
-			status,
-			domain,
-			COALESCE(sf.scout_key, '') AS scout_key,
-			COALESCE(sf.recommendation, '') AS scout_recommendation,
-			COALESCE(ts.version_name, '') AS taste_version,
-			COALESCE(ts.final_score, 0) AS taste_score,
-			COALESCE(ts.confidence, 0) AS taste_confidence,
-			EXISTS (
-				SELECT 1
-				FROM artifacts a
-				WHERE a.owner_kind = 'research_item'
-				  AND a.owner_id = research_items.id
-				  AND a.artifact_kind = 'source_pdf'
-			) AS has_pdf_artifact,
-			EXISTS (
-				SELECT 1
-				FROM source_documents sd
-				WHERE sd.research_item_id = research_items.id
-				  AND sd.content_type = 'full_text'
-			) AS has_full_text,
-			published_at,
-			created_at
-		FROM research_items
-		LEFT JOIN LATERAL (
-			SELECT scout_key, recommendation
-			FROM scout_findings sf
-			WHERE sf.research_item_id = research_items.id
-			  AND sf.scout_key = 'merged__all'
-			ORDER BY sf.updated_at DESC
-			LIMIT 1
-		) sf ON TRUE
-		LEFT JOIN LATERAL (
-			SELECT tsv.name AS version_name, ts.final_score, ts.confidence
-			FROM taste_scores ts
-			JOIN taste_score_versions tsv ON tsv.id = ts.version_id
-			WHERE ts.target_kind = 'research_item'
-			  AND ts.target_id = research_items.id
-			ORDER BY ts.scored_at DESC
-			LIMIT 1
-		) ts ON TRUE
-		ORDER BY created_at DESC
-		LIMIT $1
-	`, parseLimit(r))
+	query, args := buildListResearchItemsQuery(r)
+	rows, err := h.db.Query(r.Context(), query, args...)
 	if err != nil {
 		h.serverError(w, err)
 		return
@@ -275,6 +295,10 @@ func (h *Handler) ListResearchItems(w http.ResponseWriter, r *http.Request) {
 		Domain              string     `json:"domain"`
 		ScoutKey            string     `json:"scout_key"`
 		ScoutRecommendation string     `json:"scout_recommendation"`
+		ScoutRelevance      float64    `json:"scout_relevance"`
+		ScoutNovelty        float64    `json:"scout_novelty"`
+		ScoutUrgency        float64    `json:"scout_urgency"`
+		ScoutConfidence     float64    `json:"scout_confidence"`
 		TasteVersion        string     `json:"taste_version"`
 		TasteScore          float64    `json:"taste_score"`
 		TasteConfidence     float64    `json:"taste_confidence"`
@@ -296,6 +320,10 @@ func (h *Handler) ListResearchItems(w http.ResponseWriter, r *http.Request) {
 			&item.Domain,
 			&item.ScoutKey,
 			&item.ScoutRecommendation,
+			&item.ScoutRelevance,
+			&item.ScoutNovelty,
+			&item.ScoutUrgency,
+			&item.ScoutConfidence,
 			&item.TasteVersion,
 			&item.TasteScore,
 			&item.TasteConfidence,
@@ -320,30 +348,79 @@ func (h *Handler) ListResearchItems(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func buildListResearchItemsQuery(r *http.Request) (string, []any) {
+	clauses := []string{"1=1"}
+	args := make([]any, 0, 5)
+	queryValues := r.URL.Query()
+	appendQueryFilter(&clauses, &args, "research_items.status", queryValues.Get("status"))
+	appendQueryFilter(&clauses, &args, "research_items.kind", queryValues.Get("kind"))
+	appendQueryFilter(&clauses, &args, "research_items.domain", queryValues.Get("domain"))
+	appendQueryFilter(&clauses, &args, "research_items.source", queryValues.Get("source"))
+	args = append(args, parseLimit(r))
+
+	return fmt.Sprintf(`
+		SELECT
+			id::text,
+			kind,
+			source,
+			title,
+			status,
+			domain,
+			COALESCE(sf.scout_key, '') AS scout_key,
+			COALESCE(sf.recommendation, '') AS scout_recommendation,
+			COALESCE(sf.relevance_score, 0) AS scout_relevance,
+			COALESCE(sf.novelty_score, 0) AS scout_novelty,
+			COALESCE(sf.urgency_score, 0) AS scout_urgency,
+			COALESCE(sf.confidence, 0) AS scout_confidence,
+			COALESCE(ts.version_name, '') AS taste_version,
+			COALESCE(ts.final_score, 0) AS taste_score,
+			COALESCE(ts.confidence, 0) AS taste_confidence,
+			EXISTS (
+				SELECT 1
+				FROM artifacts a
+				WHERE a.owner_kind = 'research_item'
+				  AND a.owner_id = research_items.id
+				  AND a.artifact_kind = 'source_pdf'
+			) AS has_pdf_artifact,
+			EXISTS (
+				SELECT 1
+				FROM source_documents sd
+				WHERE sd.research_item_id = research_items.id
+				  AND sd.content_type = 'full_text'
+			) AS has_full_text,
+			published_at,
+			created_at
+		FROM research_items
+		LEFT JOIN LATERAL (
+			SELECT scout_key, recommendation, relevance_score, novelty_score, urgency_score, confidence
+			FROM scout_findings sf
+			WHERE sf.research_item_id = research_items.id
+			  AND sf.scout_key = 'merged__all'
+			ORDER BY sf.updated_at DESC
+			LIMIT 1
+		) sf ON TRUE
+		LEFT JOIN LATERAL (
+			SELECT tsv.name AS version_name, ts.final_score, ts.confidence
+			FROM taste_scores ts
+			JOIN taste_score_versions tsv ON tsv.id = ts.version_id
+			WHERE ts.target_kind = 'research_item'
+			  AND ts.target_id = research_items.id
+			ORDER BY ts.scored_at DESC
+			LIMIT 1
+		) ts ON TRUE
+		WHERE %s
+		ORDER BY research_items.created_at DESC
+		LIMIT $%d
+	`, strings.Join(clauses, " AND "), len(args)), args
+}
+
 func (h *Handler) ListThreads(w http.ResponseWriter, r *http.Request) {
 	if !h.requireDB(w) {
 		return
 	}
 
-	rows, err := h.db.Query(r.Context(), `
-		SELECT
-			t.id::text,
-			t.slug,
-			t.title,
-			t.status,
-			CASE WHEN t.current_manifest_id IS NULL THEN NULL ELSE t.current_manifest_id::text END,
-			t.priority,
-			COALESCE(ta.portfolio_tier, 'core'),
-			COALESCE(ta.queue_priority, t.priority),
-			COALESCE(ta.dispatch_policy, 'eligible'),
-			COALESCE(ta.target_budget_cents, 0),
-			COALESCE(ta.max_parallel_experiments, 1),
-			t.updated_at
-		FROM research_threads t
-		LEFT JOIN thread_allocations ta ON ta.thread_id = t.id
-		ORDER BY t.updated_at DESC
-		LIMIT $1
-	`, parseLimit(r))
+	query, args := buildListThreadsQuery(r)
+	rows, err := h.db.Query(r.Context(), query, args...)
 	if err != nil {
 		h.serverError(w, err)
 		return
@@ -400,6 +477,37 @@ func (h *Handler) ListThreads(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func buildListThreadsQuery(r *http.Request) (string, []any) {
+	clauses := []string{"1=1"}
+	args := make([]any, 0, 4)
+	queryValues := r.URL.Query()
+	appendQueryFilter(&clauses, &args, "t.status", queryValues.Get("status"))
+	appendQueryFilter(&clauses, &args, "COALESCE(ta.dispatch_policy, 'eligible')", queryValues.Get("dispatch_policy"))
+	appendQueryFilter(&clauses, &args, "COALESCE(ta.portfolio_tier, 'core')", queryValues.Get("portfolio_tier"))
+	args = append(args, parseLimit(r))
+
+	return fmt.Sprintf(`
+		SELECT
+			t.id::text,
+			t.slug,
+			t.title,
+			t.status,
+			CASE WHEN t.current_manifest_id IS NULL THEN NULL ELSE t.current_manifest_id::text END,
+			t.priority,
+			COALESCE(ta.portfolio_tier, 'core'),
+			COALESCE(ta.queue_priority, t.priority),
+			COALESCE(ta.dispatch_policy, 'eligible'),
+			COALESCE(ta.target_budget_cents, 0),
+			COALESCE(ta.max_parallel_experiments, 1),
+			t.updated_at
+		FROM research_threads t
+		LEFT JOIN effective_thread_allocations ta ON ta.thread_id = t.id
+		WHERE %s
+		ORDER BY t.updated_at DESC
+		LIMIT $%d
+	`, strings.Join(clauses, " AND "), len(args)), args
+}
+
 func (h *Handler) GetThreadDetail(w http.ResponseWriter, r *http.Request) {
 	if h.research == nil {
 		notImplemented(w, "thread detail")
@@ -408,14 +516,14 @@ func (h *Handler) GetThreadDetail(w http.ResponseWriter, r *http.Request) {
 
 	threadID := chi.URLParam(r, "id")
 	if strings.TrimSpace(threadID) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_thread_id"})
+		writeError(w, http.StatusBadRequest, "missing_thread_id", "")
 		return
 	}
 
 	detail, err := h.research.GetThreadDetail(r.Context(), threadID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "thread_not_found"})
+			writeError(w, http.StatusNotFound, "thread_not_found", "")
 			return
 		}
 		h.serverError(w, err)
@@ -433,7 +541,7 @@ func (h *Handler) ListThreadPrograms(w http.ResponseWriter, r *http.Request) {
 
 	threadID := chi.URLParam(r, "id")
 	if strings.TrimSpace(threadID) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_thread_id"})
+		writeError(w, http.StatusBadRequest, "missing_thread_id", "")
 		return
 	}
 
@@ -454,7 +562,7 @@ func (h *Handler) ListThreadBacklog(w http.ResponseWriter, r *http.Request) {
 
 	threadID := chi.URLParam(r, "id")
 	if strings.TrimSpace(threadID) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_thread_id"})
+		writeError(w, http.StatusBadRequest, "missing_thread_id", "")
 		return
 	}
 
@@ -555,14 +663,14 @@ func (h *Handler) GetProposalDetail(w http.ResponseWriter, r *http.Request) {
 
 	proposalID := chi.URLParam(r, "id")
 	if strings.TrimSpace(proposalID) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_proposal_id"})
+		writeError(w, http.StatusBadRequest, "missing_proposal_id", "")
 		return
 	}
 
 	detail, err := h.research.GetProposalDetail(r.Context(), proposalID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "proposal_not_found"})
+			writeError(w, http.StatusNotFound, "proposal_not_found", "")
 			return
 		}
 		h.serverError(w, err)
@@ -578,7 +686,13 @@ func (h *Handler) ListReports(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	items, err := h.research.ListReports(r.Context(), parseLimit(r))
+	items, err := h.research.ListReports(r.Context(), research.ListReportsParams{
+		Limit:        parseLimit(r),
+		Status:       strings.TrimSpace(r.URL.Query().Get("status")),
+		ThreadID:     strings.TrimSpace(r.URL.Query().Get("thread_id")),
+		ProposalID:   strings.TrimSpace(r.URL.Query().Get("proposal_id")),
+		ExperimentID: strings.TrimSpace(r.URL.Query().Get("experiment_id")),
+	})
 	if err != nil {
 		h.serverError(w, err)
 		return
@@ -594,7 +708,8 @@ func (h *Handler) ListExperiments(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rows, err := h.db.Query(r.Context(), listExperimentsQuery, parseLimit(r))
+	query, args := buildListExperimentsQuery(r)
+	rows, err := h.db.Query(r.Context(), query, args...)
 	if err != nil {
 		h.serverError(w, err)
 		return
@@ -639,6 +754,34 @@ func (h *Handler) ListExperiments(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func buildListExperimentsQuery(r *http.Request) (string, []any) {
+	clauses := []string{"1=1"}
+	args := make([]any, 0, 7)
+	queryValues := r.URL.Query()
+	appendQueryFilter(&clauses, &args, "experiment_list.status", queryValues.Get("status"))
+	appendQueryFilter(&clauses, &args, "experiment_list.provider_name", queryValues.Get("provider_name"))
+	appendQueryFilter(&clauses, &args, "experiment_list.proposal_id", queryValues.Get("proposal_id"))
+	appendQueryFilter(&clauses, &args, "experiment_list.thread_id", queryValues.Get("thread_id"))
+	appendQueryFilter(&clauses, &args, "experiment_list.latest_run_status", queryValues.Get("latest_run_status"))
+	appendQueryFilter(&clauses, &args, "experiment_list.latest_run_failure_class", queryValues.Get("failure_class"))
+	args = append(args, parseLimit(r))
+
+	return fmt.Sprintf(`
+		SELECT
+			id,
+			proposal_id,
+			name,
+			status,
+			provider_name,
+			latest_run_status,
+			updated_at
+		%s
+		WHERE %s
+		ORDER BY updated_at DESC
+		LIMIT $%d
+	`, listExperimentsBaseQuery, strings.Join(clauses, " AND "), len(args)), args
+}
+
 func (h *Handler) GetExperiment(w http.ResponseWriter, r *http.Request) {
 	if h.engineerRead == nil {
 		notImplemented(w, "experiment detail")
@@ -647,14 +790,14 @@ func (h *Handler) GetExperiment(w http.ResponseWriter, r *http.Request) {
 
 	experimentID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if experimentID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_experiment_id"})
+		writeError(w, http.StatusBadRequest, "missing_experiment_id", "")
 		return
 	}
 
 	detail, err := h.engineerRead.GetExperiment(r.Context(), experimentID)
 	if err != nil {
 		if errors.Is(err, research.ErrExperimentNotFound) {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "experiment_not_found"})
+			writeError(w, http.StatusNotFound, "experiment_not_found", "")
 			return
 		}
 		h.serverError(w, err)
@@ -662,45 +805,53 @@ func (h *Handler) GetExperiment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	type run struct {
-		ID               string          `json:"id"`
-		ParentRunID      *string         `json:"parent_run_id"`
-		ProviderName     string          `json:"provider_name"`
-		ProviderRunID    string          `json:"provider_run_id"`
-		Status           string          `json:"status"`
-		CodeRef          string          `json:"code_ref"`
-		EnvironmentRef   string          `json:"environment_ref"`
-		WorkspaceURI     string          `json:"workspace_uri"`
-		FailureSummary   string          `json:"failure_summary"`
-		CostCents        int64           `json:"cost_cents"`
-		Seed             int             `json:"seed"`
-		Metrics          json.RawMessage `json:"metrics"`
-		ProviderMetadata json.RawMessage `json:"provider_metadata"`
-		StartedAt        *time.Time      `json:"started_at"`
-		FinishedAt       *time.Time      `json:"finished_at"`
-		CreatedAt        time.Time       `json:"created_at"`
-		UpdatedAt        time.Time       `json:"updated_at"`
+		ID                string          `json:"id"`
+		ParentRunID       *string         `json:"parent_run_id"`
+		ProviderName      string          `json:"provider_name"`
+		ProviderRunID     string          `json:"provider_run_id"`
+		Status            string          `json:"status"`
+		CodeRef           string          `json:"code_ref"`
+		EnvironmentRef    string          `json:"environment_ref"`
+		WorkspaceURI      string          `json:"workspace_uri"`
+		FailureSummary    string          `json:"failure_summary"`
+		FailureClass      string          `json:"failure_class"`
+		FailureStage      string          `json:"failure_stage"`
+		Retryable         bool            `json:"retryable"`
+		RecommendedAction string          `json:"recommended_operator_action"`
+		CostCents         int64           `json:"cost_cents"`
+		Seed              int             `json:"seed"`
+		Metrics           json.RawMessage `json:"metrics"`
+		ProviderMetadata  json.RawMessage `json:"provider_metadata"`
+		StartedAt         *time.Time      `json:"started_at"`
+		FinishedAt        *time.Time      `json:"finished_at"`
+		CreatedAt         time.Time       `json:"created_at"`
+		UpdatedAt         time.Time       `json:"updated_at"`
 	}
 
 	runs := make([]run, 0, len(detail.Runs))
 	for _, item := range detail.Runs {
 		runs = append(runs, run{
-			ID:               item.ID,
-			ParentRunID:      item.ParentRunID,
-			ProviderName:     item.ProviderName,
-			ProviderRunID:    item.ProviderRunID,
-			Status:           item.Status,
-			CodeRef:          item.CodeRef,
-			EnvironmentRef:   item.EnvironmentRef,
-			WorkspaceURI:     item.WorkspaceURI,
-			FailureSummary:   item.FailureSummary,
-			CostCents:        item.CostCents,
-			Seed:             item.Seed,
-			Metrics:          item.MetricsJSON,
-			ProviderMetadata: item.ProviderMetadata,
-			StartedAt:        item.StartedAt,
-			FinishedAt:       item.FinishedAt,
-			CreatedAt:        item.CreatedAt,
-			UpdatedAt:        item.UpdatedAt,
+			ID:                item.ID,
+			ParentRunID:       item.ParentRunID,
+			ProviderName:      item.ProviderName,
+			ProviderRunID:     item.ProviderRunID,
+			Status:            item.Status,
+			CodeRef:           item.CodeRef,
+			EnvironmentRef:    item.EnvironmentRef,
+			WorkspaceURI:      item.WorkspaceURI,
+			FailureSummary:    item.FailureSummary,
+			FailureClass:      item.FailureClass,
+			FailureStage:      item.FailureStage,
+			Retryable:         item.Retryable,
+			RecommendedAction: item.RecommendedOperatorAction,
+			CostCents:         item.CostCents,
+			Seed:              item.Seed,
+			Metrics:           item.MetricsJSON,
+			ProviderMetadata:  item.ProviderMetadata,
+			StartedAt:         item.StartedAt,
+			FinishedAt:        item.FinishedAt,
+			CreatedAt:         item.CreatedAt,
+			UpdatedAt:         item.UpdatedAt,
 		})
 	}
 
@@ -714,6 +865,7 @@ func (h *Handler) GetExperiment(w http.ResponseWriter, r *http.Request) {
 			"template_name": detail.Experiment.TemplateName,
 			"status":        detail.Experiment.Status,
 			"budget_cents":  detail.Experiment.BudgetCents,
+			"spec":          detail.Experiment.SpecJSON,
 			"runs":          runs,
 		},
 	})
@@ -727,19 +879,29 @@ func (h *Handler) CancelExperiment(w http.ResponseWriter, r *http.Request) {
 
 	experimentID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if experimentID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_experiment_id"})
+		writeError(w, http.StatusBadRequest, "missing_experiment_id", "")
 		return
 	}
 
 	if err := h.engineerControl.Cancel(r.Context(), experimentID); err != nil {
 		if errors.Is(err, research.ErrExperimentNotFound) {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "experiment_not_found"})
+			writeError(w, http.StatusNotFound, "experiment_not_found", "")
 			return
 		}
 		if strings.Contains(err.Error(), "no active run found") {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": "no_active_run"})
+			writeError(w, http.StatusConflict, "no_active_run", "")
 			return
 		}
+		h.serverError(w, err)
+		return
+	}
+	if err := h.recordAuditEvent(r.Context(), research.CreateAuditEventParams{
+		ActorKind:  "human",
+		ActorRef:   "human",
+		EventType:  "experiment.cancelled",
+		TargetKind: "experiment",
+		TargetID:   &experimentID,
+	}); err != nil {
 		h.serverError(w, err)
 		return
 	}
@@ -758,23 +920,33 @@ func (h *Handler) PauseExperiment(w http.ResponseWriter, r *http.Request) {
 
 	experimentID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if experimentID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_experiment_id"})
+		writeError(w, http.StatusBadRequest, "missing_experiment_id", "")
 		return
 	}
 
 	if err := h.engineerControl.Pause(r.Context(), experimentID); err != nil {
 		if errors.Is(err, research.ErrExperimentNotFound) {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "experiment_not_found"})
+			writeError(w, http.StatusNotFound, "experiment_not_found", "")
 			return
 		}
 		if errors.Is(err, providers.ErrPauseUnsupported) {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": "pause_unsupported"})
+			writeError(w, http.StatusConflict, "pause_unsupported", "")
 			return
 		}
 		if strings.Contains(err.Error(), "no active run found") {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": "no_active_run"})
+			writeError(w, http.StatusConflict, "no_active_run", "")
 			return
 		}
+		h.serverError(w, err)
+		return
+	}
+	if err := h.recordAuditEvent(r.Context(), research.CreateAuditEventParams{
+		ActorKind:  "human",
+		ActorRef:   "human",
+		EventType:  "experiment.pause_requested",
+		TargetKind: "experiment",
+		TargetID:   &experimentID,
+	}); err != nil {
 		h.serverError(w, err)
 		return
 	}
@@ -791,7 +963,14 @@ func (h *Handler) ListDiscoveryEntries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	items, err := h.research.ListDiscoveryEntries(r.Context(), parseLimit(r))
+	items, err := h.research.ListDiscoveryEntries(r.Context(), research.ListDiscoveryEntriesParams{
+		Limit:           parseLimit(r),
+		SourceWorkflow:  strings.TrimSpace(r.URL.Query().Get("source_workflow")),
+		EntryType:       strings.TrimSpace(r.URL.Query().Get("entry_type")),
+		ThreadID:        strings.TrimSpace(r.URL.Query().Get("thread_id")),
+		ProposalID:      strings.TrimSpace(r.URL.Query().Get("proposal_id")),
+		ExperimentRunID: strings.TrimSpace(r.URL.Query().Get("experiment_run_id")),
+	})
 	if err != nil {
 		h.serverError(w, err)
 		return
@@ -832,7 +1011,7 @@ func (h *Handler) GetDiscoveryDirectionDetail(w http.ResponseWriter, r *http.Req
 
 	directionKey := strings.TrimSpace(chi.URLParam(r, "direction_key"))
 	if directionKey == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_direction_key"})
+		writeError(w, http.StatusBadRequest, "missing_direction_key", "")
 		return
 	}
 
@@ -842,7 +1021,7 @@ func (h *Handler) GetDiscoveryDirectionDetail(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "direction_watch_not_found"})
+		writeError(w, http.StatusNotFound, "direction_watch_not_found", "")
 		return
 	}
 
@@ -859,7 +1038,7 @@ func (h *Handler) ListDiscoveryDirectionPlans(w http.ResponseWriter, r *http.Req
 
 	directionKey := strings.TrimSpace(chi.URLParam(r, "direction_key"))
 	if directionKey == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_direction_key"})
+		writeError(w, http.StatusBadRequest, "missing_direction_key", "")
 		return
 	}
 
@@ -885,7 +1064,7 @@ func (h *Handler) GetDiscoveryDirectionPlan(w http.ResponseWriter, r *http.Reque
 
 	planID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if planID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_plan_id"})
+		writeError(w, http.StatusBadRequest, "missing_plan_id", "")
 		return
 	}
 
@@ -895,7 +1074,7 @@ func (h *Handler) GetDiscoveryDirectionPlan(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "direction_plan_not_found"})
+		writeError(w, http.StatusNotFound, "direction_plan_not_found", "")
 		return
 	}
 
@@ -912,7 +1091,7 @@ func (h *Handler) UpdateDiscoveryDirectionWatchStatus(w http.ResponseWriter, r *
 
 	directionKey := strings.TrimSpace(chi.URLParam(r, "direction_key"))
 	if directionKey == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_direction_key"})
+		writeError(w, http.StatusBadRequest, "missing_direction_key", "")
 		return
 	}
 
@@ -925,7 +1104,7 @@ func (h *Handler) UpdateDiscoveryDirectionWatchStatus(w http.ResponseWriter, r *
 
 	status := normalizeDiscoveryDirectionWatchStatus(request.Status)
 	if !isValidDiscoveryDirectionWatchStatus(status) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_status"})
+		writeError(w, http.StatusBadRequest, "invalid_status", "")
 		return
 	}
 
@@ -938,7 +1117,20 @@ func (h *Handler) UpdateDiscoveryDirectionWatchStatus(w http.ResponseWriter, r *
 		return
 	}
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "direction_watch_not_found"})
+		writeError(w, http.StatusNotFound, "direction_watch_not_found", "")
+		return
+	}
+	if err := h.recordAuditEvent(r.Context(), research.CreateAuditEventParams{
+		ActorKind:  "human",
+		ActorRef:   "human",
+		EventType:  "discovery_direction_watch.updated",
+		TargetKind: "discovery_direction_watch",
+		PayloadJSON: mustMarshalJSON(map[string]any{
+			"direction_key": directionKey,
+			"status":        status,
+		}),
+	}); err != nil {
+		h.serverError(w, err)
 		return
 	}
 
@@ -955,9 +1147,7 @@ func (h *Handler) SearchMemory(w http.ResponseWriter, r *http.Request) {
 
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 	if query == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": "missing_query",
-		})
+		writeError(w, http.StatusBadRequest, "missing_query", "")
 		return
 	}
 
@@ -1002,7 +1192,7 @@ func (h *Handler) GetManifest(w http.ResponseWriter, r *http.Request) {
 
 	manifestID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if manifestID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_manifest_id"})
+		writeError(w, http.StatusBadRequest, "missing_manifest_id", "")
 		return
 	}
 
@@ -1012,7 +1202,7 @@ func (h *Handler) GetManifest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "manifest_not_found"})
+		writeError(w, http.StatusNotFound, "manifest_not_found", "")
 		return
 	}
 
@@ -1027,7 +1217,7 @@ func (h *Handler) GetThreadManifest(w http.ResponseWriter, r *http.Request) {
 
 	threadID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if threadID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_thread_id"})
+		writeError(w, http.StatusBadRequest, "missing_thread_id", "")
 		return
 	}
 
@@ -1052,7 +1242,7 @@ func (h *Handler) GetProposalManifest(w http.ResponseWriter, r *http.Request) {
 
 	proposalID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if proposalID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_proposal_id"})
+		writeError(w, http.StatusBadRequest, "missing_proposal_id", "")
 		return
 	}
 
@@ -1075,7 +1265,10 @@ func (h *Handler) ListProposalReviews(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	items, err := h.research.ListProposalReviews(r.Context(), parseLimit(r))
+	items, err := h.research.ListProposalReviews(r.Context(), research.ListProposalReviewsParams{
+		Limit:      parseLimit(r),
+		ProposalID: strings.TrimSpace(r.URL.Query().Get("proposal_id")),
+	})
 	if err != nil {
 		h.serverError(w, err)
 		return
@@ -1157,7 +1350,7 @@ func (h *Handler) GetStrategicCouncilSession(w http.ResponseWriter, r *http.Requ
 
 	sessionID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if sessionID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_session_id"})
+		writeError(w, http.StatusBadRequest, "missing_session_id", "")
 		return
 	}
 
@@ -1167,7 +1360,7 @@ func (h *Handler) GetStrategicCouncilSession(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "strategic_session_not_found"})
+		writeError(w, http.StatusNotFound, "strategic_session_not_found", "")
 		return
 	}
 
@@ -1257,7 +1450,7 @@ func (h *Handler) GetTasteBacktest(w http.ResponseWriter, r *http.Request) {
 	}
 	backtestID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if backtestID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_backtest_id"})
+		writeError(w, http.StatusBadRequest, "missing_backtest_id", "")
 		return
 	}
 	run, examples, ok, err := h.research.GetTasteBacktestRun(r.Context(), backtestID)
@@ -1266,7 +1459,7 @@ func (h *Handler) GetTasteBacktest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "taste_backtest_not_found"})
+		writeError(w, http.StatusNotFound, "taste_backtest_not_found", "")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -1298,7 +1491,7 @@ func (h *Handler) GetTasteComparison(w http.ResponseWriter, r *http.Request) {
 	}
 	comparisonID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if comparisonID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_comparison_id"})
+		writeError(w, http.StatusBadRequest, "missing_comparison_id", "")
 		return
 	}
 	run, examples, ok, err := h.research.GetTasteComparisonRun(r.Context(), comparisonID)
@@ -1307,7 +1500,7 @@ func (h *Handler) GetTasteComparison(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "taste_comparison_not_found"})
+		writeError(w, http.StatusNotFound, "taste_comparison_not_found", "")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -1539,9 +1732,7 @@ func (h *Handler) TriggerArxivIngest(w http.ResponseWriter, r *http.Request) {
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{
-				"error": "invalid_json",
-			})
+			writeError(w, http.StatusBadRequest, "invalid_json", "")
 			return
 		}
 	}
@@ -1582,9 +1773,7 @@ func (h *Handler) TriggerDiscoverySync(w http.ResponseWriter, r *http.Request) {
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{
-				"error": "invalid_json",
-			})
+			writeError(w, http.StatusBadRequest, "invalid_json", "")
 			return
 		}
 	}
@@ -1681,18 +1870,14 @@ func (h *Handler) HydrateResearchItemFullText(w http.ResponseWriter, r *http.Req
 
 	researchItemID := chi.URLParam(r, "id")
 	if researchItemID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": "missing_research_item_id",
-		})
+		writeError(w, http.StatusBadRequest, "missing_research_item_id", "")
 		return
 	}
 
 	result, err := h.fullText.HydrateResearchItem(r.Context(), researchItemID)
 	if err != nil {
 		if fulltext.IsNotFound(err) {
-			writeJSON(w, http.StatusNotFound, map[string]string{
-				"error": "research_item_not_found",
-			})
+			writeError(w, http.StatusNotFound, "research_item_not_found", "")
 			return
 		}
 		h.serverError(w, err)
@@ -1788,9 +1973,7 @@ func (h *Handler) GetDiscoveryBatch(w http.ResponseWriter, r *http.Request) {
 
 	batchID := chi.URLParam(r, "id")
 	if batchID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": "missing_batch_id",
-		})
+		writeError(w, http.StatusBadRequest, "missing_batch_id", "")
 		return
 	}
 
@@ -1800,9 +1983,7 @@ func (h *Handler) GetDiscoveryBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{
-			"error": "batch_not_found",
-		})
+		writeError(w, http.StatusNotFound, "batch_not_found", "")
 		return
 	}
 
@@ -1812,12 +1993,7 @@ func (h *Handler) GetDiscoveryBatch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) ListDiscoveryTasks(w http.ResponseWriter, r *http.Request) {
-	if h.discoveryMesh == nil {
-		notImplemented(w, "discovery mesh")
-		return
-	}
-
-	items, err := h.discoveryMesh.ListTasks(r.Context(), research.ListDiscoveryTasksParams{
+	params := research.ListDiscoveryTasksParams{
 		Limit:        parseLimit(r),
 		BatchID:      strings.TrimSpace(r.URL.Query().Get("batch_id")),
 		Status:       strings.TrimSpace(r.URL.Query().Get("status")),
@@ -1825,7 +2001,21 @@ func (h *Handler) ListDiscoveryTasks(w http.ResponseWriter, r *http.Request) {
 		TargetKind:   strings.TrimSpace(r.URL.Query().Get("target_kind")),
 		TargetID:     strings.TrimSpace(r.URL.Query().Get("target_id")),
 		DirectionKey: strings.TrimSpace(r.URL.Query().Get("direction_key")),
-	})
+	}
+
+	var (
+		items []research.DiscoveryTask
+		err   error
+	)
+	switch {
+	case h.discoveryMesh != nil:
+		items, err = h.discoveryMesh.ListTasks(r.Context(), params)
+	case h.research != nil:
+		items, err = h.research.ListDiscoveryTasks(r.Context(), params)
+	default:
+		notImplemented(w, "discovery tasks")
+		return
+	}
 	if err != nil {
 		h.serverError(w, err)
 		return
@@ -1837,28 +2027,32 @@ func (h *Handler) ListDiscoveryTasks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) GetDiscoveryTask(w http.ResponseWriter, r *http.Request) {
-	if h.discoveryMesh == nil {
-		notImplemented(w, "discovery mesh")
-		return
-	}
-
 	taskID := chi.URLParam(r, "id")
 	if taskID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": "missing_task_id",
-		})
+		writeError(w, http.StatusBadRequest, "missing_task_id", "")
 		return
 	}
 
-	task, ok, err := h.discoveryMesh.GetTask(r.Context(), taskID)
+	var (
+		task research.DiscoveryTask
+		ok   bool
+		err  error
+	)
+	switch {
+	case h.discoveryMesh != nil:
+		task, ok, err = h.discoveryMesh.GetTask(r.Context(), taskID)
+	case h.research != nil:
+		task, ok, err = h.research.GetDiscoveryTask(r.Context(), taskID)
+	default:
+		notImplemented(w, "discovery task")
+		return
+	}
 	if err != nil {
 		h.serverError(w, err)
 		return
 	}
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{
-			"error": "task_not_found",
-		})
+		writeError(w, http.StatusNotFound, "task_not_found", "")
 		return
 	}
 
@@ -1868,18 +2062,27 @@ func (h *Handler) GetDiscoveryTask(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) ListScoutEvidence(w http.ResponseWriter, r *http.Request) {
-	if h.discoveryMesh == nil {
-		notImplemented(w, "scout evidence")
-		return
-	}
-
-	items, err := h.discoveryMesh.ListScoutEvidence(r.Context(), research.ListScoutEvidenceParams{
+	params := research.ListScoutEvidenceParams{
 		Limit:           parseLimit(r),
 		ResearchItemID:  strings.TrimSpace(r.URL.Query().Get("research_item_id")),
 		DiscoveryTaskID: strings.TrimSpace(r.URL.Query().Get("discovery_task_id")),
 		Source:          strings.TrimSpace(r.URL.Query().Get("source")),
 		TopicShard:      strings.TrimSpace(r.URL.Query().Get("topic_shard")),
-	})
+	}
+
+	var (
+		items []research.ScoutEvidence
+		err   error
+	)
+	switch {
+	case h.discoveryMesh != nil:
+		items, err = h.discoveryMesh.ListScoutEvidence(r.Context(), params)
+	case h.research != nil:
+		items, err = h.research.ListScoutEvidence(r.Context(), params)
+	default:
+		notImplemented(w, "scout evidence")
+		return
+	}
 	if err != nil {
 		h.serverError(w, err)
 		return
@@ -2066,7 +2269,7 @@ func (h *Handler) RunStrategicCouncil(w http.ResponseWriter, r *http.Request) {
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&payload); err != nil && !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+			writeError(w, http.StatusBadRequest, "invalid_json", "")
 			return
 		}
 		request = strategic.RunRequest{
@@ -2118,9 +2321,7 @@ func (h *Handler) RunEngineerDispatch(w http.ResponseWriter, r *http.Request) {
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{
-				"error": "invalid_json",
-			})
+			writeError(w, http.StatusBadRequest, "invalid_json", "")
 			return
 		}
 	}
@@ -2146,9 +2347,7 @@ func (h *Handler) RunEngineerSync(w http.ResponseWriter, r *http.Request) {
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{
-				"error": "invalid_json",
-			})
+			writeError(w, http.StatusBadRequest, "invalid_json", "")
 			return
 		}
 	}
@@ -2174,9 +2373,7 @@ func (h *Handler) RunChronicler(w http.ResponseWriter, r *http.Request) {
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{
-				"error": "invalid_json",
-			})
+			writeError(w, http.StatusBadRequest, "invalid_json", "")
 			return
 		}
 	}
@@ -2202,9 +2399,7 @@ func (h *Handler) RebuildManifest(w http.ResponseWriter, r *http.Request) {
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{
-				"error": "invalid_json",
-			})
+			writeError(w, http.StatusBadRequest, "invalid_json", "")
 			return
 		}
 	}
@@ -2395,9 +2590,7 @@ func (h *Handler) RunMemoryEmbedding(w http.ResponseWriter, r *http.Request) {
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{
-				"error": "invalid_json",
-			})
+			writeError(w, http.StatusBadRequest, "invalid_json", "")
 			return
 		}
 	}
@@ -2419,9 +2612,7 @@ func (h *Handler) ApproveProposal(w http.ResponseWriter, r *http.Request) {
 
 	proposalID := chi.URLParam(r, "id")
 	if proposalID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": "missing_proposal_id",
-		})
+		writeError(w, http.StatusBadRequest, "missing_proposal_id", "")
 		return
 	}
 
@@ -2433,9 +2624,7 @@ func (h *Handler) ApproveProposal(w http.ResponseWriter, r *http.Request) {
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{
-				"error": "invalid_json",
-			})
+			writeError(w, http.StatusBadRequest, "invalid_json", "")
 			return
 		}
 	}
@@ -2465,6 +2654,19 @@ func (h *Handler) ApproveProposal(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
+	if err := h.recordAuditEvent(r.Context(), research.CreateAuditEventParams{
+		ActorKind:  "human",
+		ActorRef:   approvedBy,
+		EventType:  "proposal.approved",
+		TargetKind: "proposal",
+		TargetID:   &proposalID,
+		PayloadJSON: mustMarshalJSON(map[string]any{
+			"approved_by": approvedBy,
+		}),
+	}); err != nil {
+		h.serverError(w, err)
+		return
+	}
 
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"proposal_id": proposalID,
@@ -2481,7 +2683,7 @@ func (h *Handler) ResolveCouncilEscalation(w http.ResponseWriter, r *http.Reques
 
 	escalationID := chi.URLParam(r, "id")
 	if strings.TrimSpace(escalationID) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_id"})
+		writeError(w, http.StatusBadRequest, "missing_id", "")
 		return
 	}
 
@@ -2495,7 +2697,7 @@ func (h *Handler) ResolveCouncilEscalation(w http.ResponseWriter, r *http.Reques
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+			writeError(w, http.StatusBadRequest, "invalid_json", "")
 			return
 		}
 	}
@@ -2504,7 +2706,7 @@ func (h *Handler) ResolveCouncilEscalation(w http.ResponseWriter, r *http.Reques
 	switch decision {
 	case "approve", "revise", "reject":
 	default:
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_decision"})
+		writeError(w, http.StatusBadRequest, "invalid_decision", "")
 		return
 	}
 
@@ -2532,6 +2734,20 @@ func (h *Handler) ResolveCouncilEscalation(w http.ResponseWriter, r *http.Reques
 			}
 		}
 	}
+	if err := h.recordAuditEvent(r.Context(), research.CreateAuditEventParams{
+		ActorKind:  "human",
+		ActorRef:   defaultResolvedBy(request.ResolvedBy),
+		EventType:  "council_escalation.resolved",
+		TargetKind: "council_escalation",
+		TargetID:   &escalationID,
+		PayloadJSON: mustMarshalJSON(map[string]any{
+			"decision": decision,
+			"summary":  strings.TrimSpace(request.Summary),
+		}),
+	}); err != nil {
+		h.serverError(w, err)
+		return
+	}
 
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"escalation_id":   escalationID,
@@ -2549,7 +2765,7 @@ func (h *Handler) ResolveStrategicCouncilSession(w http.ResponseWriter, r *http.
 
 	sessionID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if sessionID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing_session_id"})
+		writeError(w, http.StatusBadRequest, "missing_session_id", "")
 		return
 	}
 
@@ -2562,7 +2778,7 @@ func (h *Handler) ResolveStrategicCouncilSession(w http.ResponseWriter, r *http.
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+			writeError(w, http.StatusBadRequest, "invalid_json", "")
 			return
 		}
 	}
@@ -2571,7 +2787,7 @@ func (h *Handler) ResolveStrategicCouncilSession(w http.ResponseWriter, r *http.
 	switch decision {
 	case "apply", "dismiss":
 	default:
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_decision"})
+		writeError(w, http.StatusBadRequest, "invalid_decision", "")
 		return
 	}
 
@@ -2579,6 +2795,20 @@ func (h *Handler) ResolveStrategicCouncilSession(w http.ResponseWriter, r *http.
 		SessionID: sessionID,
 		Decision:  decision,
 		Summary:   strings.TrimSpace(request.Summary),
+	}); err != nil {
+		h.serverError(w, err)
+		return
+	}
+	if err := h.recordAuditEvent(r.Context(), research.CreateAuditEventParams{
+		ActorKind:  "human",
+		ActorRef:   "human",
+		EventType:  "strategic_council_session.resolved",
+		TargetKind: "strategic_council_session",
+		TargetID:   &sessionID,
+		PayloadJSON: mustMarshalJSON(map[string]any{
+			"decision": decision,
+			"summary":  strings.TrimSpace(request.Summary),
+		}),
 	}); err != nil {
 		h.serverError(w, err)
 		return
@@ -2610,7 +2840,7 @@ func (h *Handler) UpdateAllocationPolicy(w http.ResponseWriter, r *http.Request)
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+			writeError(w, http.StatusBadRequest, "invalid_json", "")
 			return
 		}
 	}
@@ -2633,6 +2863,24 @@ func (h *Handler) UpdateAllocationPolicy(w http.ResponseWriter, r *http.Request)
 			SessionKind: "portfolio_review",
 			TriggerKind: "human_override",
 		})
+	}
+	targetID := policy.ID
+	if err := h.recordAuditEvent(r.Context(), research.CreateAuditEventParams{
+		ActorKind:  "human",
+		ActorRef:   "human",
+		EventType:  "allocation_policy.updated",
+		TargetKind: "portfolio_policy",
+		TargetID:   &targetID,
+		PayloadJSON: mustMarshalJSON(map[string]any{
+			"version":              policy.Version,
+			"moonshot_target_pct":  policy.MoonshotTargetPct,
+			"core_target_pct":      policy.CoreTargetPct,
+			"micro_target_pct":     policy.MicroTargetPct,
+			"min_active_moonshots": policy.MinActiveMoonshots,
+		}),
+	}); err != nil {
+		h.serverError(w, err)
+		return
 	}
 
 	writeJSON(w, http.StatusAccepted, map[string]any{"policy": policy})
@@ -2679,6 +2927,27 @@ func (h *Handler) ListScoutFindings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) ListJobs(w http.ResponseWriter, r *http.Request) {
+	if h.research != nil {
+		items, nextCursor, err := h.research.ListWorkflowRunOperatorRecords(r.Context(), research.ListWorkflowRunOperatorParams{
+			Limit:        parseLimit(r),
+			Cursor:       strings.TrimSpace(r.URL.Query().Get("cursor")),
+			WorkflowKind: strings.TrimSpace(r.URL.Query().Get("workflow_kind")),
+			Status:       strings.TrimSpace(r.URL.Query().Get("status")),
+			TargetKind:   strings.TrimSpace(r.URL.Query().Get("target_kind")),
+			TargetID:     strings.TrimSpace(r.URL.Query().Get("target_id")),
+			FailureClass: strings.TrimSpace(r.URL.Query().Get("failure_class")),
+		})
+		if err != nil {
+			h.serverError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"items":       items,
+			"next_cursor": nextCursor,
+		})
+		return
+	}
+
 	if h.jobs == nil {
 		notImplemented(w, "jobs")
 		return
@@ -2696,16 +2965,30 @@ func (h *Handler) ListJobs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) GetJob(w http.ResponseWriter, r *http.Request) {
-	if h.jobs == nil {
-		notImplemented(w, "jobs")
+	jobID := chi.URLParam(r, "id")
+	if jobID == "" {
+		writeError(w, http.StatusBadRequest, "missing_job_id", "")
 		return
 	}
 
-	jobID := chi.URLParam(r, "id")
-	if jobID == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": "missing_job_id",
+	if h.research != nil {
+		job, ok, err := h.research.GetWorkflowRunOperatorRecord(r.Context(), jobID)
+		if err != nil {
+			h.serverError(w, err)
+			return
+		}
+		if !ok {
+			writeError(w, http.StatusNotFound, "job_not_found", "")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"job": job,
 		})
+		return
+	}
+
+	if h.jobs == nil {
+		notImplemented(w, "jobs")
 		return
 	}
 
@@ -2715,9 +2998,7 @@ func (h *Handler) GetJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{
-			"error": "job_not_found",
-		})
+		writeError(w, http.StatusNotFound, "job_not_found", "")
 		return
 	}
 
@@ -2980,7 +3261,7 @@ func parseOptionalDate(w http.ResponseWriter, raw string) (*time.Time, bool) {
 	}
 	parsed, err := time.Parse("2006-01-02", raw)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_date"})
+		writeError(w, http.StatusBadRequest, "invalid_date", "")
 		return nil, false
 	}
 	parsed = parsed.UTC()
@@ -2997,9 +3278,7 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, target any) bool {
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(target); err != nil && !errors.Is(err, io.EOF) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": "invalid_json",
-		})
+		writeError(w, http.StatusBadRequest, "invalid_json", "")
 		return false
 	}
 
@@ -3007,10 +3286,9 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, target any) bool {
 }
 
 func notImplemented(w http.ResponseWriter, resource string) {
-	writeJSON(w, http.StatusNotImplemented, map[string]string{
-		"error":    "not_implemented",
-		"resource": resource,
-	})
+	writeError(w, http.StatusNotImplemented, ErrNotImplemented,
+		"This endpoint is not yet implemented.",
+		map[string]any{"resource": resource})
 }
 
 func writeJSON(w http.ResponseWriter, statusCode int, payload any) {
@@ -3027,17 +3305,15 @@ func (h *Handler) requireDB(w http.ResponseWriter) bool {
 		return true
 	}
 
-	writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-		"error": "database_not_configured",
-	})
+	writeError(w, http.StatusServiceUnavailable, ErrDatabaseNotConfigured,
+		"Database is not configured on this server.")
 	return false
 }
 
 func (h *Handler) serverError(w http.ResponseWriter, err error) {
 	h.logger.Error("request failed", "error", err)
-	writeJSON(w, http.StatusInternalServerError, map[string]string{
-		"error": "internal_error",
-	})
+	writeError(w, http.StatusInternalServerError, ErrInternalError,
+		"The server couldn't complete the request. Check the server logs for detail.")
 }
 
 func parseLimit(r *http.Request) int {
@@ -3055,6 +3331,16 @@ func parseLimit(r *http.Request) int {
 	}
 
 	return value
+}
+
+func appendQueryFilter(clauses *[]string, args *[]any, column, value string) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return
+	}
+
+	*args = append(*args, value)
+	*clauses = append(*clauses, fmt.Sprintf("%s = $%d", column, len(*args)))
 }
 
 func normalizeDiscoveryDirectionWatchStatus(status string) string {

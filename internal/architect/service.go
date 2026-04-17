@@ -422,7 +422,7 @@ func (s *Service) buildProposalFromDraft(candidate research.ArchitectCandidate, 
 	computeEstimateJSON, err := json.Marshal(map[string]any{
 		"tier":             draft.ComputeTier,
 		"expected_runtime": draft.ExpectedRuntime,
-		"gpu_class":        draft.GPUClass,
+		"gpu_class":        normalizePersistedGPUClass(draft.GPUClass),
 		"notes":            "Initial estimate derived from provider-backed Architect drafting.",
 	})
 	if err != nil {

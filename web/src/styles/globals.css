@@ -1,0 +1,53 @@
+@import "tailwindcss";
+
+@source "../**/*.{ts,tsx}";
+
+@theme {
+  --color-sage: #D5E8D0;
+  --color-coral: #C96B63;
+  --color-forest: #4A7A6A;
+  --color-amber: #D4A04A;
+  --color-text-primary: #2A2A2A;
+  --color-text-secondary: #6A6A6A;
+  --color-text-muted: #9A9A9A;
+
+  --font-editorial: 'Source Serif 4 Variable', 'Source Serif 4', serif;
+  --font-body: 'Inter', sans-serif;
+  --font-data: 'JetBrains Mono Variable', 'JetBrains Mono', monospace;
+}
+
+/* Glass surface utilities */
+.glass-panel {
+  background: rgba(255, 255, 255, 0.42);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  border: 1px solid rgba(255, 255, 255, 0.6);
+  border-radius: 16px;
+}
+
+.glass-card {
+  background: rgba(255, 255, 255, 0.5);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.6);
+  border-radius: 12px;
+}
+
+.glass-pill {
+  background: rgba(255, 255, 255, 0.5);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.6);
+  border-radius: 20px;
+  padding: 6px 16px;
+}
+
+/* Status dot pulse animation for running jobs */
+@keyframes pulse-dot {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+
+.status-pulse {
+  animation: pulse-dot 2s ease-in-out infinite;
+}

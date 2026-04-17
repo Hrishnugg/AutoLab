@@ -39,7 +39,7 @@ func defaultRunPolicy(config ServiceConfig) RunPolicy {
 	}
 }
 
-func validateRunSpec(candidateSpec RunSpec, manifest TemplateManifest, config ServiceConfig) (RunSpecValidationResult, error) {
+func validateRunSpec(candidateSpec RunSpec, manifest TemplateManifest, config ServiceConfig, localCapability LocalCapabilityProfile) (RunSpecValidationResult, error) {
 	policy := defaultRunPolicy(config)
 	resolved := candidateSpec
 	warnings := make([]string, 0)
@@ -64,7 +64,7 @@ func validateRunSpec(candidateSpec RunSpec, manifest TemplateManifest, config Se
 	}
 	resolved.GPU = normalizeGPUClass(resolved.GPU)
 
-	executionMode, err := resolveExecutionMode(resolved, manifest, config)
+	executionMode, err := resolveExecutionMode(resolved, manifest, config, localCapability)
 	if err != nil {
 		return RunSpecValidationResult{}, err
 	}
@@ -114,8 +114,10 @@ func validateRunSpec(candidateSpec RunSpec, manifest TemplateManifest, config Se
 	if resolved.ExecutionMode == ExecutionModeLocalPython && resolved.NetworkPolicy == NetworkPolicyRestricted {
 		warnings = append(warnings, "local_python does not enforce restricted network policy")
 	}
-	if resolved.ExecutionMode == ExecutionModeLocalPython && resolved.GPU != "" && !strings.EqualFold(resolved.GPU, "cpu") {
-		return RunSpecValidationResult{}, fmt.Errorf("run spec gpu %q is not supported by local_python", resolved.GPU)
+	if resolved.ExecutionMode == ExecutionModeLocalPython {
+		if ok, reason := effectiveLocalCapability(config, localCapability).SupportsRunSpec(resolved); !ok {
+			return RunSpecValidationResult{}, fmt.Errorf("run spec is not supported by local capability: %s", reason)
+		}
 	}
 
 	return RunSpecValidationResult{
@@ -125,11 +127,11 @@ func validateRunSpec(candidateSpec RunSpec, manifest TemplateManifest, config Se
 	}, nil
 }
 
-func resolveExecutionMode(spec RunSpec, manifest TemplateManifest, config ServiceConfig) (string, error) {
+func resolveExecutionMode(spec RunSpec, manifest TemplateManifest, config ServiceConfig, localCapability LocalCapabilityProfile) (string, error) {
 	mode := strings.ToLower(strings.TrimSpace(spec.ExecutionMode))
 	switch mode {
 	case "", ExecutionModeAuto:
-		if shouldUseLocal(spec, manifest, config) {
+		if shouldUseLocal(spec, manifest, config, localCapability) {
 			return ExecutionModeLocalPython, nil
 		}
 		return ExecutionModeModal, nil
@@ -148,7 +150,8 @@ func resolveExecutionMode(spec RunSpec, manifest TemplateManifest, config Servic
 	}
 }
 
-func shouldUseLocal(spec RunSpec, manifest TemplateManifest, config ServiceConfig) bool {
+func shouldUseLocal(spec RunSpec, manifest TemplateManifest, config ServiceConfig, localCapability LocalCapabilityProfile) bool {
+	localCapability = effectiveLocalCapability(config, localCapability)
 	if !manifest.SupportsLocal {
 		return false
 	}
@@ -160,10 +163,18 @@ func shouldUseLocal(spec RunSpec, manifest TemplateManifest, config ServiceConfi
 	}
 	switch strings.ToLower(strings.TrimSpace(spec.GPU)) {
 	case "", "cpu", "t4", "t4_or_equivalent":
-		return true
+		ok, _ := localCapability.SupportsRunSpec(spec)
+		return ok
 	default:
 		return false
 	}
+}
+
+func effectiveLocalCapability(config ServiceConfig, localCapability LocalCapabilityProfile) LocalCapabilityProfile {
+	if localCapability.MaxCPU > 0 && localCapability.MaxMemoryMiB > 0 && len(localCapability.GPUClasses) > 0 && localCapability.MaxRuntime > 0 && localCapability.MaxBudgetCents > 0 {
+		return localCapability
+	}
+	return buildLocalCapabilityProfile(config)
 }
 
 func hasAllowedPrefix(value string, prefixes []string) bool {
@@ -220,7 +231,7 @@ func normalizeGPUClass(value string) string {
 
 	normalized := strings.ToLower(trimmed)
 	switch {
-	case normalized == "cpu":
+	case normalized == "cpu" || normalized == "cpu-only" || normalized == "cpu_only" || normalized == "cpu only" || normalized == "cpu_or_equivalent" || normalized == "cpu-equivalent":
 		return "cpu"
 	case strings.Contains(normalized, "t4"):
 		return "T4_or_equivalent"

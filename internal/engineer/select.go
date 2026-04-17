@@ -13,6 +13,7 @@ type ServiceConfig struct {
 	LocalExecTimeout             time.Duration
 	LocalPromotionMaxRuntime     time.Duration
 	LocalPromotionMaxBudgetCents int64
+	LocalCapabilityOverride      LocalCapabilityOverride
 }
 
 type computeEstimate struct {

@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/Hrishnugg/AutoLab/internal/live"
 )
 
 type TasteBacktestRun struct {
@@ -375,6 +377,7 @@ func (s *Store) CreateTasteBacktestRun(ctx context.Context, params CreateTasteBa
 	if err != nil {
 		return TasteBacktestRun{}, fmt.Errorf("create taste backtest run: %w", err)
 	}
+	s.publishLiveUpdate("taste_backtest_created", []string{live.TopicTaste})
 	return run, nil
 }
 
@@ -395,6 +398,7 @@ func (s *Store) CompleteTasteBacktestRun(ctx context.Context, params CompleteTas
 	if err != nil {
 		return fmt.Errorf("complete taste backtest run: %w", err)
 	}
+	s.publishLiveUpdate("taste_backtest_completed", []string{live.TopicTaste})
 	return nil
 }
 
@@ -493,6 +497,7 @@ func (s *Store) CreateTasteMetricSnapshot(ctx context.Context, params CreateTast
 	if err != nil {
 		return TasteMetricSnapshot{}, fmt.Errorf("create taste metric snapshot: %w", err)
 	}
+	s.publishLiveUpdate("taste_metric_snapshot_created", []string{live.TopicTaste})
 	return snapshot, nil
 }
 
@@ -546,6 +551,7 @@ func (s *Store) UpsertTasteConvergenceEvent(ctx context.Context, params UpsertTa
 	if err != nil {
 		return TasteConvergenceEvent{}, fmt.Errorf("upsert taste convergence event: %w", err)
 	}
+	s.publishLiveUpdate("taste_convergence_updated", []string{live.TopicTaste})
 	return event, nil
 }
 
@@ -614,6 +620,7 @@ func (s *Store) CreateTasteInternalConsistencyEvent(ctx context.Context, params 
 	if err != nil {
 		return TasteInternalConsistencyEvent{}, fmt.Errorf("create taste internal consistency event: %w", err)
 	}
+	s.publishLiveUpdate("taste_internal_consistency_created", []string{live.TopicTaste})
 	return event, nil
 }
 

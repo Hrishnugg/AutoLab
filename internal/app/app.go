@@ -38,6 +38,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/ingest"
 	"github.com/Hrishnugg/AutoLab/internal/ingest/arxiv"
 	"github.com/Hrishnugg/AutoLab/internal/jobs"
+	"github.com/Hrishnugg/AutoLab/internal/live"
 	"github.com/Hrishnugg/AutoLab/internal/manifests"
 	"github.com/Hrishnugg/AutoLab/internal/memory"
 	"github.com/Hrishnugg/AutoLab/internal/postgres"
@@ -90,10 +91,18 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	var tasteOutcomeBackfiller taste.OutcomeBackfiller
 	var tasteRollupRefresher taste.RollupRefresher
 	var jobManager *jobs.Manager
+	var artifactStore *storage.LocalStore
+	liveBroker := live.NewBroker()
+	liveBroker.SetDropHandler(func(subscriberID uint64, dropped uint64) {
+		logger.Debug("live broker dropped event",
+			"subscriber_id", subscriberID,
+			"dropped_total_for_subscriber", dropped,
+		)
+	})
 	backgroundJobs := make([]func(context.Context), 0)
 	if db != nil {
-		researchStore = research.NewStore(db)
-		artifactStore := storage.NewLocalStore(cfg.ArtifactsDir)
+		researchStore = research.NewStore(db).WithLiveBroker(liveBroker)
+		artifactStore = storage.NewLocalStore(cfg.ArtifactsDir)
 		analysisProviders := []providers.AnalysisProvider{
 			providers.NewMockAnalysisProvider(),
 		}
@@ -238,6 +247,16 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 			LocalExecTimeout:             cfg.LocalExecTimeout,
 			LocalPromotionMaxRuntime:     cfg.LocalPromotionMaxRuntime,
 			LocalPromotionMaxBudgetCents: cfg.LocalPromotionMaxBudgetCents,
+			LocalCapabilityOverride: engineer.LocalCapabilityOverride{
+				AutoDetect:     cfg.LocalCapabilityAutoDetect,
+				AutoDetectSet:  cfg.LocalCapabilityAutoDetectSet,
+				MaxCPU:         cfg.LocalCapabilityMaxCPU,
+				MaxMemoryMiB:   cfg.LocalCapabilityMaxMemoryMiB,
+				GPUClasses:     cfg.LocalCapabilityGPUClasses,
+				GPUClassesSet:  cfg.LocalCapabilityGPUClassesSet,
+				MaxRuntime:     cfg.LocalCapabilityMaxRuntime,
+				MaxBudgetCents: cfg.LocalCapabilityMaxBudgetCents,
+			},
 		})
 		engineerService = engineerService.WithManifestRefresher(manifestRefresher).WithStrategicScheduler(strategicScheduler).WithArchitectScheduler(architectScheduler).WithTasteScheduler(tasteScheduler)
 		engineerDispatcher = engineerService
@@ -254,7 +273,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 				logger.Error("requeue running discovery mesh tasks", "error", err)
 			}
 		}
-		jobManager = jobs.NewManager(logger, researchStore)
+		jobManager = jobs.NewManager(logger, researchStore).WithLiveBroker(liveBroker)
 		if scoutRunner != nil {
 			jobManager.Register("scout", func(ctx context.Context, payload json.RawMessage) (any, error) {
 				var request scout.RunRequest
@@ -539,11 +558,14 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 
 	handler := api.NewHandler(logger, func(ctx context.Context) error {
 		return postgres.Ready(ctx, db)
-	}, db, arxivSyncer, discoverySourceSyncer, discoveryMesh, fullTextHydrator, researchStore, scoutRunner, architectRunner, reviewerRunner, councilRunner, strategicRunner, engineerDispatcher, engineerSyncer, engineerReader, engineerController, chroniclerRunner, manifestRebuilder, memoryEmbedder, memorySearcher, tasteBacktester, tasteConvergenceRunner, tasteInternalConsistencyRunner, jobManager)
+	}, db, arxivSyncer, discoverySourceSyncer, discoveryMesh, fullTextHydrator, researchStore, scoutRunner, architectRunner, reviewerRunner, councilRunner, strategicRunner, engineerDispatcher, engineerSyncer, engineerReader, engineerController, chroniclerRunner, manifestRebuilder, memoryEmbedder, memorySearcher, tasteBacktester, tasteConvergenceRunner, tasteInternalConsistencyRunner, jobManager).WithArtifactStore(artifactStore).WithLiveBroker(liveBroker)
 
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           httpserver.NewRouter(handler, cfg.HTTPRequestTimeout),
+		Handler: httpserver.NewRouterWithOptions(handler, httpserver.RouterOptions{
+			Timeout:    cfg.HTTPRequestTimeout,
+			AdminToken: cfg.OperatorAdminToken,
+		}),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

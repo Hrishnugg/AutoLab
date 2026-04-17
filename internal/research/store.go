@@ -10,10 +10,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Hrishnugg/AutoLab/internal/live"
 )
 
 type Store struct {
-	db *pgxpool.Pool
+	db   *pgxpool.Pool
+	live *live.Broker
 }
 
 var ErrResearchItemNotFound = errors.New("research item not found")
@@ -40,11 +43,14 @@ type TasteScoreVersion struct {
 }
 
 type PromptVersion struct {
-	ID      string
-	Name    string
-	Role    string
-	Version string
-	Status  string
+	ID               string
+	Name             string
+	Role             string
+	Version          string
+	Status           string
+	Template         string
+	OutputSchemaJSON json.RawMessage
+	CreatedAt        time.Time
 }
 
 type ScoutCandidate struct {
@@ -292,6 +298,11 @@ type ProposalReview struct {
 	CreatedAt      time.Time `json:"created_at"`
 }
 
+type ListProposalReviewsParams struct {
+	Limit      int
+	ProposalID string
+}
+
 type EngineerDispatchCandidate struct {
 	ProposalID          string
 	ThreadID            string
@@ -322,17 +333,22 @@ type Experiment struct {
 	TemplateName       string
 	Status             string
 	BudgetCents        int64
+	SpecJSON           json.RawMessage
 }
 
 type ExperimentRun struct {
-	ID             string
-	ExperimentID   string
-	ParentRunID    *string
-	ProviderName   string
-	ProviderRunID  string
-	Status         string
-	WorkspaceURI   string
-	FailureSummary string
+	ID                        string
+	ExperimentID              string
+	ParentRunID               *string
+	ProviderName              string
+	ProviderRunID             string
+	Status                    string
+	WorkspaceURI              string
+	FailureSummary            string
+	FailureClass              string
+	FailureStage              string
+	Retryable                 bool
+	RecommendedOperatorAction string
 }
 
 type EnsureExperimentParams struct {
@@ -350,77 +366,94 @@ type EnsureExperimentParams struct {
 }
 
 type CreateExperimentRunParams struct {
-	ExperimentID         string
-	ParentRunID          *string
-	ProviderName         string
-	ProviderRunID        string
-	RunStatus            string
-	CodeRef              string
-	DatasetRefsJSON      json.RawMessage
-	EnvironmentRef       string
-	Seed                 int
-	RunConfigJSON        json.RawMessage
-	WorkspaceURI         string
-	FailureSummary       string
-	ProviderMetadataJSON json.RawMessage
+	ExperimentID              string
+	ParentRunID               *string
+	ProviderName              string
+	ProviderRunID             string
+	RunStatus                 string
+	CodeRef                   string
+	DatasetRefsJSON           json.RawMessage
+	EnvironmentRef            string
+	Seed                      int
+	RunConfigJSON             json.RawMessage
+	WorkspaceURI              string
+	FailureSummary            string
+	FailureClass              string
+	FailureStage              string
+	Retryable                 bool
+	RecommendedOperatorAction string
+	ProviderMetadataJSON      json.RawMessage
 }
 
 type UpdateExperimentRunLaunchParams struct {
+	ExperimentID              string
+	RunID                     string
+	ProviderRunID             string
+	Status                    string
+	CodeRef                   string
+	DatasetRefsJSON           json.RawMessage
+	EnvironmentRef            string
+	Seed                      int
+	RunConfigJSON             json.RawMessage
+	WorkspaceURI              string
+	FailureClass              string
+	FailureStage              string
+	Retryable                 bool
+	RecommendedOperatorAction string
+	ProviderMetadataJSON      json.RawMessage
+}
+
+type EngineerSyncCandidate struct {
 	ExperimentID         string
+	ExperimentName       string
+	ProposalID           string
+	ThreadID             string
 	RunID                string
+	ProviderName         string
 	ProviderRunID        string
 	Status               string
-	CodeRef              string
-	DatasetRefsJSON      json.RawMessage
-	EnvironmentRef       string
-	Seed                 int
-	RunConfigJSON        json.RawMessage
 	WorkspaceURI         string
 	ProviderMetadataJSON json.RawMessage
 }
 
-type EngineerSyncCandidate struct {
-	ExperimentID   string
-	ExperimentName string
-	ProposalID     string
-	ThreadID       string
-	RunID          string
-	ProviderName   string
-	ProviderRunID  string
-	Status         string
-	WorkspaceURI   string
-}
-
 type ApplyExperimentRunSyncParams struct {
-	ExperimentID         string
-	RunID                string
-	Status               string
-	MetricsJSON          json.RawMessage
-	CostCents            int64
-	StartedAt            *time.Time
-	FinishedAt           *time.Time
-	FailureSummary       string
-	ProviderMetadataJSON json.RawMessage
+	ExperimentID              string
+	RunID                     string
+	Status                    string
+	MetricsJSON               json.RawMessage
+	CostCents                 int64
+	StartedAt                 *time.Time
+	FinishedAt                *time.Time
+	FailureSummary            string
+	FailureClass              string
+	FailureStage              string
+	Retryable                 bool
+	RecommendedOperatorAction string
+	ProviderMetadataJSON      json.RawMessage
 }
 
 type ExperimentRunDetail struct {
-	ID               string
-	ParentRunID      *string
-	ProviderName     string
-	ProviderRunID    string
-	Status           string
-	CodeRef          string
-	EnvironmentRef   string
-	WorkspaceURI     string
-	FailureSummary   string
-	CostCents        int64
-	Seed             int
-	MetricsJSON      json.RawMessage
-	ProviderMetadata json.RawMessage
-	StartedAt        *time.Time
-	FinishedAt       *time.Time
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	ID                        string          `json:"id"`
+	ParentRunID               *string         `json:"parent_run_id,omitempty"`
+	ProviderName              string          `json:"provider_name"`
+	ProviderRunID             string          `json:"provider_run_id"`
+	Status                    string          `json:"status"`
+	CodeRef                   string          `json:"code_ref"`
+	EnvironmentRef            string          `json:"environment_ref"`
+	WorkspaceURI              string          `json:"workspace_uri"`
+	FailureSummary            string          `json:"failure_summary,omitempty"`
+	FailureClass              string          `json:"failure_class,omitempty"`
+	FailureStage              string          `json:"failure_stage,omitempty"`
+	Retryable                 bool            `json:"retryable"`
+	RecommendedOperatorAction string          `json:"recommended_operator_action,omitempty"`
+	CostCents                 int64           `json:"cost_cents"`
+	Seed                      int             `json:"seed"`
+	MetricsJSON               json.RawMessage `json:"metrics,omitempty"`
+	ProviderMetadata          json.RawMessage `json:"provider_metadata,omitempty"`
+	StartedAt                 *time.Time      `json:"started_at,omitempty"`
+	FinishedAt                *time.Time      `json:"finished_at,omitempty"`
+	CreatedAt                 time.Time       `json:"created_at"`
+	UpdatedAt                 time.Time       `json:"updated_at"`
 }
 
 type ExperimentDetail struct {
@@ -438,6 +471,15 @@ type DiscoveryEntry struct {
 	Title           string    `json:"title"`
 	Body            string    `json:"body"`
 	CreatedAt       time.Time `json:"created_at"`
+}
+
+type ListDiscoveryEntriesParams struct {
+	Limit           int
+	SourceWorkflow  string
+	EntryType       string
+	ThreadID        string
+	ProposalID      string
+	ExperimentRunID string
 }
 
 type ChroniclerCandidate struct {
@@ -467,6 +509,14 @@ type Report struct {
 	StorageURI               string          `json:"storage_uri"`
 	CreatedAt                time.Time       `json:"created_at"`
 	UpdatedAt                time.Time       `json:"updated_at"`
+}
+
+type ListReportsParams struct {
+	Limit        int
+	Status       string
+	ThreadID     string
+	ProposalID   string
+	ExperimentID string
 }
 
 type MemoryEmbedCandidate struct {
@@ -766,6 +816,7 @@ func (s *Store) UpsertArtifact(ctx context.Context, params UpsertArtifactParams)
 		return fmt.Errorf("upsert artifact: %w", err)
 	}
 
+	s.publishLiveUpdate("artifact_updated", artifactLiveTopics(params.OwnerKind), artifactLiveRefs(params.OwnerKind, params.OwnerID)...)
 	return nil
 }
 
@@ -865,18 +916,22 @@ func (s *Store) EnsurePromptVersion(ctx context.Context, params EnsurePromptVers
 			template = EXCLUDED.template,
 			output_schema = EXCLUDED.output_schema,
 			status = EXCLUDED.status
-		RETURNING id::text, name, role, version, status
+		RETURNING id::text, name, role, version, status, template, output_schema, created_at
 	`, params.Name, params.Role, params.Version, params.Template, params.OutputSchemaJSON, status).Scan(
 		&version.ID,
 		&version.Name,
 		&version.Role,
 		&version.Version,
 		&version.Status,
+		&version.Template,
+		&version.OutputSchemaJSON,
+		&version.CreatedAt,
 	)
 	if err != nil {
 		return PromptVersion{}, fmt.Errorf("ensure prompt version: %w", err)
 	}
 
+	s.publishLiveUpdate("prompt_version_updated", []string{live.TopicPromptVersion, live.TopicLLM})
 	return version, nil
 }
 
@@ -922,6 +977,11 @@ func (s *Store) CreateLLMRun(ctx context.Context, params CreateLLMRunParams) (st
 		return "", fmt.Errorf("create llm run: %w", err)
 	}
 
+	refs := make([]live.Ref, 0, 1)
+	if params.WorkflowRunID != nil && strings.TrimSpace(*params.WorkflowRunID) != "" {
+		refs = append(refs, live.Ref{Kind: live.RefJob, ID: strings.TrimSpace(*params.WorkflowRunID)})
+	}
+	s.publishLiveUpdate("llm_run_persisted", []string{live.TopicLLM}, refs...)
 	return llmRunID, nil
 }
 
@@ -980,6 +1040,9 @@ func (s *Store) UpsertTasteScore(ctx context.Context, params UpsertTasteScorePar
 		return fmt.Errorf("upsert taste score: %w", err)
 	}
 
+	topics := []string{live.TopicTaste}
+	topics = append(topics, topicForTargetKind(params.TargetKind)...)
+	s.publishLiveUpdate("taste_score_updated", topics, targetLiveRefs(params.TargetKind, &params.TargetID)...)
 	return nil
 }
 
@@ -1269,6 +1332,7 @@ func (s *Store) UpsertScoutFinding(ctx context.Context, params UpsertScoutFindin
 		return fmt.Errorf("upsert scout finding: %w", err)
 	}
 
+	s.publishLiveUpdate("scout_finding_updated", []string{live.TopicResearch, live.TopicDiscovery, live.TopicControlPlane})
 	return nil
 }
 
@@ -1819,6 +1883,7 @@ func (s *Store) UpsertProposalReview(ctx context.Context, params UpsertProposalR
 		return fmt.Errorf("upsert proposal review: %w", err)
 	}
 
+	s.publishLiveUpdate("proposal_review_updated", []string{live.TopicProposals, live.TopicCouncil, live.TopicControlPlane}, live.Ref{Kind: live.RefProposal, ID: strings.TrimSpace(params.ProposalID)})
 	return nil
 }
 
@@ -1841,12 +1906,16 @@ func (s *Store) UpdateProposalStatus(ctx context.Context, proposalID, status str
 		return fmt.Errorf("update proposal status: %w", err)
 	}
 
+	s.publishLiveUpdate("proposal_status_changed", []string{live.TopicProposals, live.TopicCouncil, live.TopicControlPlane}, live.Ref{Kind: live.RefProposal, ID: strings.TrimSpace(proposalID)})
 	return nil
 }
 
-func (s *Store) ListProposalReviews(ctx context.Context, limit int) ([]ProposalReview, error) {
+func (s *Store) ListProposalReviews(ctx context.Context, params ListProposalReviewsParams) ([]ProposalReview, error) {
 	if s.db == nil {
 		return nil, fmt.Errorf("database not configured")
+	}
+	if params.Limit <= 0 {
+		params.Limit = 20
 	}
 
 	rows, err := s.db.Query(ctx, `
@@ -1860,9 +1929,10 @@ func (s *Store) ListProposalReviews(ctx context.Context, limit int) ([]ProposalR
 			recommendation,
 			created_at
 		FROM proposal_reviews
+		WHERE ($1 = '' OR proposal_id = $1::uuid)
 		ORDER BY created_at DESC
-		LIMIT $1
-	`, limit)
+		LIMIT $2
+	`, strings.TrimSpace(params.ProposalID), params.Limit)
 	if err != nil {
 		return nil, fmt.Errorf("list proposal reviews: %w", err)
 	}
@@ -1917,7 +1987,7 @@ func (s *Store) ListEngineerDispatchCandidates(ctx context.Context, limit int) (
 			CASE WHEN tbi.source_experiment_id IS NULL THEN NULL ELSE tbi.source_experiment_id::text END
 		FROM proposals p
 		JOIN research_threads t ON t.id = p.thread_id
-		LEFT JOIN thread_allocations ta ON ta.thread_id = p.thread_id
+		LEFT JOIN effective_thread_allocations ta ON ta.thread_id = p.thread_id
 		LEFT JOIN thread_backlog_items tbi ON tbi.id = p.backlog_item_id
 		LEFT JOIN LATERAL (
 			SELECT COUNT(*) AS active_runs
@@ -1997,7 +2067,8 @@ func (s *Store) EnsureExperiment(ctx context.Context, params EnsureExperimentPar
 				objective,
 				template_name,
 				status,
-				budget_cents
+				budget_cents,
+				spec
 			FROM experiments
 			WHERE proposal_id = $1::uuid
 		`
@@ -2023,6 +2094,7 @@ func (s *Store) EnsureExperiment(ctx context.Context, params EnsureExperimentPar
 			&experiment.TemplateName,
 			&experiment.Status,
 			&experiment.BudgetCents,
+			&experiment.SpecJSON,
 		)
 		switch {
 		case err == nil:
@@ -2058,7 +2130,8 @@ func (s *Store) EnsureExperiment(ctx context.Context, params EnsureExperimentPar
 				objective,
 				template_name,
 				status,
-				budget_cents
+				budget_cents,
+				spec
 		`,
 			params.ProposalID,
 			params.ThreadID,
@@ -2083,6 +2156,7 @@ func (s *Store) EnsureExperiment(ctx context.Context, params EnsureExperimentPar
 			&experiment.TemplateName,
 			&experiment.Status,
 			&experiment.BudgetCents,
+			&experiment.SpecJSON,
 		)
 		if err != nil {
 			return fmt.Errorf("insert experiment: %w", err)
@@ -2105,6 +2179,15 @@ func (s *Store) EnsureExperiment(ctx context.Context, params EnsureExperimentPar
 		return Experiment{}, false, err
 	}
 
+	if created {
+		s.publishLiveUpdate(
+			"experiment_created",
+			[]string{live.TopicExperiments, live.TopicProposals, live.TopicThreads, live.TopicControlPlane},
+			live.Ref{Kind: live.RefExperiment, ID: strings.TrimSpace(experiment.ID)},
+			live.Ref{Kind: live.RefProposal, ID: strings.TrimSpace(experiment.ProposalID)},
+			live.Ref{Kind: live.RefThread, ID: strings.TrimSpace(experiment.ThreadID)},
+		)
+	}
 	return experiment, created, nil
 }
 
@@ -2128,9 +2211,13 @@ func (s *Store) CreateExperimentRun(ctx context.Context, params CreateExperiment
 			config,
 			workspace_uri,
 			failure_summary,
+			failure_class,
+			failure_stage,
+			retryable,
+			recommended_operator_action,
 			provider_metadata
 		) VALUES (
-			$1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
+			$1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17
 		)
 		RETURNING
 			id::text,
@@ -2140,7 +2227,11 @@ func (s *Store) CreateExperimentRun(ctx context.Context, params CreateExperiment
 			COALESCE(provider_run_id, ''),
 			status,
 			workspace_uri,
-			failure_summary
+			failure_summary,
+			failure_class,
+			failure_stage,
+			retryable,
+			recommended_operator_action
 	`,
 		params.ExperimentID,
 		nullableStringPtr(params.ParentRunID),
@@ -2154,6 +2245,10 @@ func (s *Store) CreateExperimentRun(ctx context.Context, params CreateExperiment
 		params.RunConfigJSON,
 		params.WorkspaceURI,
 		params.FailureSummary,
+		params.FailureClass,
+		params.FailureStage,
+		params.Retryable,
+		params.RecommendedOperatorAction,
 		coalesceJSON(params.ProviderMetadataJSON, json.RawMessage(`{}`)),
 	).Scan(
 		&run.ID,
@@ -2164,11 +2259,16 @@ func (s *Store) CreateExperimentRun(ctx context.Context, params CreateExperiment
 		&run.Status,
 		&run.WorkspaceURI,
 		&run.FailureSummary,
+		&run.FailureClass,
+		&run.FailureStage,
+		&run.Retryable,
+		&run.RecommendedOperatorAction,
 	)
 	if err != nil {
 		return ExperimentRun{}, fmt.Errorf("create experiment run: %w", err)
 	}
 
+	s.publishLiveUpdate("experiment_run_created", []string{live.TopicExperiments, live.TopicControlPlane}, live.Ref{Kind: live.RefExperiment, ID: strings.TrimSpace(run.ExperimentID)})
 	return run, nil
 }
 
@@ -2188,7 +2288,11 @@ func (s *Store) UpdateExperimentRunLaunch(ctx context.Context, params UpdateExpe
 				seed = $8,
 				config = $9,
 				workspace_uri = $10,
-				provider_metadata = $11,
+				failure_class = $11,
+				failure_stage = $12,
+				retryable = $13,
+				recommended_operator_action = $14,
+				provider_metadata = $15,
 				updated_at = NOW()
 			WHERE id = $1::uuid
 			  AND experiment_id = $2::uuid
@@ -2203,6 +2307,10 @@ func (s *Store) UpdateExperimentRunLaunch(ctx context.Context, params UpdateExpe
 			params.Seed,
 			params.RunConfigJSON,
 			params.WorkspaceURI,
+			params.FailureClass,
+			params.FailureStage,
+			params.Retryable,
+			params.RecommendedOperatorAction,
 			coalesceJSON(params.ProviderMetadataJSON, json.RawMessage(`{}`)),
 		); err != nil {
 			return fmt.Errorf("update experiment run launch: %w", err)
@@ -2218,6 +2326,7 @@ func (s *Store) UpdateExperimentRunLaunch(ctx context.Context, params UpdateExpe
 		return err
 	}
 
+	s.publishLiveUpdate("experiment_run_launched", []string{live.TopicExperiments, live.TopicControlPlane}, live.Ref{Kind: live.RefExperiment, ID: strings.TrimSpace(params.ExperimentID)})
 	return nil
 }
 
@@ -2236,10 +2345,13 @@ func (s *Store) ListEngineerSyncCandidates(ctx context.Context, limit int) ([]En
 			er.provider_name,
 			COALESCE(er.provider_run_id, ''),
 			er.status,
-			er.workspace_uri
+			er.workspace_uri,
+			er.provider_metadata
 		FROM experiment_runs er
 		JOIN experiments e ON e.id = er.experiment_id
 		WHERE er.status IN ('queued', 'starting', 'running')
+		  AND er.provider_run_id IS NOT NULL
+		  AND er.provider_run_id <> ''
 		ORDER BY er.updated_at ASC
 		LIMIT $1
 	`, limit)
@@ -2261,6 +2373,7 @@ func (s *Store) ListEngineerSyncCandidates(ctx context.Context, limit int) ([]En
 			&candidate.ProviderRunID,
 			&candidate.Status,
 			&candidate.WorkspaceURI,
+			&candidate.ProviderMetadataJSON,
 		); err != nil {
 			return nil, fmt.Errorf("scan engineer sync candidate: %w", err)
 		}
@@ -2288,10 +2401,14 @@ func (s *Store) ApplyExperimentRunSync(ctx context.Context, params ApplyExperime
 				started_at = COALESCE($5, started_at),
 				finished_at = $6,
 				failure_summary = $7,
-				provider_metadata = $8,
+				failure_class = $8,
+				failure_stage = $9,
+				retryable = $10,
+				recommended_operator_action = $11,
+				provider_metadata = $12,
 				updated_at = NOW()
 			WHERE id = $1::uuid
-			  AND experiment_id = $9::uuid
+			  AND experiment_id = $13::uuid
 		`,
 			params.RunID,
 			params.Status,
@@ -2300,6 +2417,10 @@ func (s *Store) ApplyExperimentRunSync(ctx context.Context, params ApplyExperime
 			params.StartedAt,
 			params.FinishedAt,
 			params.FailureSummary,
+			params.FailureClass,
+			params.FailureStage,
+			params.Retryable,
+			params.RecommendedOperatorAction,
 			coalesceJSON(params.ProviderMetadataJSON, json.RawMessage(`{}`)),
 			params.ExperimentID,
 		); err != nil {
@@ -2316,6 +2437,7 @@ func (s *Store) ApplyExperimentRunSync(ctx context.Context, params ApplyExperime
 		return err
 	}
 
+	s.publishLiveUpdate("experiment_run_synced", []string{live.TopicExperiments, live.TopicControlPlane}, live.Ref{Kind: live.RefExperiment, ID: strings.TrimSpace(params.ExperimentID)})
 	return nil
 }
 
@@ -2339,6 +2461,7 @@ func (s *Store) GetExperimentDetail(ctx context.Context, experimentID string) (E
 			e.template_name,
 			e.status,
 			e.budget_cents,
+			e.spec,
 			latest_run.status
 		FROM experiments e
 		LEFT JOIN LATERAL (
@@ -2361,6 +2484,7 @@ func (s *Store) GetExperimentDetail(ctx context.Context, experimentID string) (E
 		&detail.Experiment.TemplateName,
 		&detail.Experiment.Status,
 		&detail.Experiment.BudgetCents,
+		&detail.Experiment.SpecJSON,
 		&latestRunStatus,
 	)
 	if err != nil {
@@ -2382,6 +2506,10 @@ func (s *Store) GetExperimentDetail(ctx context.Context, experimentID string) (E
 			environment_ref,
 			workspace_uri,
 			failure_summary,
+			failure_class,
+			failure_stage,
+			retryable,
+			recommended_operator_action,
 			cost_cents,
 			seed,
 			metrics,
@@ -2412,6 +2540,10 @@ func (s *Store) GetExperimentDetail(ctx context.Context, experimentID string) (E
 			&run.EnvironmentRef,
 			&run.WorkspaceURI,
 			&run.FailureSummary,
+			&run.FailureClass,
+			&run.FailureStage,
+			&run.Retryable,
+			&run.RecommendedOperatorAction,
 			&run.CostCents,
 			&run.Seed,
 			&run.MetricsJSON,
@@ -2465,15 +2597,55 @@ func (s *Store) InsertDiscoveryEntry(ctx context.Context, params InsertDiscovery
 		return fmt.Errorf("insert discovery entry: %w", err)
 	}
 
+	refs := make([]live.Ref, 0, 2)
+	if params.ThreadID != nil && strings.TrimSpace(*params.ThreadID) != "" {
+		refs = append(refs, live.Ref{Kind: live.RefThread, ID: strings.TrimSpace(*params.ThreadID)})
+	}
+	if params.ProposalID != nil && strings.TrimSpace(*params.ProposalID) != "" {
+		refs = append(refs, live.Ref{Kind: live.RefProposal, ID: strings.TrimSpace(*params.ProposalID)})
+	}
+	s.publishLiveUpdate("discovery_entry_created", []string{live.TopicDiscovery, live.TopicResearch, live.TopicControlPlane}, refs...)
 	return nil
 }
 
-func (s *Store) ListDiscoveryEntries(ctx context.Context, limit int) ([]DiscoveryEntry, error) {
+func (s *Store) ListDiscoveryEntries(ctx context.Context, params ListDiscoveryEntriesParams) ([]DiscoveryEntry, error) {
 	if s.db == nil {
 		return nil, fmt.Errorf("database not configured")
 	}
 
-	rows, err := s.db.Query(ctx, `
+	limit := params.Limit
+	if limit <= 0 {
+		limit = 25
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	clauses := []string{"1=1"}
+	args := make([]any, 0, 6)
+	if value := strings.TrimSpace(params.SourceWorkflow); value != "" {
+		args = append(args, value)
+		clauses = append(clauses, fmt.Sprintf("source_workflow = $%d", len(args)))
+	}
+	if value := strings.TrimSpace(params.EntryType); value != "" {
+		args = append(args, value)
+		clauses = append(clauses, fmt.Sprintf("entry_type = $%d", len(args)))
+	}
+	if value := strings.TrimSpace(params.ThreadID); value != "" {
+		args = append(args, value)
+		clauses = append(clauses, fmt.Sprintf("thread_id = $%d::uuid", len(args)))
+	}
+	if value := strings.TrimSpace(params.ProposalID); value != "" {
+		args = append(args, value)
+		clauses = append(clauses, fmt.Sprintf("proposal_id = $%d::uuid", len(args)))
+	}
+	if value := strings.TrimSpace(params.ExperimentRunID); value != "" {
+		args = append(args, value)
+		clauses = append(clauses, fmt.Sprintf("experiment_run_id = $%d::uuid", len(args)))
+	}
+
+	args = append(args, limit)
+	rows, err := s.db.Query(ctx, fmt.Sprintf(`
 		SELECT
 			id::text,
 			CASE WHEN thread_id IS NULL THEN NULL ELSE thread_id::text END,
@@ -2485,9 +2657,10 @@ func (s *Store) ListDiscoveryEntries(ctx context.Context, limit int) ([]Discover
 			body,
 			created_at
 		FROM discovery_entries
+		WHERE %s
 		ORDER BY created_at DESC
-		LIMIT $1
-	`, limit)
+		LIMIT $%d
+	`, strings.Join(clauses, " AND "), len(args)), args...)
 	if err != nil {
 		return nil, fmt.Errorf("list discovery entries: %w", err)
 	}
@@ -2706,12 +2879,40 @@ func (s *Store) CreateReport(ctx context.Context, params CreateReportParams) (Re
 	return report, created, nil
 }
 
-func (s *Store) ListReports(ctx context.Context, limit int) ([]Report, error) {
+func (s *Store) ListReports(ctx context.Context, params ListReportsParams) ([]Report, error) {
 	if s.db == nil {
 		return nil, fmt.Errorf("database not configured")
 	}
 
-	rows, err := s.db.Query(ctx, `
+	limit := params.Limit
+	if limit <= 0 {
+		limit = 25
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	clauses := []string{"1=1"}
+	args := make([]any, 0, 5)
+	if value := strings.TrimSpace(params.Status); value != "" {
+		args = append(args, value)
+		clauses = append(clauses, fmt.Sprintf("status = $%d", len(args)))
+	}
+	if value := strings.TrimSpace(params.ThreadID); value != "" {
+		args = append(args, value)
+		clauses = append(clauses, fmt.Sprintf("thread_id = $%d::uuid", len(args)))
+	}
+	if value := strings.TrimSpace(params.ProposalID); value != "" {
+		args = append(args, value)
+		clauses = append(clauses, fmt.Sprintf("proposal_id = $%d::uuid", len(args)))
+	}
+	if value := strings.TrimSpace(params.ExperimentID); value != "" {
+		args = append(args, value)
+		clauses = append(clauses, fmt.Sprintf("experiment_id = $%d::uuid", len(args)))
+	}
+
+	args = append(args, limit)
+	rows, err := s.db.Query(ctx, fmt.Sprintf(`
 		SELECT
 			id::text,
 			thread_id::text,
@@ -2725,9 +2926,10 @@ func (s *Store) ListReports(ctx context.Context, limit int) ([]Report, error) {
 			created_at,
 			updated_at
 		FROM reports
+		WHERE %s
 		ORDER BY updated_at DESC
-		LIMIT $1
-	`, limit)
+		LIMIT $%d
+	`, strings.Join(clauses, " AND "), len(args)), args...)
 	if err != nil {
 		return nil, fmt.Errorf("list reports: %w", err)
 	}
@@ -2873,7 +3075,7 @@ func (s *Store) ReplaceMemoryChunks(ctx context.Context, sourceDocumentID, resea
 		return fmt.Errorf("database not configured")
 	}
 
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	if err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
 			DELETE FROM memory_chunks
 			WHERE source_document_id = $1::uuid
@@ -2906,7 +3108,12 @@ func (s *Store) ReplaceMemoryChunks(ctx context.Context, sourceDocumentID, resea
 		}
 
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+
+	s.publishLiveUpdate("memory_chunks_replaced", []string{live.TopicMemory, live.TopicResearch})
+	return nil
 }
 
 func (s *Store) SearchMemoryChunks(ctx context.Context, vectorLiteral string, limit int) ([]MemorySearchHit, error) {
@@ -3165,6 +3372,7 @@ func (s *Store) CreateManifest(ctx context.Context, params CreateManifestParams)
 		return Manifest{}, err
 	}
 
+	s.publishLiveUpdate("manifest_published", []string{live.TopicManifests, live.TopicControlPlane}, manifestLiveRefs(manifest)...)
 	return manifest, nil
 }
 

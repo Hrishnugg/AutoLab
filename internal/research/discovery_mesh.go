@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/Hrishnugg/AutoLab/internal/live"
 )
 
 type DiscoveryBatch struct {
@@ -413,6 +415,7 @@ func (s *Store) UpdateDiscoveryBatch(ctx context.Context, params UpdateDiscovery
 	if err != nil {
 		return fmt.Errorf("update discovery batch: %w", err)
 	}
+	s.publishLiveUpdate("discovery_batch_updated", []string{live.TopicDiscovery, live.TopicResearch, live.TopicControlPlane})
 	return nil
 }
 
@@ -536,6 +539,7 @@ func (s *Store) CreateDiscoveryTaskWithWorkflow(ctx context.Context, params Crea
 		return DiscoveryTask{}, err
 	}
 
+	s.publishLiveUpdate("discovery_task_created", []string{live.TopicDiscovery, live.TopicResearch, live.TopicJobs, live.TopicControlPlane}, targetLiveRefs(task.TargetKind, task.TargetID)...)
 	return task, nil
 }
 
@@ -700,6 +704,7 @@ func (s *Store) MarkDiscoveryTaskRunning(ctx context.Context, id string) error {
 		return fmt.Errorf("mark discovery task running: %w", err)
 	}
 
+	s.publishLiveUpdate("discovery_task_running", []string{live.TopicDiscovery, live.TopicResearch, live.TopicJobs, live.TopicControlPlane})
 	return nil
 }
 
@@ -728,7 +733,12 @@ func (s *Store) CompleteDiscoveryTask(ctx context.Context, params CompleteDiscov
 		return fmt.Errorf("complete discovery task: %w", err)
 	}
 
-	return s.RefreshDiscoveryBatchSummary(ctx, batchID)
+	if err := s.RefreshDiscoveryBatchSummary(ctx, batchID); err != nil {
+		return err
+	}
+
+	s.publishLiveUpdate("discovery_task_completed", []string{live.TopicDiscovery, live.TopicResearch, live.TopicJobs, live.TopicControlPlane})
+	return nil
 }
 
 func normalizeDiscoveryTaskError(errorText string) string {
@@ -754,6 +764,7 @@ func (s *Store) RequeueRunningDiscoveryTasks(ctx context.Context, taskKinds []st
 		return fmt.Errorf("requeue running discovery tasks: %w", err)
 	}
 
+	s.publishLiveUpdate("discovery_task_requeued", []string{live.TopicDiscovery, live.TopicResearch, live.TopicJobs, live.TopicControlPlane})
 	return nil
 }
 
@@ -1298,6 +1309,7 @@ func (s *Store) CreateScoutEvidence(ctx context.Context, params CreateScoutEvide
 		return ScoutEvidence{}, fmt.Errorf("create scout evidence: %w", err)
 	}
 
+	s.publishLiveUpdate("scout_evidence_created", []string{live.TopicDiscovery, live.TopicResearch, live.TopicControlPlane})
 	return evidence, nil
 }
 
@@ -1868,6 +1880,7 @@ func (s *Store) UpdateDiscoveryDirectionWatchStatus(ctx context.Context, params 
 		return DiscoveryDirectionWatch{}, false, fmt.Errorf("update discovery direction watch status: %w", err)
 	}
 
+	s.publishLiveUpdate("discovery_watch_updated", []string{live.TopicDiscovery, live.TopicResearch, live.TopicControlPlane})
 	return watch, true, nil
 }
 

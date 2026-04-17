@@ -8,7 +8,9 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
 
+	confidencepkg "github.com/Hrishnugg/AutoLab/internal/confidence"
 	"github.com/Hrishnugg/AutoLab/internal/llmtrace"
 	"github.com/Hrishnugg/AutoLab/internal/manifests"
 	"github.com/Hrishnugg/AutoLab/internal/providers"
@@ -62,9 +64,22 @@ type Config struct {
 	DisagreementThreshold float64
 }
 
+type researchStore interface {
+	llmtrace.Store
+	GetActivePortfolioPolicy(context.Context) (research.PortfolioPolicy, bool, error)
+	ListStrategicThreadCandidates(context.Context, research.ListStrategicThreadCandidatesParams) ([]research.StrategicThreadCandidate, error)
+	CreateStrategicCouncilSession(context.Context, research.CreateStrategicCouncilSessionParams) (research.StrategicCouncilSession, error)
+	UpdateStrategicCouncilSession(context.Context, research.UpdateStrategicCouncilSessionParams) error
+	GetStrategicCouncilSession(context.Context, string) (research.StrategicCouncilSession, bool, error)
+	ResolveStrategicCouncilSessionByHuman(context.Context, research.ResolveStrategicCouncilSessionParams) error
+	UpsertStrategicCouncilVote(context.Context, research.UpsertStrategicCouncilVoteParams) error
+	UpsertThreadAllocation(context.Context, research.UpsertThreadAllocationParams) error
+	InsertDiscoveryEntry(context.Context, research.InsertDiscoveryEntryParams) error
+}
+
 type Service struct {
 	logger                           *slog.Logger
-	research                         *research.Store
+	research                         researchStore
 	members                          []Member
 	requiredDistinctNonMockProviders int
 	configurationError               string
@@ -94,6 +109,74 @@ type memberVote struct {
 	Round                 int
 }
 
+type strategicVoteBuild struct {
+	vote memberVote
+	call *providers.AnalysisCall
+}
+
+type strategicVoteBuildResult struct {
+	index    int
+	role     string
+	provider string
+	build    strategicVoteBuild
+	err      error
+}
+
+type strategicRoundSeatSuccess struct {
+	Role     string `json:"role"`
+	Provider string `json:"provider"`
+}
+
+type strategicRoundSeatFailure struct {
+	Role     string `json:"role"`
+	Provider string `json:"provider"`
+	Error    string `json:"error"`
+}
+
+type strategicRoundError struct {
+	round     int
+	successes []strategicRoundSeatSuccess
+	failures  []strategicRoundSeatFailure
+}
+
+func (e *strategicRoundError) Error() string {
+	if e == nil {
+		return ""
+	}
+	parts := make([]string, 0, len(e.failures))
+	for _, failure := range e.failures {
+		parts = append(parts, fmt.Sprintf("%s (%s): %s", failure.Role, failure.Provider, failure.Error))
+	}
+	return fmt.Sprintf("strategic council round %d requires retry after seat failures: %s", e.round, strings.Join(parts, "; "))
+}
+
+func (e *strategicRoundError) RetryEvidence() map[string]any {
+	if e == nil {
+		return map[string]any{}
+	}
+	return map[string]any{
+		"partial_round_failure": true,
+		"failed_seats":          e.failures,
+		"successful_seats":      e.successes,
+		"retry_summary":         e.RetrySummary(),
+		"failure_round":         e.round,
+	}
+}
+
+func (e *strategicRoundError) RetrySummary() string {
+	if e == nil {
+		return ""
+	}
+	return fmt.Sprintf("Strategic council round %d requires retry after partial seat failures.", e.round)
+}
+
+func (e *strategicRoundError) RetryRound() int {
+	if e == nil {
+		return 0
+	}
+	return e.round
+}
+
 type sessionDecision struct {
 	Recommendation string
 	Summary        string
@@ -106,7 +189,7 @@ type sessionDecision struct {
 	Evidence       map[string]any
 }
 
-func NewService(logger *slog.Logger, researchStore *research.Store, config Config, members ...Member) *Service {
+func NewService(logger *slog.Logger, researchStore researchStore, config Config, members ...Member) *Service {
 	if config.PrimaryAxisWeight <= 0 {
 		config.PrimaryAxisWeight = 2
 	}
@@ -334,6 +417,9 @@ func (s *Service) runPortfolioSession(ctx context.Context, triggerKind string, p
 
 	decision, err := s.deliberateSession(ctx, session.ID, "portfolio_review", scopeKind, nil, triggerKind, policy, nil, threads)
 	if err != nil {
+		if retryErr := s.recordRetryState(ctx, session.ID, "portfolio_review", scopeKind, nil, err); retryErr != nil {
+			return session, sessionDecision{}, false, fmt.Errorf("%w; failed to persist strategic retry state: %v", err, retryErr)
+		}
 		return session, sessionDecision{}, false, err
 	}
 	if err := s.research.UpdateStrategicCouncilSession(ctx, research.UpdateStrategicCouncilSessionParams{
@@ -393,6 +479,9 @@ func (s *Service) runThreadSession(ctx context.Context, triggerKind string, poli
 
 	decision, err := s.deliberateSession(ctx, session.ID, "thread_review", "thread", &scopeRef, triggerKind, policy, &candidate, portfolioThreads)
 	if err != nil {
+		if retryErr := s.recordRetryState(ctx, session.ID, "thread_review", "thread", &scopeRef, err); retryErr != nil {
+			return session, sessionDecision{}, false, fmt.Errorf("%w; failed to persist strategic retry state: %v", err, retryErr)
+		}
 		return session, sessionDecision{}, false, err
 	}
 	s.applyTasteRollup(candidate, &decision)
@@ -487,60 +576,32 @@ func (s *Service) deliberateSession(ctx context.Context, sessionID, sessionKind,
 }
 
 func (s *Service) collectVotes(ctx context.Context, sessionID, sessionKind, scopeKind string, scopeRef *string, round int, workingContext string, threadSnapshotJSON, portfolioSnapshotJSON, policyJSON, recentSignalsJSON json.RawMessage, priorSummary string, priorVotes []memberVote) ([]memberVote, error) {
+	builds := s.collectVoteBuilds(ctx, sessionKind, scopeKind, scopeRef, round, workingContext, threadSnapshotJSON, portfolioSnapshotJSON, policyJSON, recentSignalsJSON, priorSummary, priorVotes)
 	votes := make([]memberVote, 0, len(s.members))
-	for _, member := range s.members {
-		result, err := member.Analyzer.ReviewStrategicCouncil(ctx, providers.StrategicCouncilRequest{
-			SessionKind:           sessionKind,
-			ScopeKind:             scopeKind,
-			ScopeRef:              deref(scopeRef),
-			SeatRole:              member.Role,
-			PrimaryAxis:           member.PrimaryAxis,
-			DeliberationStage:     fmt.Sprintf("strategic_round_%d", round),
-			CouncilRound:          round,
-			ThreadSnapshotJSON:    threadSnapshotJSON,
-			PortfolioSnapshotJSON: portfolioSnapshotJSON,
-			AllocationPolicyJSON:  policyJSON,
-			RecentSignalsJSON:     recentSignalsJSON,
-			WorkingContext:        workingContext,
-			PriorSessionSummary:   priorSummary,
-			PriorVotes:            toStrategicVoteContexts(priorVotes),
-		})
+	successes := make([]strategicRoundSeatSuccess, 0, len(builds))
+	failures := make([]strategicRoundSeatFailure, 0)
+	for _, result := range builds {
+		if result.err != nil {
+			failures = append(failures, strategicRoundSeatFailure{
+				Role:     result.role,
+				Provider: result.provider,
+				Error:    result.err.Error(),
+			})
+			continue
+		}
+
+		llmRunID, err := llmtrace.Persist(ctx, s.research, strategicPromptVersionParams(), result.build.call)
 		if err != nil {
-			return nil, err
+			failures = append(failures, strategicRoundSeatFailure{
+				Role:     result.role,
+				Provider: result.provider,
+				Error:    fmt.Sprintf("persist strategic llm trace: %v", err),
+			})
+			continue
 		}
-		llmRunID, err := llmtrace.Persist(ctx, s.research, strategicPromptVersionParams(), result.Call)
-		if err != nil {
-			return nil, fmt.Errorf("persist strategic llm trace: %w", err)
-		}
-		modelProvider := member.Analyzer.Name()
-		modelName := ""
-		if result.Call != nil {
-			modelProvider = firstNonEmpty(result.Call.ModelProvider, modelProvider)
-			modelName = result.Call.ModelName
-		}
-		reasoningJSON := mustJSON(result.Reasoning)
-		axisScoresJSON := mustJSON(result.AxisScores)
-		crossAxisJSON := mustJSON(result.CrossAxisTensions)
-		actionProposalJSON := mustJSON(result.ProposedActions)
-		vote := memberVote{
-			SeatRole:              member.Role,
-			ModelProvider:         modelProvider,
-			ModelName:             modelName,
-			PrimaryAxis:           member.PrimaryAxis,
-			Recommendation:        strings.ToLower(strings.TrimSpace(result.Recommendation)),
-			Confidence:            result.Confidence,
-			HardVeto:              result.HardVeto,
-			Summary:               result.Summary,
-			AxisScores:            cloneFloatMap(result.AxisScores),
-			CrossAxisTensions:     append([]string(nil), result.CrossAxisTensions...),
-			ProposedActions:       result.ProposedActions,
-			ReasoningJSON:         reasoningJSON,
-			AxisScoresJSON:        axisScoresJSON,
-			CrossAxisTensionsJSON: crossAxisJSON,
-			ActionProposalJSON:    actionProposalJSON,
-			LLMRunID:              llmRunID,
-			Round:                 round,
-		}
+
+		vote := result.build.vote
+		vote.LLMRunID = llmRunID
 		if err := s.research.UpsertStrategicCouncilVote(ctx, research.UpsertStrategicCouncilVoteParams{
 			SessionID:             sessionID,
 			Round:                 round,
@@ -557,11 +618,110 @@ func (s *Service) collectVotes(ctx context.Context, sessionID, sessionKind, scop
 			ActionProposalJSON:    vote.ActionProposalJSON,
 			LLMRunID:              vote.LLMRunID,
 		}); err != nil {
-			return nil, err
+			failures = append(failures, strategicRoundSeatFailure{
+				Role:     result.role,
+				Provider: result.provider,
+				Error:    fmt.Sprintf("upsert strategic council vote: %v", err),
+			})
+			continue
 		}
 		votes = append(votes, vote)
+		successes = append(successes, strategicRoundSeatSuccess{
+			Role:     vote.SeatRole,
+			Provider: vote.ModelProvider,
+		})
 	}
+
+	if len(failures) > 0 {
+		return votes, &strategicRoundError{
+			round:     round,
+			successes: successes,
+			failures:  failures,
+		}
+	}
+
 	return votes, nil
+}
+
+func (s *Service) collectVoteBuilds(ctx context.Context, sessionKind, scopeKind string, scopeRef *string, round int, workingContext string, threadSnapshotJSON, portfolioSnapshotJSON, policyJSON, recentSignalsJSON json.RawMessage, priorSummary string, priorVotes []memberVote) []strategicVoteBuildResult {
+	results := make([]strategicVoteBuildResult, len(s.members))
+	var wg sync.WaitGroup
+	for index, member := range s.members {
+		wg.Add(1)
+		go func(index int, member Member) {
+			defer wg.Done()
+			build, err := s.reviewStrategicVote(ctx, member, sessionKind, scopeKind, scopeRef, round, workingContext, threadSnapshotJSON, portfolioSnapshotJSON, policyJSON, recentSignalsJSON, priorSummary, priorVotes)
+			provider := ""
+			if member.Analyzer != nil {
+				provider = member.Analyzer.Name()
+			}
+			results[index] = strategicVoteBuildResult{
+				index:    index,
+				role:     member.Role,
+				provider: provider,
+				build:    build,
+				err:      err,
+			}
+		}(index, member)
+	}
+	wg.Wait()
+	return results
+}
+
+func (s *Service) reviewStrategicVote(ctx context.Context, member Member, sessionKind, scopeKind string, scopeRef *string, round int, workingContext string, threadSnapshotJSON, portfolioSnapshotJSON, policyJSON, recentSignalsJSON json.RawMessage, priorSummary string, priorVotes []memberVote) (strategicVoteBuild, error) {
+	if member.Analyzer == nil {
+		return strategicVoteBuild{}, fmt.Errorf("member %s analyzer not configured", member.Role)
+	}
+	result, err := member.Analyzer.ReviewStrategicCouncil(ctx, providers.StrategicCouncilRequest{
+		SessionKind:           sessionKind,
+		ScopeKind:             scopeKind,
+		ScopeRef:              deref(scopeRef),
+		SeatRole:              member.Role,
+		PrimaryAxis:           member.PrimaryAxis,
+		DeliberationStage:     fmt.Sprintf("strategic_round_%d", round),
+		CouncilRound:          round,
+		ThreadSnapshotJSON:    threadSnapshotJSON,
+		PortfolioSnapshotJSON: portfolioSnapshotJSON,
+		AllocationPolicyJSON:  policyJSON,
+		RecentSignalsJSON:     recentSignalsJSON,
+		WorkingContext:        workingContext,
+		PriorSessionSummary:   priorSummary,
+		PriorVotes:            toStrategicVoteContexts(priorVotes),
+	})
+	if err != nil {
+		return strategicVoteBuild{}, err
+	}
+	modelProvider := member.Analyzer.Name()
+	modelName := ""
+	if result.Call != nil {
+		modelProvider = firstNonEmpty(result.Call.ModelProvider, modelProvider)
+		modelName = result.Call.ModelName
+	}
+	reasoningJSON := mustJSON(result.Reasoning)
+	axisScoresJSON := mustJSON(result.AxisScores)
+	crossAxisJSON := mustJSON(result.CrossAxisTensions)
+	actionProposalJSON := mustJSON(result.ProposedActions)
+	return strategicVoteBuild{
+		vote: memberVote{
+			SeatRole:              member.Role,
+			ModelProvider:         modelProvider,
+			ModelName:             modelName,
+			PrimaryAxis:           member.PrimaryAxis,
+			Recommendation:        strings.ToLower(strings.TrimSpace(result.Recommendation)),
+			Confidence:            result.Confidence,
+			HardVeto:              result.HardVeto,
+			Summary:               result.Summary,
+			AxisScores:            cloneFloatMap(result.AxisScores),
+			CrossAxisTensions:     append([]string(nil), result.CrossAxisTensions...),
+			ProposedActions:       result.ProposedActions,
+			ReasoningJSON:         reasoningJSON,
+			AxisScoresJSON:        axisScoresJSON,
+			CrossAxisTensionsJSON: crossAxisJSON,
+			ActionProposalJSON:    actionProposalJSON,
+			Round:                 round,
+		},
+		call: result.Call,
+	}, nil
 }
 
 func (s *Service) secondRoundTriggers(votes []memberVote) ([]string, map[string]float64) {
@@ -597,7 +757,8 @@ func (s *Service) resolveDecision(roundOne []memberVote, roundTwo []memberVote, 
 	for _, vote := range activeVotes {
 		counts[vote.Recommendation]++
 		totalScore += weightedVoteScore(vote, s.config.PrimaryAxisWeight)
-		totalConfidence += vote.Confidence
+		// Normalize: LLM-emitted confidence may be 0..1 or 0..100.
+		totalConfidence += confidencepkg.Normalize(vote.Confidence)
 		if summary := strings.TrimSpace(vote.Summary); summary != "" {
 			summaries = append(summaries, fmt.Sprintf("%s: %s", vote.SeatRole, summary))
 		}
@@ -930,6 +1091,52 @@ func (s *Service) blockConfiguration(ctx context.Context, sessionID, sessionKind
 		return err
 	}
 	return s.insertDiscoveryEntry(ctx, scopeRef, nil, "warning", "Strategic council blocked by configuration", message, evidence)
+}
+
+func (s *Service) recordRetryState(ctx context.Context, sessionID, sessionKind, scopeKind string, scopeRef *string, cause error) error {
+	evidence := map[string]any{
+		"session_kind":   sessionKind,
+		"scope_kind":     scopeKind,
+		"scope_ref":      deref(scopeRef),
+		"retry_required": true,
+		"retry_error":    cause.Error(),
+	}
+	if provider, ok := cause.(interface{ RetryEvidence() map[string]any }); ok {
+		for key, value := range provider.RetryEvidence() {
+			evidence[key] = value
+		}
+	}
+
+	return s.research.UpdateStrategicCouncilSession(ctx, research.UpdateStrategicCouncilSessionParams{
+		ID:                     sessionID,
+		Status:                 "under_review",
+		Summary:                retrySummary(cause),
+		EvidenceJSON:           mustJSON(evidence),
+		CurrentRound:           retryRound(cause),
+		FinalRecommendation:    "",
+		ResolvedBy:             "",
+		AutoAppliedActionsJSON: mustJSON(map[string]any{}),
+		HumanGateActionsJSON:   mustJSON(map[string]any{}),
+		Finished:               false,
+	})
+}
+
+func retrySummary(cause error) string {
+	if provider, ok := cause.(interface{ RetrySummary() string }); ok {
+		if summary := strings.TrimSpace(provider.RetrySummary()); summary != "" {
+			return summary
+		}
+	}
+	return "Strategic council retry required."
+}
+
+func retryRound(cause error) int {
+	if provider, ok := cause.(interface{ RetryRound() int }); ok {
+		if round := provider.RetryRound(); round > 0 {
+			return round
+		}
+	}
+	return 1
 }
 
 func (s *Service) insertDiscoveryEntry(ctx context.Context, threadID, proposalID *string, entryType, title, body string, payload map[string]any) error {

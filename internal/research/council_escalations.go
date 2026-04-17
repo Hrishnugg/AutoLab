@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/Hrishnugg/AutoLab/internal/live"
 )
 
 type UpsertCouncilEscalationParams struct {
@@ -92,6 +94,7 @@ func (s *Store) UpsertCouncilEscalation(ctx context.Context, params UpsertCounci
 		return fmt.Errorf("upsert council escalation: %w", err)
 	}
 
+	s.publishLiveUpdate("council_escalation_updated", []string{live.TopicCouncil, live.TopicProposals, live.TopicControlPlane}, live.Ref{Kind: live.RefProposal, ID: strings.TrimSpace(params.ProposalID)})
 	return nil
 }
 
@@ -167,8 +170,8 @@ func (s *Store) ResolveCouncilEscalationByHuman(ctx context.Context, params Reso
 		params.ResolvedBy = "human"
 	}
 
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		var proposalID string
+	var proposalID string
+	if err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `
 			SELECT proposal_id::text
 			FROM council_escalations
@@ -226,5 +229,12 @@ func (s *Store) ResolveCouncilEscalationByHuman(ctx context.Context, params Reso
 		}
 
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+
+	if strings.TrimSpace(proposalID) != "" {
+		s.publishLiveUpdate("council_escalation_resolved", []string{live.TopicCouncil, live.TopicProposals, live.TopicControlPlane}, live.Ref{Kind: live.RefProposal, ID: strings.TrimSpace(proposalID)})
+	}
+	return nil
 }

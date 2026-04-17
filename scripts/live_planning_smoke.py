@@ -63,6 +63,21 @@ class APIClient:
         except urlerror.URLError as exc:
             raise RuntimeError(f"request failed for {method.upper()} {path}: {exc}") from exc
 
+    def call_bytes(self, method: str, path: str) -> tuple[int, bytes]:
+        url = f"{self.base_url}{path}"
+        req = request.Request(url=url, method=method.upper(), headers={"Accept": "*/*"})
+        try:
+            with request.urlopen(req, timeout=self.timeout_seconds) as response:
+                if self.verbose:
+                    print(f"[HTTP {response.status}] {method.upper()} {path}")
+                return response.status, response.read()
+        except urlerror.HTTPError as exc:
+            if self.verbose:
+                print(f"[HTTP {exc.code}] {method.upper()} {path}")
+            return exc.code, exc.read()
+        except urlerror.URLError as exc:
+            raise RuntimeError(f"request failed for {method.upper()} {path}: {exc}") from exc
+
     @staticmethod
     def _decode_json(raw: str) -> dict[str, Any]:
         if not raw.strip():
@@ -130,6 +145,21 @@ def run_async_admin_job(
         return poll_job(client, job_id, timeout_seconds, poll_interval_seconds)
 
     return "ok", "completed without async job handle"
+
+
+def poll_job_from_payload(
+    client: APIClient,
+    payload: dict[str, Any],
+    timeout_seconds: int,
+    poll_interval_seconds: float,
+) -> tuple[str, str]:
+    job = payload.get("job")
+    if not isinstance(job, dict):
+        return "ok", "completed without async job handle"
+    job_id = str(job.get("id", "")).strip()
+    if not job_id:
+        return "fail", "missing async job id"
+    return poll_job(client, job_id, timeout_seconds, poll_interval_seconds)
 
 
 def list_items(client: APIClient, path: str, limit: int = 50) -> tuple[str, list[dict[str, Any]], str]:
@@ -398,6 +428,240 @@ def main() -> int:
             )
         else:
             steps.append(Step("manifest.current", "SKIP", "no published manifest yet"))
+
+    overview_status, overview_payload = client.call("GET", "/api/v1/control-plane/overview")
+    if overview_status == 501:
+        steps.append(Step("operator.overview", "SKIP", "endpoint not implemented"))
+    elif overview_status != 200:
+        steps.append(
+            Step("operator.overview", "FAIL", f"HTTP {overview_status} ({overview_payload.get('error', 'unknown_error')})")
+        )
+    else:
+        overview = overview_payload.get("overview")
+        if isinstance(overview, dict):
+            experiments = overview.get("experiments") or {}
+            active_runs = experiments.get("active_runs", "?") if isinstance(experiments, dict) else "?"
+            steps.append(Step("operator.overview", "OK", f"active_runs={active_runs}"))
+        else:
+            steps.append(Step("operator.overview", "FAIL", "missing overview object"))
+
+    jobs_status, jobs_items, jobs_detail = list_items(client, "/api/v1/jobs", limit=25)
+    if jobs_status == "ok":
+        steps.append(Step("operator.jobs", "OK", jobs_detail))
+    elif jobs_status == "skip":
+        steps.append(Step("operator.jobs", "SKIP", jobs_detail))
+    else:
+        steps.append(Step("operator.jobs", "FAIL", jobs_detail))
+
+    prompt_versions_status, prompt_versions, prompt_versions_detail = list_items(
+        client, "/api/v1/prompt-versions", limit=25
+    )
+    if prompt_versions_status == "ok":
+        steps.append(Step("operator.prompt-versions", "OK", prompt_versions_detail))
+    elif prompt_versions_status == "skip":
+        steps.append(Step("operator.prompt-versions", "SKIP", prompt_versions_detail))
+    else:
+        steps.append(Step("operator.prompt-versions", "FAIL", prompt_versions_detail))
+
+    llm_runs_status, llm_runs, llm_runs_detail = list_items(client, "/api/v1/llm-runs", limit=25)
+    if llm_runs_status == "ok":
+        steps.append(Step("operator.llm-runs", "OK", llm_runs_detail))
+        if llm_runs:
+            llm_run_id = str(llm_runs[0].get("id", "")).strip()
+            if llm_run_id:
+                llm_detail_status, llm_detail_payload = client.call("GET", f"/api/v1/llm-runs/{llm_run_id}")
+                if llm_detail_status == 200:
+                    steps.append(Step("operator.llm-run-detail", "OK", f"id={llm_run_id}"))
+                elif llm_detail_status == 501:
+                    steps.append(Step("operator.llm-run-detail", "SKIP", "endpoint not implemented"))
+                else:
+                    steps.append(
+                        Step(
+                            "operator.llm-run-detail",
+                            "FAIL",
+                            f"HTTP {llm_detail_status} ({llm_detail_payload.get('error', 'unknown_error')})",
+                        )
+                    )
+    elif llm_runs_status == "skip":
+        steps.append(Step("operator.llm-runs", "SKIP", llm_runs_detail))
+    else:
+        steps.append(Step("operator.llm-runs", "FAIL", llm_runs_detail))
+
+    artifacts_status, artifacts, artifacts_detail = list_items(client, "/api/v1/artifacts", limit=25)
+    if artifacts_status == "ok":
+        steps.append(Step("operator.artifacts", "OK", artifacts_detail))
+        if artifacts:
+            artifact_id = str(artifacts[0].get("id", "")).strip()
+            if artifact_id:
+                artifact_detail_status, artifact_detail_payload = client.call("GET", f"/api/v1/artifacts/{artifact_id}")
+                if artifact_detail_status == 200:
+                    steps.append(Step("operator.artifact-detail", "OK", f"id={artifact_id}"))
+                elif artifact_detail_status == 501:
+                    steps.append(Step("operator.artifact-detail", "SKIP", "endpoint not implemented"))
+                else:
+                    steps.append(
+                        Step(
+                            "operator.artifact-detail",
+                            "FAIL",
+                            f"HTTP {artifact_detail_status} ({artifact_detail_payload.get('error', 'unknown_error')})",
+                        )
+                    )
+
+                artifact_content_status, artifact_content_body = client.call_bytes(
+                    "GET", f"/api/v1/artifacts/{artifact_id}/content"
+                )
+                if artifact_content_status == 200 and artifact_content_body:
+                    steps.append(Step("operator.artifact-content", "OK", f"bytes={len(artifact_content_body)}"))
+                elif artifact_content_status == 501:
+                    steps.append(Step("operator.artifact-content", "SKIP", "endpoint not implemented"))
+                else:
+                    steps.append(Step("operator.artifact-content", "FAIL", f"HTTP {artifact_content_status}"))
+    elif artifacts_status == "skip":
+        steps.append(Step("operator.artifacts", "SKIP", artifacts_detail))
+    else:
+        steps.append(Step("operator.artifacts", "FAIL", artifacts_detail))
+
+    threads_status, threads, threads_detail = list_items(client, "/api/v1/threads", limit=10)
+    if threads_status == "ok" and threads:
+        first_thread = threads[0]
+        thread_id = str(first_thread.get("id", "")).strip()
+        allocation = first_thread.get("allocation") if isinstance(first_thread, dict) else None
+        if thread_id and isinstance(allocation, dict):
+            override_status, override_payload = client.call(
+                "PUT",
+                f"/api/v1/admin/allocations/threads/{thread_id}/override",
+                {
+                    "portfolio_tier": allocation.get("portfolio_tier", "core"),
+                    "queue_priority": int(allocation.get("queue_priority", 50) or 50) + 1,
+                    "dispatch_policy": "hold",
+                    "target_budget_cents": int(allocation.get("target_budget_cents", 0) or 0),
+                    "max_parallel_experiments": int(allocation.get("max_parallel_experiments", 1) or 1),
+                    "rationale": "live smoke operator override",
+                    "updated_by": args.approve_by,
+                },
+            )
+            if override_status in {200, 202}:
+                steps.append(Step("operator.thread-override", "OK", f"thread_id={thread_id}"))
+                clear_status, clear_payload = client.call(
+                    "DELETE", f"/api/v1/admin/allocations/threads/{thread_id}/override"
+                )
+                if clear_status in {200, 202}:
+                    steps.append(Step("operator.thread-override-clear", "OK", f"thread_id={thread_id}"))
+                elif clear_status == 501:
+                    steps.append(Step("operator.thread-override-clear", "SKIP", "endpoint not implemented"))
+                else:
+                    steps.append(
+                        Step(
+                            "operator.thread-override-clear",
+                            "FAIL",
+                            f"HTTP {clear_status} ({clear_payload.get('error', 'unknown_error')})",
+                        )
+                    )
+
+                replan_status, replan_payload = client.call("POST", f"/api/v1/admin/threads/{thread_id}/replan")
+                if replan_status in {200, 202}:
+                    job_status, job_detail = poll_job_from_payload(
+                        client, replan_payload, args.job_timeout_seconds, args.poll_interval_seconds
+                    )
+                    if job_status == "ok":
+                        steps.append(Step("operator.thread-replan", "OK", job_detail))
+                    elif job_status == "skip":
+                        steps.append(Step("operator.thread-replan", "SKIP", job_detail))
+                    else:
+                        steps.append(Step("operator.thread-replan", "FAIL", job_detail))
+                elif replan_status == 501:
+                    steps.append(Step("operator.thread-replan", "SKIP", "endpoint not implemented"))
+                else:
+                    steps.append(
+                        Step(
+                            "operator.thread-replan",
+                            "FAIL",
+                            f"HTTP {replan_status} ({replan_payload.get('error', 'unknown_error')})",
+                        )
+                    )
+        else:
+            steps.append(Step("operator.thread-controls", "SKIP", "thread list missing id or allocation"))
+    elif threads_status == "ok":
+        steps.append(Step("operator.thread-controls", "SKIP", "no threads available"))
+    elif threads_status == "skip":
+        steps.append(Step("operator.thread-controls", "SKIP", threads_detail))
+    else:
+        steps.append(Step("operator.thread-controls", "FAIL", threads_detail))
+
+    experiments_status, experiments, experiments_detail = list_items(client, "/api/v1/experiments", limit=10)
+    if experiments_status == "ok" and experiments:
+        first_experiment = experiments[0]
+        experiment_id = str(first_experiment.get("id", "")).strip()
+        if experiment_id:
+            rerun_status, rerun_payload = client.call("POST", f"/api/v1/experiments/{experiment_id}/rerun")
+            if rerun_status in {200, 202}:
+                steps.append(Step("operator.experiment-rerun", "OK", f"experiment_id={experiment_id}"))
+                pause_status, pause_payload = client.call("POST", f"/api/v1/experiments/{experiment_id}/pause")
+                if pause_status in {200, 202}:
+                    steps.append(Step("operator.experiment-pause", "OK", f"experiment_id={experiment_id}"))
+                elif pause_status == 409:
+                    steps.append(
+                        Step(
+                            "operator.experiment-pause",
+                            "SKIP",
+                            pause_payload.get("error", "pause_conflict"),
+                        )
+                    )
+                elif pause_status == 501:
+                    steps.append(Step("operator.experiment-pause", "SKIP", "endpoint not implemented"))
+                else:
+                    steps.append(
+                        Step(
+                            "operator.experiment-pause",
+                            "FAIL",
+                            f"HTTP {pause_status} ({pause_payload.get('error', 'unknown_error')})",
+                        )
+                    )
+
+                sync_status, sync_payload = client.call(
+                    "POST", "/api/v1/admin/engineer/sync", {"limit": args.planning_limit}
+                )
+                if sync_status in {200, 202}:
+                    processed = int(sync_payload.get("processed", 0) or 0)
+                    steps.append(Step("operator.experiment-sync", "OK", f"processed={processed}"))
+                elif sync_status == 501:
+                    steps.append(Step("operator.experiment-sync", "SKIP", "endpoint not implemented"))
+                else:
+                    steps.append(
+                        Step(
+                            "operator.experiment-sync",
+                            "FAIL",
+                            f"HTTP {sync_status} ({sync_payload.get('error', 'unknown_error')})",
+                        )
+                    )
+            elif rerun_status == 409:
+                steps.append(Step("operator.experiment-rerun", "SKIP", rerun_payload.get("error", "conflict")))
+            elif rerun_status == 501:
+                steps.append(Step("operator.experiment-rerun", "SKIP", "endpoint not implemented"))
+            else:
+                steps.append(
+                    Step(
+                        "operator.experiment-rerun",
+                        "FAIL",
+                        f"HTTP {rerun_status} ({rerun_payload.get('error', 'unknown_error')})",
+                    )
+                )
+        else:
+            steps.append(Step("operator.experiment-controls", "SKIP", "experiment list missing id"))
+    elif experiments_status == "ok":
+        steps.append(Step("operator.experiment-controls", "SKIP", "no experiments available"))
+    elif experiments_status == "skip":
+        steps.append(Step("operator.experiment-controls", "SKIP", experiments_detail))
+    else:
+        steps.append(Step("operator.experiment-controls", "FAIL", experiments_detail))
+
+    audit_status, audit_items, audit_detail = list_items(client, "/api/v1/audit-events", limit=25)
+    if audit_status == "ok":
+        steps.append(Step("operator.audit-events", "OK", f"{audit_detail}"))
+    elif audit_status == "skip":
+        steps.append(Step("operator.audit-events", "SKIP", audit_detail))
+    else:
+        steps.append(Step("operator.audit-events", "FAIL", audit_detail))
 
     return summarize(steps)
 

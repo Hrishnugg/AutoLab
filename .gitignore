@@ -9,3 +9,17 @@ dist/
 coverage.out
 __pycache__/
 *.pyc
+
+# Agent/preview artifacts
+.claude/
+.playwright-mcp/
+
+# Stray root install (repo root has no package.json)
+/node_modules/
+
+# Verification screenshots dumped at repo root
+/*.png
+
+# Frontend
+web/node_modules/
+web/dist/
