@@ -68,7 +68,6 @@ type ResearchItemObservation struct {
 	MetadataJSON     json.RawMessage `json:"metadata"`
 }
 
-
 type UpsertResearchObservationParams struct {
 	Source           string
 	ExternalID       string

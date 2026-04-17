@@ -68,13 +68,11 @@ type ListScoutCandidatesParams struct {
 	TopicShard string
 }
 
-
 type ListScoutFindingsParams struct {
 	Limit      int
 	Source     string
 	TopicShard string
 }
-
 
 type UpsertScoutFindingParams struct {
 	ResearchItemID string
