@@ -1,9 +1,10 @@
 import { Link, useParams } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
-import { fetchApi } from '@/lib/api-client';
+import { fetchApiParsed } from '@/lib/api-client';
 import { LiveBadge } from '@/components/ui/live-badge';
 import { formatRelativeTime } from '@/lib/format';
 import { useLiveSubscription } from '@/lib/live-updates';
+import { ManifestDetailSchema } from '@/lib/schemas/manifests';
 import type { ManifestRecord } from '@/types/manifest';
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -199,7 +200,10 @@ export function ManifestDetailPage() {
 
   const { data, isLoading, isError } = useQuery({
     queryKey: ['manifests', 'detail', manifestId],
-    queryFn: () => fetchApi<{ manifest: ManifestRecord }>(`/api/v1/manifests/${manifestId}`),
+    queryFn: async () => {
+      const parsed = await fetchApiParsed(`/api/v1/manifests/${manifestId}`, undefined, ManifestDetailSchema);
+      return parsed as unknown as { manifest: ManifestRecord };
+    },
   });
 
   const manifest = data?.manifest;

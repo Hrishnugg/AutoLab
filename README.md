@@ -12,12 +12,27 @@ The current repo contains:
 
 ## Quick start
 
-1. Copy `.env.example` to `.env` or export the same variables.
+1. Copy `.env.example` to `.env`. Set `OPERATOR_ADMIN_TOKEN` (see [Admin token](#admin-token) below).
 2. Start Postgres with `make db-up`.
 3. Open Adminer at `http://localhost:8082` if you want a DB UI.
-4. Run the first migration with `make migrate`.
-5. Start the app with `make run`.
-   This loads `.env` safely even when values contain spaces; explicitly exported shell vars still win over `.env`.
+4. Apply migrations with `make migrate`.
+5. Optionally populate dev fixtures with `make seed` so every operator screen has data.
+6. Start the backend with `make run` (loads `.env` safely even when values contain spaces).
+7. In another terminal, `cd web && npm install && npm run dev` to serve the operator UI on :5173. Copy the same token value into `web/.env.local` as `VITE_OPERATOR_TOKEN=<token>` so the frontend can call admin routes.
+
+Preview-controlled alternative: all four services (`postgres`, `adminer`, `backend`, `frontend`) are declared in `.claude/launch.json` and can be started via the Claude Preview MCP.
+
+### Admin token
+
+`POST`/`PUT`/`DELETE` to `/api/v1/admin/*` (plus `/experiments/{id}/{cancel,pause,rerun}`) require an `X-Operator-Token: <token>` header. The backend reads `OPERATOR_ADMIN_TOKEN`; the frontend reads `VITE_OPERATOR_TOKEN` (same value, different variable name). If the backend starts without a token set, admin routes fail closed with `503 admin_token_not_configured`.
+
+Generate a dev token with:
+```bash
+TOKEN=$(openssl rand -hex 16)
+echo "OPERATOR_ADMIN_TOKEN=$TOKEN" >> .env
+echo "VITE_OPERATOR_TOKEN=$TOKEN" > web/.env.local
+```
+Rotate by regenerating and updating both files; restart the backend and frontend to pick up the change.
 
 ### Background Discovery
 
@@ -248,6 +263,10 @@ The local Compose stack includes Adminer for database inspection.
 - `POST /api/v1/admin/memory/embed`
 - `POST /api/v1/admin/proposals/{id}/approve`
 - `POST /api/v1/admin/research-items/{id}/hydrate-full-text`
+- `GET  /api/v1/admin/live-stats` — broker observability (no token)
+- `POST /api/v1/client-errors` — frontend ErrorBoundary telemetry sink (no token)
+
+All `/api/v1/admin/*` writes and the `experiments/{id}/{cancel,pause,rerun}` routes require `X-Operator-Token`; reads are open. Error responses use the envelope `{code, message, error, details?}` — see [internal/api/errors.go](internal/api/errors.go) for the list of codes.
 
 The list endpoints are wired to Postgres. Use `POST /api/v1/admin/ingest/arxiv` to populate the research inbox from arXiv, then `POST /api/v1/admin/research-items/{id}/hydrate-full-text` to fetch and extract a paper PDF for a promising item. That hydration path now stores both:
 

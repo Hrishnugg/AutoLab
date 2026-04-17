@@ -28,7 +28,7 @@ export const ThreadDetailSchema = z.object({
       title: z.string(),
       status: z.string(),
       revision_number: z.number(),
-    }).nullable().optional(),
+    }).passthrough().nullable().optional(),
     latest_experiment: z.record(z.string(), z.unknown()).nullable().optional(),
     latest_report: z.object({
       id: z.string(),
@@ -36,7 +36,7 @@ export const ThreadDetailSchema = z.object({
       summary: z.string(),
       status: z.string(),
       created_at: z.string(),
-    }).nullable().optional(),
+    }).passthrough().nullable().optional(),
     active_program: z.record(z.string(), z.unknown()).nullable().optional(),
     backlog_status_counts: z.record(z.string(), z.number()).optional(),
     program_revision_count: z.number().optional(),

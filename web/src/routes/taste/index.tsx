@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { fetchApi } from '@/lib/api-client';
+import { fetchApi, fetchApiParsed } from '@/lib/api-client';
+import { TasteDiagnosticsSchema } from '@/lib/schemas/taste';
 import { formatRelativeTime } from '@/lib/format';
 import { useLiveSubscription } from '@/lib/live-updates';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -108,7 +109,10 @@ export function TasteAnalyticsPage() {
   });
   const { data: diagnosticsData } = useQuery({
     queryKey: ['taste', 'diagnostics'],
-    queryFn: () => fetchApi<TasteDiagnostics>('/api/v1/taste/diagnostics'),
+    queryFn: async () => {
+      const parsed = await fetchApiParsed('/api/v1/taste/diagnostics', undefined, TasteDiagnosticsSchema);
+      return parsed as unknown as TasteDiagnostics;
+    },
   });
 
   const { data: backtestsData } = useQuery({

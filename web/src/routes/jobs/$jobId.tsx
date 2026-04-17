@@ -1,10 +1,11 @@
 import { Link, useParams } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
-import { fetchApi } from '@/lib/api-client';
+import { fetchApiParsed } from '@/lib/api-client';
 import { queryKeys } from '@/lib/query-keys';
 import { LiveBadge } from '@/components/ui/live-badge';
 import { formatDuration, truncateId } from '@/lib/format';
 import { useLiveSubscription } from '@/lib/live-updates';
+import { JobDetailSchema } from '@/lib/schemas/jobs';
 import { getWorkflowLabel, STATUS_BG } from './jobs-constants';
 import type { WorkflowRunOperatorRecord } from '@/types/jobs';
 
@@ -154,8 +155,10 @@ export function JobDetailPage() {
 
   const { data, isLoading, isError } = useQuery({
     queryKey: queryKeys.jobs.detail(jobId),
-    queryFn: () =>
-      fetchApi<{ job: WorkflowRunOperatorRecord }>(`/api/v1/jobs/${jobId}`),
+    queryFn: async () => {
+      const parsed = await fetchApiParsed(`/api/v1/jobs/${jobId}`, undefined, JobDetailSchema);
+      return parsed as unknown as { job: WorkflowRunOperatorRecord };
+    },
   });
   useLiveSubscription({
     topics: ['jobs', 'experiments', 'artifacts', 'llm', 'audit'],

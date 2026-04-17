@@ -1,37 +1,33 @@
 import { z } from 'zod';
 
-const SourceItemSchema = z.object({
-  source: z.string().optional(),
-  title: z.string().optional(),
-  id: z.string().optional(),
-}).passthrough();
+// The proposal detail endpoint wraps everything under two `proposal` levels:
+// the outer envelope key and the inner record. Keep the schema permissive
+// (.passthrough()) so extra fields from the server round-trip; only guard
+// the handful of keys the page actually reads.
 
-const HypothesisSchema = z.object({
-  statement: z.string().optional(),
-  baseline_claim: z.string().optional(),
-  extension_claim: z.string().optional(),
-}).passthrough();
-
-const RiskSchema = z.object({
-  confidence: z.number().optional(),
+const ProposalRecordSchema = z.object({
+  id: z.string(),
+  thread_id: z.string(),
+  source_research_item_id: z.string().nullable().optional(),
+  title: z.string(),
   summary: z.string().optional(),
-  mitigations: z.array(z.string()).optional(),
+  hypothesis: z.string().optional(),
+  status: z.string(),
+  revision_number: z.number(),
+  revision_reason: z.string().optional(),
+  execution_plan: z.record(z.string(), z.unknown()).optional(),
+  evaluation_plan: z.record(z.string(), z.unknown()).optional(),
+  compute_estimate: z.record(z.string(), z.unknown()).optional(),
+  risk_assessment: z.record(z.string(), z.unknown()).optional(),
+  created_at: z.string(),
+  updated_at: z.string(),
 }).passthrough();
 
 export const ProposalDetailSchema = z.object({
-  id: z.string(),
-  title: z.string(),
-  status: z.string(),
-  thread_id: z.string().nullable().optional(),
+  proposal: ProposalRecordSchema,
   current_manifest_id: z.string().nullable().optional(),
-  created_at: z.string(),
-  updated_at: z.string().optional(),
-  payload: z.object({
-    hypothesis: HypothesisSchema.optional(),
-    risk: RiskSchema.optional(),
-    source_item: SourceItemSchema.optional(),
-    taste_score: z.number().optional(),
-  }).passthrough().optional(),
+  experiments: z.array(z.record(z.string(), z.unknown())).optional(),
+  latest_report: z.record(z.string(), z.unknown()).nullable().optional(),
 }).passthrough();
 
 export const ProposalDetailEnvelopeSchema = z.object({
