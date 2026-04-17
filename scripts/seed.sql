@@ -16,6 +16,7 @@ TRUNCATE
   workflow_runs,
   audit_events,
   reports,
+  artifacts,
   experiment_runs,
   experiments,
   manifests,
@@ -23,7 +24,16 @@ TRUNCATE
   proposals,
   scout_findings,
   research_items,
+  thread_allocations,
+  thread_allocation_overrides,
+  strategic_council_votes,
+  strategic_council_sessions,
+  discovery_direction_watches,
+  discovery_tasks,
+  discovery_batches,
   research_threads,
+  taste_metric_snapshots,
+  taste_score_versions,
   prompt_versions
 RESTART IDENTITY CASCADE;
 
@@ -112,11 +122,12 @@ VALUES
 INSERT INTO experiment_runs (id, experiment_id, provider_name, provider_run_id, status, cost_cents, started_at, finished_at, failure_summary, failure_class, failure_stage, retryable, recommended_operator_action)
 VALUES
   ('77777777-7777-7777-7777-000000000001', '66666666-6666-6666-6666-000000000001', 'modal',         'modal-run-001', 'succeeded', 4850, NOW()-INTERVAL '3 hours',   NOW()-INTERVAL '1 hour', '',                                  '',                  '',           FALSE, ''),
-  -- Run 002 is seeded as 'succeeded' (not 'running') so engineer.Sync doesn't
-  -- pick it up against the mock modal provider which has no sandbox for the
-  -- fake 'modal-run-002' ID. To stress-test sync against real compute, set
-  -- status back to 'running' and stand up a matching modal sandbox.
-  ('77777777-7777-7777-7777-000000000002', '66666666-6666-6666-6666-000000000002', 'modal',         'modal-run-002', 'succeeded', 3200, NOW()-INTERVAL '30 minutes',NOW()-INTERVAL '5 minutes','',                                  '',                  '',           FALSE, ''),
+  -- Run 002 stays in 'running' state with a fake modal sandbox id. The first
+  -- engineer.Sync after `make seed` will see the provider return
+  -- ErrProviderRunNotFound and mark the run failed with
+  -- failure_class="provider_run_expired". This exercises the graceful
+  -- lost-sandbox path (added in round 4) rather than erroring out.
+  ('77777777-7777-7777-7777-000000000002', '66666666-6666-6666-6666-000000000002', 'modal',         'modal-run-002', 'running',   1200, NOW()-INTERVAL '30 minutes',NULL,                    '',                                  '',                  '',           FALSE, ''),
   ('77777777-7777-7777-7777-000000000003', '66666666-6666-6666-6666-000000000003', 'modal',         '',              'queued',    0,    NULL,                       NULL,                    '',                                  '',                  '',           FALSE, ''),
   ('77777777-7777-7777-7777-000000000004', '66666666-6666-6666-6666-000000000004', 'local_python',  'local-run-004', 'failed',    1950, NOW()-INTERVAL '2 hours',   NOW()-INTERVAL '90 minutes','OOM at 64-expert run',           'out_of_memory',     'execution',  TRUE,  'reduce_batch_size_and_retry');
 
@@ -171,20 +182,107 @@ VALUES
   ('workflow', 'strategic',      'strategic_session.timed_out',  'thread',     '22222222-2222-2222-2222-000000000001',  '{"duration_s": 120, "reason": "provider_timeout"}'::jsonb,                   NOW()-INTERVAL '2 hours'),
   ('workflow', 'chronicler',     'report.drafted',               'thread',     '22222222-2222-2222-2222-000000000002',  '{"report_title": "Attention routing v1 \u2014 in progress"}'::jsonb,          NOW()-INTERVAL '1 hour');
 
+-- ── taste_score_versions (for taste_metric_snapshots FK) ──────────────────
+INSERT INTO taste_score_versions (id, name, description, status)
+VALUES
+  ('aaaaaaaa-aaaa-aaaa-aaaa-000000000001', 'scout-v2', 'Seeded dev version of the scout taste model.', 'active');
+
+-- ── taste_metric_snapshots ────────────────────────────────────────────────
+INSERT INTO taste_metric_snapshots (id, version_id, metric_kind, window_label, payload)
+VALUES
+  ('bbbbbbbb-bbbb-bbbb-bbbb-000000000001', 'aaaaaaaa-aaaa-aaaa-aaaa-000000000001', 'portfolio', 'latest',
+   '{"version_id": "aaaaaaaa-aaaa-aaaa-aaaa-000000000001", "top_threads": [{"thread_id": "22222222-2222-2222-2222-000000000001", "thread_slug": "moe-scaling", "thread_title": "MoE Scaling Laws", "quality_score": 0.72, "allocation_hint": {"summary": "Keep moonshot tier; budget holding.", "suggested_portfolio_tier": "moonshot", "recommended_queue_priority": 80, "recommended_target_budget_cents": 4500}}], "summary": {"seat_calibration_mae": 0.12, "overall_quality": 0.68}}'::jsonb),
+  ('bbbbbbbb-bbbb-bbbb-bbbb-000000000002', 'aaaaaaaa-aaaa-aaaa-aaaa-000000000001', 'rollup', 'latest',
+   '{"thread_id": "22222222-2222-2222-2222-000000000001", "quality_score": 0.72, "calibration_confidence": 0.65, "outcome_momentum": 0.48, "evidence_breadth": 0.55}'::jsonb);
+
+-- ── discovery_batches (for discovery_tasks FK) ────────────────────────────
+INSERT INTO discovery_batches (id, trigger_kind, status, root_filters, summary)
+VALUES
+  ('cccccccc-cccc-cccc-cccc-000000000001', 'background', 'succeeded',
+   '{"topic_shards": ["ai_ml"], "sources": ["arxiv", "github", "huggingface"]}'::jsonb,
+   '{"items_ingested": 10, "items_triaged": 10, "items_archived": 1}'::jsonb);
+
+-- ── discovery_direction_watches ───────────────────────────────────────────
+INSERT INTO discovery_direction_watches (direction_key, topic_shard, direction_summary, status, lead_research_item_id, lead_source, strongest_recommendation, strongest_score, strongest_confidence, predicted_horizon_days, merged_count, support_sources)
+VALUES
+  ('attention-routing-moe',  'ai_ml',     'Attention-based expert routing replacing hash-based gating in MoE architectures.', 'active',       '33333333-3333-3333-3333-000000000002', 'arxiv', 'propose', 0.88, 0.82, 14, 6, '["arxiv", "github"]'::jsonb),
+  ('auxiliary-loss-scaling', 'ai_ml',     'Per-scale auxiliary loss tuning for load balancing in sparse MoE above 32 experts.', 'active',      '33333333-3333-3333-3333-000000000003', 'arxiv', 'hydrate', 0.82, 0.78, 21, 4, '["arxiv"]'::jsonb),
+  ('vision-accessibility',   'multimodal','Low-vision benchmarks for VLMs; cataract/macular simulation gaps.',                  'cooling_off', '33333333-3333-3333-3333-000000000004', 'arxiv', 'watch',  0.71, 0.68, 30, 3, '["arxiv", "huggingface"]'::jsonb);
+
+-- ── discovery_tasks ──────────────────────────────────────────────────────
+INSERT INTO discovery_tasks (id, batch_id, task_kind, status, source, topic_shard, query, target_kind, direction_key, finished_at)
+VALUES
+  ('dddddddd-dddd-dddd-dddd-000000000001', 'cccccccc-cccc-cccc-cccc-000000000001', 'source_scan',      'succeeded', 'arxiv',       'ai_ml',     'expert routing attention mechanism',     'research_item', 'attention-routing-moe',  NOW()-INTERVAL '4 minutes'),
+  ('dddddddd-dddd-dddd-dddd-000000000002', 'cccccccc-cccc-cccc-cccc-000000000001', 'corroborate',      'succeeded', 'openalex',    'ai_ml',     'load balancing auxiliary loss MoE',      'research_item', 'auxiliary-loss-scaling', NOW()-INTERVAL '6 minutes'),
+  ('dddddddd-dddd-dddd-dddd-000000000003', 'cccccccc-cccc-cccc-cccc-000000000001', 'hydrate_paper',    'succeeded', 'arxiv',       'ai_ml',     '',                                       'research_item', 'attention-routing-moe',  NOW()-INTERVAL '12 minutes'),
+  ('dddddddd-dddd-dddd-dddd-000000000004', 'cccccccc-cccc-cccc-cccc-000000000001', 'source_scan',      'failed',    'github',      'ml_systems','low vision VLM benchmark',               'research_item', 'vision-accessibility',   NOW()-INTERVAL '28 minutes'),
+  ('dddddddd-dddd-dddd-dddd-000000000005', 'cccccccc-cccc-cccc-cccc-000000000001', 'merge_candidate',  'queued',    'huggingface', 'ai_ml',     '',                                       'research_item', 'attention-routing-moe',  NULL);
+
+-- ── strategic_council_sessions ───────────────────────────────────────────
+INSERT INTO strategic_council_sessions (id, session_kind, scope_kind, scope_ref, trigger_kind, status, current_round, summary, final_recommendation, resolved_by, evidence, auto_applied_actions, human_gate_actions, finished_at)
+VALUES
+  ('eeeeeeee-eeee-eeee-eeee-000000000001', 'thread_review', 'thread', '22222222-2222-2222-2222-000000000001', 'background', 'resolved', 1,
+   'Thread shows strong progress with validated attention routing baseline. Maintaining moonshot tier.',
+   'maintain', 'strategic_council_runner',
+   '{"recommendation_counts": {"approve": 4, "revise": 1, "reject": 0}, "average_score": 0.78, "average_confidence": 0.82, "seat_providers": ["openai", "anthropic", "google", "deepseek", "moonshot"], "round_count": 1}'::jsonb,
+   '{"dispatch_policy": "eligible", "lifecycle_action": ""}'::jsonb,
+   '{"dispatch_policy": "eligible", "lifecycle_action": ""}'::jsonb,
+   NOW()-INTERVAL '2 hours');
+
+-- ── strategic_council_votes (5 seats) ────────────────────────────────────
+INSERT INTO strategic_council_votes (session_id, round, seat_role, model_provider, model_name, primary_axis, recommendation, confidence, axis_scores, reasoning)
+VALUES
+  ('eeeeeeee-eeee-eeee-eeee-000000000001', 1, 'Resource Efficiency',  'openai',    'gpt-5.4',         'resource_efficiency', 'approve', 0.88, '{"resource_efficiency": 0.82, "strategic_alignment": 0.74}'::jsonb, '{"summary": "Baseline cost profile is well within moonshot envelope."}'::jsonb),
+  ('eeeeeeee-eeee-eeee-eeee-000000000001', 1, 'Scientific Rigor',     'anthropic', 'claude-opus-4',   'scientific_rigor',    'approve', 0.82, '{"scientific_rigor": 0.80, "novelty_impact": 0.68}'::jsonb,        '{"summary": "Reproduction plan is tight; baseline is clean."}'::jsonb),
+  ('eeeeeeee-eeee-eeee-eeee-000000000001', 1, 'Strategic Alignment',  'google',    'gemini-2.5-pro',  'strategic_alignment', 'revise',  0.71, '{"strategic_alignment": 0.62, "implementation_risk": 0.55}'::jsonb,'{"summary": "Consider sharpening the extension angle before escalation."}'::jsonb),
+  ('eeeeeeee-eeee-eeee-eeee-000000000001', 1, 'Novelty Impact',       'deepseek',  'deepseek-v3',     'novelty_impact',      'approve', 0.79, '{"novelty_impact": 0.76, "scientific_rigor": 0.72}'::jsonb,        '{"summary": "Novel gating angle gives meaningful differentiation."}'::jsonb),
+  ('eeeeeeee-eeee-eeee-eeee-000000000001', 1, 'Implementation Risk',  'moonshot',  'kimi-k2',         'implementation_risk', 'approve', 0.85, '{"implementation_risk": 0.78, "resource_efficiency": 0.73}'::jsonb,'{"summary": "Execution plan is tractable on current infra."}'::jsonb);
+
+-- ── thread_allocations (auto-applied by the strategic session) ───────────
+INSERT INTO thread_allocations (thread_id, portfolio_tier, queue_priority, dispatch_policy, target_budget_cents, max_parallel_experiments, decision_source_session_id, rationale)
+VALUES
+  ('22222222-2222-2222-2222-000000000001', 'moonshot', 82, 'eligible', 4500, 3, 'eeeeeeee-eeee-eeee-eeee-000000000001', 'Moonshot tier; attention routing baseline validated.'),
+  ('22222222-2222-2222-2222-000000000002', 'core',     68, 'eligible', 3000, 2, NULL, 'Core tier; active exploration.'),
+  ('22222222-2222-2222-2222-000000000003', 'micro',    35, 'hold',     1500, 1, NULL, 'Micro tier; on hold pending accessibility suite expansion.');
+
+-- ── thread_allocation_overrides (visible `Clear` in the /council UI) ─────
+INSERT INTO thread_allocation_overrides (thread_id, portfolio_tier, queue_priority, dispatch_policy, target_budget_cents, max_parallel_experiments, rationale, created_by, updated_by)
+VALUES
+  ('22222222-2222-2222-2222-000000000001', 'moonshot', 82, 'eligible', 4500, 3, 'Operator override: push for Chinchilla repro before end of quarter.', 'operator-ui', 'operator-ui');
+
+-- ── artifacts ────────────────────────────────────────────────────────────
+INSERT INTO artifacts (owner_kind, owner_id, artifact_kind, storage_uri, content_type, checksum, size_bytes, metadata)
+VALUES
+  ('research_item',  '33333333-3333-3333-3333-000000000001', 'source_pdf',         'file://.data/artifacts/seed/chinchilla-moe.pdf',    'application/pdf',  'sha256:aa11',  1_248_000, '{"pages": 24}'::jsonb),
+  ('research_item',  '33333333-3333-3333-3333-000000000004', 'source_pdf',         'file://.data/artifacts/seed/low-vision-vlm.pdf',    'application/pdf',  'sha256:aa22',    950_000, '{"pages": 18}'::jsonb),
+  ('experiment_run', '77777777-7777-7777-7777-000000000001', 'workspace_manifest', 'file://.data/artifacts/seed/moe-run-001.json',       'application/json', 'sha256:bb11',     14_322, '{"run_id": "77777777-7777-7777-7777-000000000001"}'::jsonb),
+  ('experiment_run', '77777777-7777-7777-7777-000000000004', 'workspace_manifest', 'file://.data/artifacts/seed/vlm-run-004.json',       'application/json', 'sha256:bb22',     12_118, '{"run_id": "77777777-7777-7777-7777-000000000004"}'::jsonb),
+  ('manifest',       '44444444-4444-4444-4444-000000000001', 'manifest',           'file://.data/artifacts/seed/global-manifest-v1.md', 'text/markdown',    'sha256:cc11',     42_900, '{"scope": "global"}'::jsonb);
+
 COMMIT;
 
 \echo 'Seed complete. Counts:'
 SELECT 'research_items' AS table, COUNT(*) FROM research_items
-UNION ALL SELECT 'scout_findings',   COUNT(*) FROM scout_findings
-UNION ALL SELECT 'research_threads', COUNT(*) FROM research_threads
-UNION ALL SELECT 'proposals',        COUNT(*) FROM proposals
-UNION ALL SELECT 'proposal_reviews', COUNT(*) FROM proposal_reviews
-UNION ALL SELECT 'experiments',      COUNT(*) FROM experiments
-UNION ALL SELECT 'experiment_runs',  COUNT(*) FROM experiment_runs
-UNION ALL SELECT 'manifests',        COUNT(*) FROM manifests
-UNION ALL SELECT 'workflow_runs',    COUNT(*) FROM workflow_runs
-UNION ALL SELECT 'llm_runs',         COUNT(*) FROM llm_runs
-UNION ALL SELECT 'reports',          COUNT(*) FROM reports
-UNION ALL SELECT 'audit_events',     COUNT(*) FROM audit_events
-UNION ALL SELECT 'prompt_versions',  COUNT(*) FROM prompt_versions
+UNION ALL SELECT 'scout_findings',              COUNT(*) FROM scout_findings
+UNION ALL SELECT 'research_threads',            COUNT(*) FROM research_threads
+UNION ALL SELECT 'proposals',                   COUNT(*) FROM proposals
+UNION ALL SELECT 'proposal_reviews',            COUNT(*) FROM proposal_reviews
+UNION ALL SELECT 'experiments',                 COUNT(*) FROM experiments
+UNION ALL SELECT 'experiment_runs',             COUNT(*) FROM experiment_runs
+UNION ALL SELECT 'manifests',                   COUNT(*) FROM manifests
+UNION ALL SELECT 'workflow_runs',               COUNT(*) FROM workflow_runs
+UNION ALL SELECT 'llm_runs',                    COUNT(*) FROM llm_runs
+UNION ALL SELECT 'reports',                     COUNT(*) FROM reports
+UNION ALL SELECT 'audit_events',                COUNT(*) FROM audit_events
+UNION ALL SELECT 'prompt_versions',             COUNT(*) FROM prompt_versions
+UNION ALL SELECT 'artifacts',                   COUNT(*) FROM artifacts
+UNION ALL SELECT 'discovery_batches',           COUNT(*) FROM discovery_batches
+UNION ALL SELECT 'discovery_tasks',             COUNT(*) FROM discovery_tasks
+UNION ALL SELECT 'discovery_direction_watches', COUNT(*) FROM discovery_direction_watches
+UNION ALL SELECT 'strategic_council_sessions',  COUNT(*) FROM strategic_council_sessions
+UNION ALL SELECT 'strategic_council_votes',     COUNT(*) FROM strategic_council_votes
+UNION ALL SELECT 'thread_allocations',          COUNT(*) FROM thread_allocations
+UNION ALL SELECT 'thread_allocation_overrides', COUNT(*) FROM thread_allocation_overrides
+UNION ALL SELECT 'taste_score_versions',        COUNT(*) FROM taste_score_versions
+UNION ALL SELECT 'taste_metric_snapshots',      COUNT(*) FROM taste_metric_snapshots
 ORDER BY 1;

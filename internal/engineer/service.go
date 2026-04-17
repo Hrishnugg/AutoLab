@@ -277,6 +277,35 @@ func (s *Service) Sync(ctx context.Context, req SyncRequest) (SyncResult, error)
 
 		status, err := provider.GetRun(ctx, candidate.ProviderRunID)
 		if err != nil {
+			// Provider lost the run (sandbox GC'd, cluster forgot, seed
+			// fixture references a non-existent id, etc.). Treat as
+			// recoverable: mark the run failed with a distinctive class
+			// so operators can rerun, rather than 500-ing the whole sync.
+			if errors.Is(err, providers.ErrProviderRunNotFound) {
+				if s.logger != nil {
+					s.logger.Warn("engineer sync: provider run expired",
+						slog.String("run_id", candidate.RunID),
+						slog.String("experiment_id", candidate.ExperimentID),
+						slog.String("provider", candidate.ProviderName),
+						slog.String("provider_run_id", candidate.ProviderRunID))
+				}
+				if applyErr := s.research.ApplyExperimentRunSync(ctx, research.ApplyExperimentRunSyncParams{
+					ExperimentID:              candidate.ExperimentID,
+					RunID:                     candidate.RunID,
+					Status:                    "failed",
+					MetricsJSON:               json.RawMessage(`{}`),
+					FailureSummary:            fmt.Sprintf("provider %q lost sandbox %q", candidate.ProviderName, candidate.ProviderRunID),
+					FailureClass:              "provider_run_expired",
+					FailureStage:              "sync",
+					Retryable:                 true,
+					RecommendedOperatorAction: "rerun_or_verify",
+					ProviderMetadataJSON:      providerMetadataOrEmpty(candidate.ProviderMetadataJSON),
+				}); applyErr != nil {
+					return SyncResult{}, applyErr
+				}
+				result.Failed++
+				continue
+			}
 			return SyncResult{}, fmt.Errorf("get provider run status for %s: %w", candidate.RunID, err)
 		}
 
@@ -1408,6 +1437,13 @@ func workspacePathFromURI(uri string) string {
 
 func timePointer(value time.Time) *time.Time {
 	return &value
+}
+
+func providerMetadataOrEmpty(metadata json.RawMessage) json.RawMessage {
+	if len(metadata) == 0 {
+		return json.RawMessage(`{}`)
+	}
+	return metadata
 }
 
 func readLocalFile(path string) []byte {

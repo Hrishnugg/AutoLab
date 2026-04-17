@@ -9,6 +9,13 @@ import (
 
 var ErrPauseUnsupported = errors.New("pause unsupported")
 
+// ErrProviderRunNotFound is returned by provider GetRun implementations when
+// the referenced run identifier can no longer be resolved (sandbox GC'd,
+// cluster forgot the job, etc.). The engineer sync loop treats this as a
+// recoverable terminal signal rather than a 500: the run is marked failed
+// with failure_class="provider_run_expired" so operators can rerun.
+var ErrProviderRunNotFound = errors.New("provider run not found")
+
 type PreflightError struct {
 	Message string
 	Err     error

@@ -319,7 +319,7 @@ func (c *sdkModalClient) GetRun(_ context.Context, providerRunID string) (ModalR
 	run := c.runs[providerRunID]
 	c.mu.Unlock()
 	if run == nil {
-		return ModalRunResponse{}, fmt.Errorf("modal sandbox %q not found", providerRunID)
+		return ModalRunResponse{}, fmt.Errorf("modal sandbox %q not found: %w", providerRunID, ErrProviderRunNotFound)
 	}
 
 	metrics := readJSONMap(filepath.Join(run.request.WorkspacePath, "outputs", "metrics.json"))

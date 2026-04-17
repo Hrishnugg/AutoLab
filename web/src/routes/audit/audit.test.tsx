@@ -1,32 +1,16 @@
 import { vi, describe, it, expect, afterEach, beforeEach } from 'vitest';
 import { screen, cleanup, waitFor } from '@testing-library/react';
 
-import { makeRouterMock, renderWithQuery } from '@/test/route-harness';
+import { renderWithQuery } from '@/test/route-harness';
 import { ApiError } from '@/lib/api-client';
 
-const apiMockState: { handlers: Record<string, unknown>; error: ApiError | null } = {
-  handlers: {},
-  error: null,
-};
-
-vi.mock('@tanstack/react-router', () => makeRouterMock());
-
-vi.mock('@/lib/live-updates', () => ({
-  useLiveSubscription: () => ({ status: 'offline', lastUpdateAt: null, isVisible: true, isLive: false }),
-  useLiveStatus: () => ({ status: 'offline', lastUpdateAt: null, isVisible: true }),
-  useLiveUpdates: () => ({ status: 'offline', lastUpdateAt: null, isVisible: true, register: () => undefined, unregister: () => undefined, invalidateQueryKeys: () => undefined }),
-  LiveUpdatesProvider: ({ children }: { children: React.ReactNode }) => children,
+const { apiMockState } = vi.hoisted(() => ({
+  apiMockState: { handlers: {} as Record<string, unknown>, error: null as Error | null },
 }));
 
-vi.mock('@/lib/api-client', async () => {
-  const actual = await vi.importActual<typeof import('@/lib/api-client')>('@/lib/api-client');
-  const dispatch = async (endpoint: string) => {
-    if (apiMockState.error) throw apiMockState.error;
-    const key = Object.keys(apiMockState.handlers).find((prefix) => endpoint.startsWith(prefix));
-    return key ? apiMockState.handlers[key] : { items: [] };
-  };
-  return { ...actual, fetchApi: vi.fn(dispatch), fetchApiParsed: vi.fn(dispatch), postApi: vi.fn(dispatch), putApi: vi.fn(dispatch), deleteApi: vi.fn(dispatch) };
-});
+vi.mock('@tanstack/react-router', async () => (await import('@/test/mocks')).routerMock());
+vi.mock('@/lib/live-updates', async () => (await import('@/test/mocks')).liveUpdatesMock());
+vi.mock('@/lib/api-client', async () => (await import('@/test/mocks')).apiClientMock(apiMockState));
 
 beforeEach(() => { apiMockState.handlers = {}; apiMockState.error = null; });
 afterEach(cleanup);
@@ -42,7 +26,6 @@ describe('AuditPage', () => {
     apiMockState.error = new ApiError(500, 'internal_error', 'boom');
     const { AuditPage } = await import('./index');
     renderWithQuery(<AuditPage />);
-    // The page renders its shell; useInfiniteQuery error just keeps items empty.
     await waitFor(() => expect(screen.getByText(/Audit/)).toBeDefined());
   });
 
@@ -67,7 +50,6 @@ describe('AuditPage', () => {
     const { AuditPage } = await import('./index');
     const { container } = renderWithQuery(<AuditPage />);
     await waitFor(() => expect(screen.getByText(/allocation\.override\.applied/)).toBeDefined());
-    // WS1.1 regression guard: no raw [object Object] anywhere in the document.
     expect(container.textContent?.includes('[object Object]')).toBe(false);
   });
 });

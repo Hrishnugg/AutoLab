@@ -191,3 +191,21 @@ The backend sync-error that drove the 2026-04-16 `/jobs` `P2` defect is fully re
 2. **Extend seed** to populate `artifacts` (owner_kind mix: experiment, research_item, manifest) so `/artifacts` has representative rows.
 3. **WS4 contract tests** (pending in the round-3 plan) would have caught the proposals schema regression — this run is the clearest justification for landing them.
 4. **Round-3 WS3 zod expansion** to `threads` and `taste` pages is still open; the proposals schema fix in this run clarified the validation pattern (match the envelope nesting exactly; `.passthrough()` on the inner only).
+
+---
+
+## Round-4 Addendum (same day, after round-4 merge)
+
+The follow-ups above were addressed in round 4:
+- Seed now populates `artifacts` (5 rows), `discovery_direction_watches` (3), `discovery_tasks` (5), `strategic_council_sessions` + `strategic_council_votes` (1 + 5), `thread_allocations` (3), `thread_allocation_overrides` (1), plus `taste_score_versions` and `taste_metric_snapshots`. Every previously-empty route renders rows against `make seed`.
+- `engineer.Sync` against the seeded state is a clean no-op with one `provider_run_expired` failure recorded (the synthetic `modal-run-002` sandbox). The sentinel `providers.ErrProviderRunNotFound` replaces the bare "sandbox not found" error and the sync loop marks the run failed with `failure_class="provider_run_expired", retryable=true, recommended_operator_action="rerun_or_verify"` rather than bubbling a 500.
+- Zod migration completed for `threads/$id`, `taste`, `taste/deep-dive`, plus all four `$id` detail pages. Taste schemas rewritten to match real endpoint shapes (round-3 schemas were speculative).
+- Route-level contract tests now cover 20 of 20 operator routes (77 tests across 23 files, up from 19/3). Harness + shared mocks live in `web/src/test/`.
+- `/api/v1/control-plane/overview` cache invalidates in ≲1s after a relevant broker event instead of waiting 15s.
+
+Spot-check routes (all Pass, 0 console errors):
+- `/artifacts` — 8 rows
+- `/discovery` — direction watches for attention-routing-moe / auxiliary-loss-scaling / vision-accessibility
+- `/council` — allocation table + override + 5 seat votes (Resource Efficiency / Scientific Rigor / Strategic Alignment / Novelty Impact / Implementation Risk)
+- `/taste` — diagnostics + rollup snapshots render
+- `/threads/$id` — unchanged; schema-validated render path verified

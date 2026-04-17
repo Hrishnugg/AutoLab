@@ -560,6 +560,12 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		return postgres.Ready(ctx, db)
 	}, db, arxivSyncer, discoverySourceSyncer, discoveryMesh, fullTextHydrator, researchStore, scoutRunner, architectRunner, reviewerRunner, councilRunner, strategicRunner, engineerDispatcher, engineerSyncer, engineerReader, engineerController, chroniclerRunner, manifestRebuilder, memoryEmbedder, memorySearcher, tasteBacktester, tasteConvergenceRunner, tasteInternalConsistencyRunner, jobManager).WithArtifactStore(artifactStore).WithLiveBroker(liveBroker)
 
+	// Invalidate the overview cache the moment a relevant broker event fires;
+	// without this, the dashboard serves up to 15s-stale data after a pipeline
+	// transition even though clients already invalidated their React Query
+	// cache via the live WebSocket.
+	handler.StartOverviewCacheInvalidator(ctx, liveBroker)
+
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
 		Handler: httpserver.NewRouterWithOptions(handler, httpserver.RouterOptions{
