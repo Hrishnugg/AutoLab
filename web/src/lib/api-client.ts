@@ -73,10 +73,13 @@ async function requestApi<T>(
 
   const headers: Record<string, string> = {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  if (method !== 'GET' && isAdminEndpoint(endpoint)) {
+  // Send the admin token on every request to /admin/* (not just writes).
+  // GET /admin/tokens is auth-gated; the diagnostic GETs (/admin/live-stats,
+  // /admin/metrics) ignore the header, so a universal send is harmless.
+  if (isAdminEndpoint(endpoint)) {
     if (OPERATOR_TOKEN) {
       headers['X-Operator-Token'] = OPERATOR_TOKEN;
-    } else {
+    } else if (method !== 'GET') {
       warnIfTokenMissing();
     }
   }
