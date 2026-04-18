@@ -6,7 +6,6 @@ import { formatRelativeTime, truncateId } from '@/lib/format';
 import { useLiveSubscription } from '@/lib/live-updates';
 import { ArtifactDetailSchema } from '@/lib/schemas/artifacts';
 import { getKindPillClass, formatBytes } from './artifacts-constants';
-import type { ArtifactRecord } from '@/types/artifacts';
 
 function isPreviewableContentType(contentType: string): boolean {
   return (
@@ -30,8 +29,7 @@ export function ArtifactDetailPage() {
   const { data, isLoading, isError } = useQuery({
     queryKey: ['artifacts', 'detail', artifactId],
     queryFn: async () => {
-      const parsed = await fetchApiParsed(`/api/v1/artifacts/${artifactId}`, undefined, ArtifactDetailSchema);
-      return parsed as unknown as { artifact: ArtifactRecord };
+      return fetchApiParsed(`/api/v1/artifacts/${artifactId}`, undefined, ArtifactDetailSchema);
     },
   });
 

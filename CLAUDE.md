@@ -9,7 +9,10 @@ make run                  # go run ./cmd/lab via scripts/dev-backend.sh (loads .
 make build                # go build -o ./bin/lab ./cmd/lab
 make test                 # go test ./...
 make fmt                  # go fmt ./...
+make lint                 # go vet + gofmt diff (fails on unformatted files)
+make ci                   # full PR gate: fmt + lint + test + web-lint + web-test
 make tidy                 # go mod tidy
+make setup-dev            # bootstrap .env + web/.env.local with a matching admin token
 make db-up                # docker compose up -d postgres (pgvector:pg17 on :5432)
 make db-down              # docker compose down
 make migrate              # Apply all migrations/*.up.sql via psql or docker exec
@@ -17,6 +20,9 @@ make seed                 # Wipe + reload operator-visible tables with represent
 make smoke-live-planning  # End-to-end integration test (Python, needs running server)
 make web-dev              # cd web && npm run dev (Vite on :5173)
 make web-build            # cd web && npm run build
+make web-test             # cd web && npx vitest run
+make web-lint             # cd web && npm run lint
+make web-e2e              # Playwright smoke tests (needs live stack + chromium)
 ```
 
 Run a single test: `go test ./internal/scout/ -run TestScoutName -v`
@@ -65,11 +71,24 @@ Each stage is an independent service in `internal/` with its own store interface
 
 ### Admin routes and token gate
 
-`/api/v1/admin/*` writes (plus `/experiments/{id}/{cancel,pause,rerun}`) are gated by a shared-secret `X-Operator-Token` header. The token is read from `OPERATOR_ADMIN_TOKEN` on the backend and `VITE_OPERATOR_TOKEN` (matching value) on the frontend. If unset, admin routes fail closed with 503 `admin_token_not_configured`. See [internal/httpserver/router.go](internal/httpserver/router.go) `requireAdminToken`.
+`/api/v1/admin/*` writes (plus `/experiments/{id}/{cancel,pause,rerun}`) are gated by the `X-Operator-Token` header. Two auth paths, resolved in this order:
+
+1. **Per-operator tokens** stored in `operator_tokens` (migration 000030). Issued / revoked via `/api/v1/admin/tokens` and the `/admin/tokens` operator UI. The middleware hashes the presented token with sha256 and looks it up among active rows; on match it threads `operator_name` onto the request context via `api.WithOperatorName` so handlers can attribute audit events to the real human via `api.OperatorNameFromContext(ctx)`.
+2. **Env fallback** via `OPERATOR_ADMIN_TOKEN` (constant-time compare). Resolved operator name is `"env"` so audit trails disambiguate bootstrap/CI calls from real-human calls. Still required for the middleware to activate — set it even in DB-only deployments as a break-glass.
+
+Frontend sends `VITE_OPERATOR_TOKEN` as the header on every `/admin/*` request (both writes and the new `GET /admin/tokens` list). If `OPERATOR_ADMIN_TOKEN` is unset entirely, admin routes stay open for backward compat with tests and dev-without-env setups (legacy behavior). See [internal/httpserver/router.go](internal/httpserver/router.go) `requireAdminToken` and [internal/api/auth_validator.go](internal/api/auth_validator.go).
+
+Token format: `op_` + 24 hex chars. Only `sha256(raw)` is stored; the first 8 chars of the raw token are stored in `token_prefix` for UX. The raw token is returned exactly once, at issuance.
 
 Diagnostic endpoints (no token):
 - `GET /api/v1/admin/live-stats` — broker subscriber count, published/dropped totals, per-subscriber buffer usage.
+- `GET /api/v1/admin/metrics` — queue depth + LLM/experiment cost + latency percentiles snapshot.
 - `POST /api/v1/client-errors` — ErrorBoundary telemetry sink; logs via `slog.Error`.
+
+Token management endpoints (gated):
+- `GET /api/v1/admin/tokens` — list operator tokens (metadata only, never the raw secret).
+- `POST /api/v1/admin/tokens` — issue a new token. Body: `{"operator_name": "..."}`. Response includes the raw token exactly once.
+- `POST /api/v1/admin/tokens/{id}/revoke` — soft-delete by id.
 
 Error envelope: every 4xx/5xx response uses `{code, message, error, details?}` — see [internal/api/errors.go](internal/api/errors.go). The `error` field is preserved for backward compat. Frontend maps known codes to human text via [web/src/lib/format.ts](web/src/lib/format.ts) `formatApiError`.
 
@@ -87,6 +106,7 @@ When a compute provider can't resolve a previously-launched run (sandbox GC'd, c
 ### Observability hooks
 
 - `GET /api/v1/admin/live-stats` returns broker counters (subscribers, total published/dropped, per-subscriber buffer state).
+- `GET /api/v1/admin/metrics` returns a point-in-time operator diagnostic snapshot: queue depth by workflow_kind, LLM token sums over 1h/24h/7d windows, per-provider latency percentiles (p50/p95/p99) over the last 24h, and experiment cost_cents over 24h/7d windows. Shape lives in [internal/research/metrics.go](internal/research/metrics.go) `ControlPlaneMetrics`; frontend schema at [web/src/lib/schemas/metrics.ts](web/src/lib/schemas/metrics.ts).
 - `POST /api/v1/client-errors` accepts rendered-error telemetry from the operator UI ErrorBoundary; logs via `slog.Error`.
 - The `/api/v1/control-plane/overview` endpoint is backed by a 15s TTL cache that also listens to broker events — any publish on `control-plane`/`proposals`/`experiments`/`jobs`/`discovery`/`manifests`/`reports`/`council` invalidates the cache immediately, so the dashboard reflects pipeline transitions in seconds rather than TTL expiry.
 

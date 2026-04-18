@@ -1,18 +1,18 @@
 # AutoLab
 
-AutoLab is a Go-first control plane for an automated AI/ML research lab.
+AutoLab is a Go control plane for an automated AI/ML research lab: it discovers papers, triages them, proposes experiments, runs them on Modal or a local Python sandbox, and publishes reports. A React operator UI (`web/`) provides the control surface.
 
-The current repo contains:
+The current state of the repo:
 
-- the original product spec
-- the implementation plan
-- the technical design
-- the initial Go backend scaffold
-- the first database migration set
+- Go backend in [cmd/lab/](cmd/lab/) + [internal/](internal/) — discovery mesh, scout/architect/reviewer/council/strategic-council/engineer/chronicler services, Postgres+pgvector store, live WebSocket broker, admin-token-gated control plane API.
+- React operator UI in [web/](web/) — Vite + TanStack Router/Query, zod validation at the fetch boundary, route-level error boundary, live updates over WebSocket.
+- 29 numbered SQL migrations in [migrations/](migrations/), applied in order by `make migrate`.
+- Dev fixtures via `make seed` (23 operator-visible tables populated for QA).
+- Pinned design docs under [docs/archive/](docs/archive/); historical QA reports in the same folder.
 
 ## Quick start
 
-1. Copy `.env.example` to `.env`. Set `OPERATOR_ADMIN_TOKEN` (see [Admin token](#admin-token) below).
+1. Run `make setup-dev` — bootstraps `.env` + `web/.env.local` with a matching admin token (idempotent; safe to re-run).
 2. Start Postgres with `make db-up`.
 3. Open Adminer at `http://localhost:8082` if you want a DB UI.
 4. Apply migrations with `make migrate`.
@@ -107,6 +107,7 @@ The local Compose stack includes Adminer for database inspection.
 - [Product spec](./automated-research-lab-spec.md)
 - [Implementation plan](./automated-research-lab-implementation-plan.md)
 - [Technical design](./automated-research-lab-technical-design.md)
+- Historical design docs, QA reports, and per-build handoffs live under [docs/archive/](docs/archive/).
 
 ## Current API
 

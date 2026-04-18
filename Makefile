@@ -1,6 +1,6 @@
 APP_NAME=lab
 
-.PHONY: run run-backend build fmt test tidy db-up db-down migrate seed smoke-live-planning test-db-integration web-install web-dev web-build
+.PHONY: run run-backend build fmt lint test ci tidy db-up db-down migrate seed setup-dev smoke-live-planning test-db-integration web-install web-dev web-build web-test web-lint web-e2e
 
 run: run-backend
 
@@ -13,8 +13,21 @@ build:
 fmt:
 	go fmt ./...
 
+lint:
+	@echo "go vet..."
+	@go vet ./...
+	@echo "gofmt check..."
+	@diff=$$(gofmt -l .); \
+	if [ -n "$$diff" ]; then \
+		echo "gofmt needs running on:"; echo "$$diff"; \
+		exit 1; \
+	fi
+
 test:
 	go test ./...
+
+ci: fmt lint test web-lint web-test
+	@echo "all CI checks passed"
 
 tidy:
 	go mod tidy
@@ -63,3 +76,18 @@ web-dev:
 
 web-build:
 	cd web && npm run build
+
+web-test:
+	cd web && npx vitest run
+
+web-lint:
+	cd web && npm run lint
+
+# End-to-end smoke tests. Requires a live stack (make db-up + migrate + seed +
+# run + web-dev) and Chromium installed (cd web && npx playwright install chromium).
+# CI runs these via .github/workflows/e2e.yml, not via `make ci`.
+web-e2e:
+	cd web && npm run e2e
+
+setup-dev:
+	@bash scripts/setup-dev.sh

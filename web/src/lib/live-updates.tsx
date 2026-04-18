@@ -81,6 +81,10 @@ export function LiveUpdatesProvider({ children }: { children: ReactNode }) {
   const subscriptionsRef = useRef(new Map<string, LiveRegistration>());
   const pendingQueryKeysRef = useRef(new Map<string, QueryKey>());
   const hiddenDirtyQueryKeysRef = useRef(new Map<string, QueryKey>());
+  // Stable handle used to recurse from `onclose` without self-referencing
+  // `connect` inside its own useCallback body (which trips the react-compiler
+  // "access before declared" rule and can snapshot stale closures).
+  const connectRef = useRef<() => void>(() => {});
   const [subscriptionVersion, setSubscriptionVersion] = useState(0);
   const [status, setStatus] = useState<LiveConnectionState>(() => (
     typeof navigator !== 'undefined' && navigator.onLine ? 'reconnecting' : 'offline'
@@ -282,7 +286,7 @@ export function LiveUpdatesProvider({ children }: { children: ReactNode }) {
       const jitter = Math.floor(Math.random() * 300);
       reconnectTimerRef.current = window.setTimeout(() => {
         reconnectTimerRef.current = null;
-        connect();
+        connectRef.current();
       }, backoff + jitter);
     };
 
@@ -294,7 +298,14 @@ export function LiveUpdatesProvider({ children }: { children: ReactNode }) {
   }, [collectActiveQueryKeys, invalidateQueryKeys, processUpdateMessage, sendSubscribeMessage]);
 
   useEffect(() => {
+    connectRef.current = connect;
+  }, [connect]);
+
+  useEffect(() => {
     destroyedRef.current = false;
+    // connect() calls setStatus to reflect the socket handshake lifecycle;
+    // that is intentional and cannot be deferred without flashing stale state.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     connect();
 
     return () => {
@@ -386,6 +397,7 @@ export function LiveUpdatesProvider({ children }: { children: ReactNode }) {
   );
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function useLiveSubscription(options: UseLiveSubscriptionOptions) {
   const context = useLiveUpdates();
   const registrationIdRef = useRef(`live-${++liveRegistrationCounter}`);
@@ -443,6 +455,7 @@ export function useLiveSubscription(options: UseLiveSubscriptionOptions) {
   };
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function useLiveStatus() {
   const context = useLiveUpdates();
   return {

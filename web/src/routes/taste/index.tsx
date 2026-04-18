@@ -7,7 +7,6 @@ import { useLiveSubscription } from '@/lib/live-updates';
 import { EmptyState } from '@/components/ui/empty-state';
 import type {
   TasteBacktestRun,
-  TasteDiagnostics,
   TasteInternalConsistencyEvent,
   TasteThreadRollup,
 } from '@/types/taste';
@@ -110,8 +109,7 @@ export function TasteAnalyticsPage() {
   const { data: diagnosticsData } = useQuery({
     queryKey: ['taste', 'diagnostics'],
     queryFn: async () => {
-      const parsed = await fetchApiParsed('/api/v1/taste/diagnostics', undefined, TasteDiagnosticsSchema);
-      return parsed as unknown as TasteDiagnostics;
+      return fetchApiParsed('/api/v1/taste/diagnostics', undefined, TasteDiagnosticsSchema);
     },
   });
 
@@ -216,8 +214,8 @@ export function TasteAnalyticsPage() {
       const hitRate = normalizePercent(readNumber(summary, 'precision_at_top_decile'));
       return {
         id: backtest.id,
-        version: backtest.version_name,
-        sampleCount: backtest.sample_limit,
+        version: backtest.version_name ?? 'unknown',
+        sampleCount: backtest.sample_limit ?? null,
         hitRate,
         createdAt: backtest.created_at,
         tone: toneForMetric(hitRate),
@@ -245,7 +243,7 @@ export function TasteAnalyticsPage() {
           ? 'hit'
           : 'miss',
       item: compactTitle(rollup.thread_title || rollup.thread_slug),
-      score: rollup.quality_score,
+      score: rollup.quality_score ?? null,
     }));
 
     const actualConsistencyRows: ConsistencyRow[] = consistencyEvents.slice(0, 4).map((event) => ({

@@ -1,7 +1,6 @@
 package httpserver
 
 import (
-	"crypto/subtle"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -18,31 +17,38 @@ import (
 // RouterOptions configures NewRouter. A zero value is valid and means the
 // same as legacy behavior (no admin-token protection), used by tests.
 type RouterOptions struct {
-	Timeout     time.Duration
-	AdminToken  string
+	Timeout    time.Duration
+	AdminToken string
 }
 
-// requireAdminToken gates write requests to /admin/* by checking the
-// X-Operator-Token header (constant-time compare against the configured
-// token). If the server has no token configured, admin routes fail closed
-// with 503 to avoid an accidentally-open deploy.
-func requireAdminToken(token string) func(http.Handler) http.Handler {
+// requireAdminToken gates write requests to /admin/* by resolving the
+// X-Operator-Token header against (1) operator_tokens rows in the DB and
+// (2) the OPERATOR_ADMIN_TOKEN env fallback. On success it threads the
+// resolved operator name onto the request context via api.WithOperatorName
+// so handlers can attribute audit events to the real operator.
+//
+// The DB path is optional (pool may be nil in tests) — validator falls
+// through to the env fallback cleanly. If neither path is configured
+// (no DB + no env token), admin routes fail closed with 503.
+func requireAdminToken(handler *api.Handler, envToken string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if token == "" {
+			if envToken == "" && handler == nil {
 				writeRouterError(w, http.StatusServiceUnavailable,
 					"admin_token_not_configured",
-					"OPERATOR_ADMIN_TOKEN is not set on the server; admin routes are disabled.")
+					"No admin-token auth path configured; admin routes are disabled.")
 				return
 			}
 			presented := r.Header.Get("X-Operator-Token")
-			if subtle.ConstantTimeCompare([]byte(presented), []byte(token)) != 1 {
+			name, ok := handler.ValidateOperatorToken(r.Context(), presented, envToken)
+			if !ok {
 				writeRouterError(w, http.StatusUnauthorized,
 					"invalid_admin_token",
 					"Missing or invalid X-Operator-Token header.")
 				return
 			}
-			next.ServeHTTP(w, r)
+			ctx := api.WithOperatorName(r.Context(), name)
+			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
 }
@@ -160,17 +166,22 @@ func NewRouterWithOptions(handler *api.Handler, opts RouterOptions) http.Handler
 			r.Get("/proposals/{id}/manifest", handler.GetProposalManifest)
 			r.Post("/client-errors", handler.RecordClientError)
 			r.Get("/admin/live-stats", handler.LiveStats)
+			r.Get("/admin/metrics", handler.AdminMetrics)
 
-			// Admin writes require a shared-secret header. Loaded from the
-			// OPERATOR_ADMIN_TOKEN env var. If the server has no token
-			// configured, these routes fail closed with 503.
+			// Admin writes auth via either (a) a per-operator token stored
+			// in operator_tokens or (b) the OPERATOR_ADMIN_TOKEN env var
+			// (bootstrap / break-glass). The middleware threads the
+			// resolved operator name onto the request context so audit
+			// events can attribute actions.
+			//
+			// The adminToken env var is the gate for whether the
+			// middleware is installed at all — when empty, admin routes
+			// stay open for backward compat with tests and dev-without-env
+			// setups. Deployments that want DB-only tokens should still
+			// set OPERATOR_ADMIN_TOKEN to a break-glass value.
 			r.Group(func(r chi.Router) {
 				if adminToken != "" {
-					r.Use(requireAdminToken(adminToken))
-				} else {
-					// Bypass only in test/legacy mode (no token configured).
-					// In that state, admin routes remain open for backward
-					// compat with existing tests and dev-without-env setups.
+					r.Use(requireAdminToken(handler, adminToken))
 				}
 				r.Post("/experiments/{id}/cancel", handler.CancelExperiment)
 				r.Post("/experiments/{id}/pause", handler.PauseExperiment)
@@ -202,6 +213,9 @@ func NewRouterWithOptions(handler *api.Handler, opts RouterOptions) http.Handler
 				r.Post("/admin/memory/embed", handler.RunMemoryEmbedding)
 				r.Post("/admin/proposals/{id}/approve", handler.ApproveProposal)
 				r.Post("/admin/research-items/{id}/hydrate-full-text", handler.HydrateResearchItemFullText)
+				r.Get("/admin/tokens", handler.ListAdminTokens)
+				r.Post("/admin/tokens", handler.IssueAdminToken)
+				r.Post("/admin/tokens/{id}/revoke", handler.RevokeAdminToken)
 			})
 		})
 	})

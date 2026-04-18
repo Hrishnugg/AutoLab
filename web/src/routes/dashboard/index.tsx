@@ -171,7 +171,7 @@ export function PipelineDashboardPage() {
           <h1 className="mb-3 font-editorial text-[48px] font-light leading-[1.08] text-text-primary">
             Research Pipeline
           </h1>
-          <p className="max-w-[640px] font-body text-[15px] leading-[1.55] text-[#4A4A4A]">
+          <p className="max-w-[640px] font-body text-[15px] leading-[1.55] text-text-body">
             Automated discovery, triage, and experimentation across arXiv, GitHub, HuggingFace, and OpenAlex. Six autonomous stages from ingestion through published reports.
           </p>
         </div>
@@ -207,7 +207,7 @@ export function PipelineDashboardPage() {
         <div className="mb-6 flex items-center justify-between">
           <SectionLabel>Pipeline Status</SectionLabel>
           {overview && (
-            <span className="font-body text-[11px] text-[#7A7A7A]">
+            <span className="font-body text-[11px] text-text-subtle">
               Last cycle: {formatRelativeTime(overview.generated_at)}
             </span>
           )}
@@ -218,7 +218,7 @@ export function PipelineDashboardPage() {
             {stages.map((stage, index) => (
               <div key={stage.label} className="flex flex-1 items-start gap-3">
                 <div className="flex-1 rounded-xl border border-white/60 bg-white/50 px-4 py-4 backdrop-blur-lg">
-                  <p className="mb-2 font-body text-[10px] font-medium uppercase tracking-[0.04em] text-[#7A7A7A]">
+                  <p className="mb-2 font-body text-[10px] font-medium uppercase tracking-[0.04em] text-text-subtle">
                     {stage.label}
                   </p>
                   <p className="mb-2 font-editorial text-[32px] font-normal leading-none text-text-primary">
@@ -229,7 +229,7 @@ export function PipelineDashboardPage() {
                   </p>
                 </div>
                 {index < stages.length - 1 && (
-                  <div className="shrink-0 pt-10 text-[#8B8B8B]">
+                  <div className="shrink-0 pt-10 text-text-muted">
                     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                       <path d="M4 8h8m0 0-2.5-2.5M12 8l-2.5 2.5" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" strokeLinejoin="round" />
                     </svg>
@@ -252,27 +252,40 @@ export function PipelineDashboardPage() {
             <p className="py-4 font-body text-sm text-text-muted">No active experiments</p>
           ) : (
             <div className="space-y-0">
-              {experiments.map((experiment) => (
+              {experiments.map((experiment) => {
+                const goToExperiment = () =>
+                  navigate({ to: '/experiments/$experimentId', params: { experimentId: experiment.id } });
+                return (
                 <div
                   key={experiment.id}
-                  onClick={() => navigate({ to: '/experiments/$experimentId', params: { experimentId: experiment.id } })}
-                  className="group flex cursor-pointer items-center gap-4 border-b border-white/20 py-[10px] last:border-0"
+                  role="button"
+                  tabIndex={0}
+                  onClick={goToExperiment}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      goToExperiment();
+                    }
+                  }}
+                  aria-label={`Open experiment ${formatCompactExperimentName(experiment.name)}`}
+                  className="group flex cursor-pointer items-center gap-4 border-b border-white/20 py-[10px] last:border-0 focus:outline-none focus:ring-2 focus:ring-forest/40"
                 >
                   <StatusDot status={(experiment.status || 'queued') as JobStatus} />
                   <p className="min-w-0 flex-1 truncate font-body text-[13px] leading-4 text-text-primary transition-colors group-hover:text-text-secondary">
                     {formatCompactExperimentName(experiment.name)}
                   </p>
-                  <span className="shrink-0 font-body text-[11px] leading-[14px] text-[#7A7A7A]">
+                  <span className="shrink-0 font-body text-[11px] leading-[14px] text-text-subtle">
                     {experiment.provider_name}
                   </span>
                   <span className={`shrink-0 font-body text-[11px] leading-[14px] ${getRunStatusTextClass(experiment.latest_run_status)}`}>
                     {(experiment.latest_run_status || 'queued').toLowerCase()}
                   </span>
-                  <span className="shrink-0 font-data text-[11px] leading-[14px] text-[#4A4A4A]">
+                  <span className="shrink-0 font-data text-[11px] leading-[14px] text-text-body">
                     {formatDashboardCost(experimentCostById.get(experiment.id))}
                   </span>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -290,9 +303,9 @@ export function PipelineDashboardPage() {
                   <h3 className="mb-1 line-clamp-2 font-editorial text-[15px] font-light leading-[18px] text-text-primary">
                     {formatCompactReportTitle(report.title)}
                   </h3>
-                  <div className="flex items-center gap-2 font-body text-[11px] leading-3 text-[#7A7A7A]">
+                  <div className="flex items-center gap-2 font-body text-[11px] leading-3 text-text-subtle">
                     <span className="max-w-[220px] truncate">{formatReportMetaTag(threadSlugById.get(report.thread_id), report.title)}</span>
-                    <span className="text-[#A4A4A4]">•</span>
+                    <span className="text-text-faint">•</span>
                     <span className="shrink-0">{formatRelativeTime(report.created_at)}</span>
                   </div>
                 </div>
@@ -303,7 +316,7 @@ export function PipelineDashboardPage() {
       </div>
 
       <div className="relative z-10 overflow-hidden px-px pb-2 pt-8">
-        <p className="whitespace-nowrap font-body text-[8px] font-light leading-[1.4] text-[#7A7A7A]">
+        <p className="whitespace-nowrap font-body text-[8px] font-light leading-[1.4] text-text-subtle">
           Legal disclaimer: All data presented through AutoLab research pipeline is for automated research purposes only. Research items are ingested from public sources (arXiv, GitHub, HuggingFace, OpenAlex) and processed through autonomous triage, review, and experimentation stages. Cost estimates are approximate. Experiment execution is subject to compute provider availability.
         </p>
       </div>
@@ -403,7 +416,7 @@ function getRunStatusTextClass(status?: string): string {
   if (status === 'failed') return 'text-coral';
   if (status === 'succeeded') return 'text-forest';
   if (status === 'running') return 'text-forest';
-  return 'text-[#7A7A7A]';
+  return 'text-text-subtle';
 }
 
 function DashboardDecorativeGeometry() {

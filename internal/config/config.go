@@ -15,6 +15,8 @@ type Config struct {
 	HTTPRequestTimeout             time.Duration
 	OperatorAdminToken             string
 	DatabaseURL                    string
+	DBMaxConns                     int
+	DBMinConns                     int
 	LogLevelValue                  string
 	ShutdownTimeout                time.Duration
 	EnableBackgroundJobs           bool
@@ -171,6 +173,18 @@ func Load() (Config, error) {
 	webDiscoveryInterval, err := time.ParseDuration(envOrDefault("WEB_DISCOVERY_INTERVAL", "4h"))
 	if err != nil {
 		return Config{}, fmt.Errorf("parse WEB_DISCOVERY_INTERVAL: %w", err)
+	}
+
+	dbMaxConns, err := parsePositiveInt("DB_MAX_CONNS", 25)
+	if err != nil {
+		return Config{}, err
+	}
+	dbMinConns, err := parsePositiveInt("DB_MIN_CONNS", 5)
+	if err != nil {
+		return Config{}, err
+	}
+	if dbMinConns > dbMaxConns {
+		return Config{}, fmt.Errorf("DB_MIN_CONNS (%d) must be <= DB_MAX_CONNS (%d)", dbMinConns, dbMaxConns)
 	}
 
 	scoutRunLimit, err := parsePositiveInt("SCOUT_RUN_LIMIT", 25)
@@ -461,6 +475,8 @@ func Load() (Config, error) {
 		HTTPRequestTimeout:             httpRequestTimeout,
 		OperatorAdminToken:             strings.TrimSpace(os.Getenv("OPERATOR_ADMIN_TOKEN")),
 		DatabaseURL:                    strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		DBMaxConns:                     dbMaxConns,
+		DBMinConns:                     dbMinConns,
 		LogLevelValue:                  envOrDefault("LOG_LEVEL", "info"),
 		ShutdownTimeout:                shutdownTimeout,
 		EnableBackgroundJobs:           parseBool("ENABLE_BACKGROUND_JOBS", true),

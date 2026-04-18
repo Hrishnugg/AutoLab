@@ -1,10 +1,10 @@
 import { z } from 'zod';
 
-// Taste endpoints tightened to their actual shapes. We keep .passthrough()
-// only where extra fields legitimately round-trip (metric payloads, rollup
-// allocation hints). Required top-level fields fail loudly on contract drift.
+// Taste endpoints are deliberately permissive: metric payloads and rollup
+// allocation hints are open-ended record blobs. Required top-level fields
+// fail loudly on contract drift; optional structural detail passes through.
 
-const TasteMetricSnapshotSchema = z.object({
+export const TasteMetricSnapshotSchema = z.object({
   id: z.string(),
   workflow_run_id: z.string().optional(),
   version_id: z.string(),
@@ -41,7 +41,10 @@ export const TasteThreadRollupSchema = z.object({
   calibration_confidence: z.number().optional(),
   outcome_momentum: z.number().optional(),
   evidence_breadth: z.number().optional(),
+  payload: z.record(z.string(), z.unknown()).optional(),
   allocation_hint: z.record(z.string(), z.unknown()).optional(),
+  created_at: z.string().optional(),
+  updated_at: z.string().optional(),
 }).passthrough();
 
 export const TasteThreadRollupListSchema = z.object({
@@ -87,6 +90,7 @@ export const TasteBacktestRunSchema = z.object({
   version_id: z.string().optional(),
   version_name: z.string().optional(),
   source: z.string().optional(),
+  sample_limit: z.number().optional(),
   status: z.string().optional(),
   created_at: z.string(),
   summary_metrics: z.record(z.string(), z.unknown()).optional(),
@@ -97,5 +101,41 @@ export const TasteBacktestListSchema = z.object({
   items: z.array(TasteBacktestRunSchema),
 });
 
-export type TasteDiagnosticsParsed = z.infer<typeof TasteDiagnosticsSchema>;
-export type TasteThreadRollupParsed = z.infer<typeof TasteThreadRollupSchema>;
+/**
+ * /api/v1/taste/convergence item shape.
+ */
+export const TasteConvergenceEventSchema = z.object({
+  id: z.string(),
+  research_item_id: z.string(),
+  version_id: z.string(),
+  version_name: z.string(),
+  direction_key: z.string(),
+  lag_days: z.number(),
+  signal_strength: z.number(),
+  created_at: z.string(),
+}).passthrough();
+
+/**
+ * /api/v1/taste/internal-consistency item shape.
+ */
+export const TasteInternalConsistencyEventSchema = z.object({
+  id: z.string(),
+  research_item_id: z.string(),
+  proposal_id: z.string().nullable().optional(),
+  experiment_id: z.string().nullable().optional(),
+  report_id: z.string().nullable().optional(),
+  version_id: z.string(),
+  version_name: z.string(),
+  outcome_score: z.number(),
+  label: z.string(),
+  created_at: z.string(),
+}).passthrough();
+
+export type TasteMetricSnapshot = z.infer<typeof TasteMetricSnapshotSchema>;
+export type TasteDiagnostics = z.infer<typeof TasteDiagnosticsSchema>;
+export type TasteThreadRollup = z.infer<typeof TasteThreadRollupSchema>;
+export type TasteComparisonRun = z.infer<typeof TasteComparisonRunSchema>;
+export type TasteOutcomeSignal = z.infer<typeof TasteOutcomeSignalSchema>;
+export type TasteBacktestRun = z.infer<typeof TasteBacktestRunSchema>;
+export type TasteConvergenceEvent = z.infer<typeof TasteConvergenceEventSchema>;
+export type TasteInternalConsistencyEvent = z.infer<typeof TasteInternalConsistencyEventSchema>;
