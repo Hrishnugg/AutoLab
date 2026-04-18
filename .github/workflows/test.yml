@@ -1,0 +1,69 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Security note: this workflow intentionally uses no untrusted user input
+# (issue/PR titles, commit messages, comment bodies) inside `run:` blocks.
+# The only GitHub context reference is `github.ref` in a concurrency key,
+# which is used as an identifier (not shell-interpolated input), so it's
+# safe from injection.
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (Go)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.5'
+          cache: true
+      - name: go mod tidy check
+        run: |
+          go mod tidy
+          if [[ -n "$(git status --porcelain go.mod go.sum)" ]]; then
+            echo "go mod tidy produced a diff; commit go.mod / go.sum"
+            git --no-pager diff go.mod go.sum
+            exit 1
+          fi
+      - name: go vet
+        run: go vet ./...
+      - name: gofmt diff
+        run: |
+          diff=$(gofmt -l .)
+          if [[ -n "$diff" ]]; then
+            echo "gofmt needs running on:"
+            echo "$diff"
+            exit 1
+          fi
+      - name: go build
+        run: go build ./...
+      - name: go test
+        run: go test ./...
+        # Integration tests under internal/integration/ are gated behind
+        # AUTOLAB_RUN_DB_INTEGRATION=1 and skipped here; they need Postgres.
+
+  frontend:
+    name: Frontend (web)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.x'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npx tsc -b
+      - run: npx vitest run

@@ -8,8 +8,11 @@
   --color-forest: #4A7A6A;
   --color-amber: #D4A04A;
   --color-text-primary: #2A2A2A;
+  --color-text-body: #4A4A4A;
   --color-text-secondary: #6A6A6A;
+  --color-text-subtle: #7A7A7A;
   --color-text-muted: #9A9A9A;
+  --color-text-faint: #A4A4A4;
 
   --font-editorial: 'Source Serif 4 Variable', 'Source Serif 4', serif;
   --font-body: 'Inter', sans-serif;

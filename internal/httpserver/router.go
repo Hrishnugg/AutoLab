@@ -18,8 +18,8 @@ import (
 // RouterOptions configures NewRouter. A zero value is valid and means the
 // same as legacy behavior (no admin-token protection), used by tests.
 type RouterOptions struct {
-	Timeout     time.Duration
-	AdminToken  string
+	Timeout    time.Duration
+	AdminToken string
 }
 
 // requireAdminToken gates write requests to /admin/* by checking the

@@ -1,0 +1,1 @@
+DROP INDEX IF EXISTS idx_manifests_scope_thread_version_unique;

@@ -60,9 +60,16 @@ type App struct {
 }
 
 func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, error) {
-	db, err := postgres.Open(ctx, cfg.DatabaseURL)
-	if err != nil {
-		return nil, err
+	var db *pgxpool.Pool
+	if cfg.DatabaseURL != "" {
+		pool, err := postgres.Open(ctx, cfg.DatabaseURL, postgres.PoolOptions{
+			MaxConns: int32(cfg.DBMaxConns),
+			MinConns: int32(cfg.DBMinConns),
+		})
+		if err != nil {
+			return nil, err
+		}
+		db = pool
 	}
 
 	var arxivSyncer ingest.ArxivSyncer
@@ -567,7 +574,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	handler.StartOverviewCacheInvalidator(ctx, liveBroker)
 
 	server := &http.Server{
-		Addr:              cfg.HTTPAddr,
+		Addr: cfg.HTTPAddr,
 		Handler: httpserver.NewRouterWithOptions(handler, httpserver.RouterOptions{
 			Timeout:    cfg.HTTPRequestTimeout,
 			AdminToken: cfg.OperatorAdminToken,

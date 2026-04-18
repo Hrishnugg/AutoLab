@@ -25,49 +25,18 @@ import { PipelineDashboardPage } from '@/routes/dashboard/index';
 import { ProposalReviewPage } from '@/routes/proposals/index';
 import { ThreadOverviewPage } from '@/routes/threads/index';
 import { DiscoveryCommandCenterPage } from '@/routes/discovery/index';
-
-interface JobsSearch {
-  status?: string;
-  workflow_kind?: string;
-  target_kind?: string;
-}
-
-interface ArtifactsSearch {
-  artifact_kind?: string;
-  owner_kind?: string;
-}
-
-interface AuditSearch {
-  actor_kind?: string;
-  event_type?: string;
-}
-
-interface ResearchSearch {
-  source?: string;
-  status?: string;
-}
-
-interface ExperimentsSearch {
-  status?: string;
-}
-
-interface MemorySearch {
-  q?: string;
-}
-
-interface LLMSearch {
-  prompt_role?: string;
-  model_provider?: string;
-  status?: string;
-}
-
-interface EntitiesSearch {
-  tab?: string;
-}
-
-interface ManifestsSearch {
-  scope?: string;
-}
+import {
+  ArtifactsSearchSchema,
+  AuditSearchSchema,
+  EntitiesSearchSchema,
+  ExperimentsSearchSchema,
+  JobsSearchSchema,
+  LLMSearchSchema,
+  ManifestsSearchSchema,
+  MemorySearchParamsSchema,
+  ResearchSearchSchema,
+  parseSearch,
+} from '@/lib/schemas/search';
 
 const rootRoute = createRootRoute({
   component: RootLayout,
@@ -84,11 +53,7 @@ const indexRoute = createRoute({
 const jobsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/jobs',
-  validateSearch: (search: Record<string, unknown>): JobsSearch => ({
-    status: (search.status as string) || undefined,
-    workflow_kind: (search.workflow_kind as string) || undefined,
-    target_kind: (search.target_kind as string) || undefined,
-  }),
+  validateSearch: (search: Record<string, unknown>) => parseSearch(JobsSearchSchema, search),
   component: JobsPage,
 });
 
@@ -101,10 +66,7 @@ const jobDetailRoute = createRoute({
 const artifactsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/artifacts',
-  validateSearch: (search: Record<string, unknown>): ArtifactsSearch => ({
-    artifact_kind: (search.artifact_kind as string) || undefined,
-    owner_kind: (search.owner_kind as string) || undefined,
-  }),
+  validateSearch: (search: Record<string, unknown>) => parseSearch(ArtifactsSearchSchema, search),
   component: ArtifactsPage,
 });
 
@@ -117,29 +79,21 @@ const artifactDetailRoute = createRoute({
 const auditRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/audit',
-  validateSearch: (search: Record<string, unknown>): AuditSearch => ({
-    actor_kind: (search.actor_kind as string) || undefined,
-    event_type: (search.event_type as string) || undefined,
-  }),
+  validateSearch: (search: Record<string, unknown>) => parseSearch(AuditSearchSchema, search),
   component: AuditPage,
 });
 
 const researchRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/research',
-  validateSearch: (search: Record<string, unknown>): ResearchSearch => ({
-    source: (search.source as string) || undefined,
-    status: (search.status as string) || undefined,
-  }),
+  validateSearch: (search: Record<string, unknown>) => parseSearch(ResearchSearchSchema, search),
   component: ResearchPage,
 });
 
 const experimentsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/experiments',
-  validateSearch: (search: Record<string, unknown>): ExperimentsSearch => ({
-    status: (search.status as string) || undefined,
-  }),
+  validateSearch: (search: Record<string, unknown>) => parseSearch(ExperimentsSearchSchema, search),
   component: ExperimentsPage,
 });
 
@@ -152,29 +106,21 @@ const experimentDetailRoute = createRoute({
 const memoryRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/memory',
-  validateSearch: (search: Record<string, unknown>): MemorySearch => ({
-    q: (search.q as string) || undefined,
-  }),
+  validateSearch: (search: Record<string, unknown>) => parseSearch(MemorySearchParamsSchema, search),
   component: MemorySearchPage,
 });
 
 const llmRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/llm',
-  validateSearch: (search: Record<string, unknown>): LLMSearch => ({
-    prompt_role: (search.prompt_role as string) || undefined,
-    model_provider: (search.model_provider as string) || undefined,
-    status: (search.status as string) || undefined,
-  }),
+  validateSearch: (search: Record<string, unknown>) => parseSearch(LLMSearchSchema, search),
   component: LLMObservabilityPage,
 });
 
 const manifestsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/manifests',
-  validateSearch: (search: Record<string, unknown>): ManifestsSearch => ({
-    scope: (search.scope as string) || undefined,
-  }),
+  validateSearch: (search: Record<string, unknown>) => parseSearch(ManifestsSearchSchema, search),
   component: ManifestExplorerPage,
 });
 
@@ -201,9 +147,7 @@ const councilRoute = createRoute({
 const entitiesRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/entities',
-  validateSearch: (search: Record<string, unknown>): EntitiesSearch => ({
-    tab: (search.tab as string) || undefined,
-  }),
+  validateSearch: (search: Record<string, unknown>) => parseSearch(EntitiesSearchSchema, search),
   component: EntityListsPage,
 });
 
