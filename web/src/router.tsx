@@ -25,6 +25,7 @@ import { PipelineDashboardPage } from '@/routes/dashboard/index';
 import { ProposalReviewPage } from '@/routes/proposals/index';
 import { ThreadOverviewPage } from '@/routes/threads/index';
 import { DiscoveryCommandCenterPage } from '@/routes/discovery/index';
+import { AdminTokensPage } from '@/routes/admin-tokens/index';
 import {
   ArtifactsSearchSchema,
   AuditSearchSchema,
@@ -203,6 +204,11 @@ const routeTree = rootRoute.addChildren([
     getParentRoute: () => rootRoute,
     path: '/taste/deep-dive',
     component: TasteDeepDivePage,
+  }),
+  createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/admin/tokens',
+    component: AdminTokensPage,
   }),
 ]);
 
