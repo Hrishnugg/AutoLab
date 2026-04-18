@@ -1,20 +1,28 @@
 import { z } from 'zod';
 
-const ArtifactRecordSchema = z.object({
+export const ArtifactRecordSchema = z.object({
   id: z.string(),
-  artifact_kind: z.string(),
   owner_kind: z.string(),
-  owner_id: z.string().optional(),
-  storage_uri: z.string().optional(),
-  content_type: z.string().optional(),
-  checksum: z.string().optional(),
-  size_bytes: z.number().optional(),
+  owner_id: z.string(),
+  artifact_kind: z.string(),
+  content_type: z.string(),
+  checksum: z.string(),
+  size_bytes: z.number(),
   metadata: z.record(z.string(), z.unknown()).optional(),
-  created_at: z.string().optional(),
+  created_at: z.string(),
 }).passthrough();
 
 export const ArtifactDetailSchema = z.object({
   artifact: ArtifactRecordSchema,
-}).passthrough();
+});
 
-export type ArtifactDetailParsed = z.infer<typeof ArtifactDetailSchema>;
+export type ArtifactRecord = z.infer<typeof ArtifactRecordSchema>;
+export type ArtifactDetail = z.infer<typeof ArtifactDetailSchema>;
+
+export interface ListArtifactsParams {
+  limit?: number;
+  cursor?: string;
+  owner_kind?: string;
+  owner_id?: string;
+  artifact_kind?: string;
+}
