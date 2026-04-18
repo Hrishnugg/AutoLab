@@ -160,6 +160,7 @@ func NewRouterWithOptions(handler *api.Handler, opts RouterOptions) http.Handler
 			r.Get("/proposals/{id}/manifest", handler.GetProposalManifest)
 			r.Post("/client-errors", handler.RecordClientError)
 			r.Get("/admin/live-stats", handler.LiveStats)
+			r.Get("/admin/metrics", handler.AdminMetrics)
 
 			// Admin writes require a shared-secret header. Loaded from the
 			// OPERATOR_ADMIN_TOKEN env var. If the server has no token

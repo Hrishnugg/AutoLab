@@ -93,6 +93,7 @@ When a compute provider can't resolve a previously-launched run (sandbox GC'd, c
 ### Observability hooks
 
 - `GET /api/v1/admin/live-stats` returns broker counters (subscribers, total published/dropped, per-subscriber buffer state).
+- `GET /api/v1/admin/metrics` returns a point-in-time operator diagnostic snapshot: queue depth by workflow_kind, LLM token sums over 1h/24h/7d windows, per-provider latency percentiles (p50/p95/p99) over the last 24h, and experiment cost_cents over 24h/7d windows. Shape lives in [internal/research/metrics.go](internal/research/metrics.go) `ControlPlaneMetrics`; frontend schema at [web/src/lib/schemas/metrics.ts](web/src/lib/schemas/metrics.ts).
 - `POST /api/v1/client-errors` accepts rendered-error telemetry from the operator UI ErrorBoundary; logs via `slog.Error`.
 - The `/api/v1/control-plane/overview` endpoint is backed by a 15s TTL cache that also listens to broker events — any publish on `control-plane`/`proposals`/`experiments`/`jobs`/`discovery`/`manifests`/`reports`/`council` invalidates the cache immediately, so the dashboard reflects pipeline transitions in seconds rather than TTL expiry.
 

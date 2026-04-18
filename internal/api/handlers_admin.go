@@ -148,6 +148,22 @@ func (h *Handler) LiveStats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, h.live.Stats())
 }
 
+// AdminMetrics exposes a point-in-time operator diagnostic snapshot:
+// queue depth by workflow_kind, LLM token windows (1h/24h/7d), latency
+// percentiles per provider over the last 24h, and experiment cost windows
+// (24h/7d). No admin-token gate — diagnostic surface, mirrors LiveStats.
+func (h *Handler) AdminMetrics(w http.ResponseWriter, r *http.Request) {
+	if !h.requireDB(w) {
+		return
+	}
+	metrics, err := h.research.GetControlPlaneMetrics(r.Context())
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, metrics)
+}
+
 func (h *Handler) Healthz(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{
 		"status": "ok",
