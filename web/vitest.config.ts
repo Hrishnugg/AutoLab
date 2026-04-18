@@ -12,5 +12,9 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
+    // Playwright specs under web/e2e are run by `npm run e2e`, not vitest.
+    // Exclude the directory so vitest doesn't try to import @playwright/test
+    // (which rejects test.describe() outside its own runner).
+    exclude: ['node_modules', 'dist', 'e2e'],
   },
 })
