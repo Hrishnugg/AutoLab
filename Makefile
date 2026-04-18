@@ -1,6 +1,6 @@
 APP_NAME=lab
 
-.PHONY: run run-backend build fmt lint test ci tidy db-up db-down migrate seed setup-dev smoke-live-planning test-db-integration web-install web-dev web-build web-test web-lint
+.PHONY: run run-backend build fmt lint test ci tidy db-up db-down migrate seed setup-dev smoke-live-planning test-db-integration web-install web-dev web-build web-test web-lint web-e2e
 
 run: run-backend
 
@@ -82,6 +82,12 @@ web-test:
 
 web-lint:
 	cd web && npm run lint
+
+# End-to-end smoke tests. Requires a live stack (make db-up + migrate + seed +
+# run + web-dev) and Chromium installed (cd web && npx playwright install chromium).
+# CI runs these via .github/workflows/e2e.yml, not via `make ci`.
+web-e2e:
+	cd web && npm run e2e
 
 setup-dev:
 	@bash scripts/setup-dev.sh

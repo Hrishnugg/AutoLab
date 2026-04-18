@@ -22,6 +22,7 @@ make web-dev              # cd web && npm run dev (Vite on :5173)
 make web-build            # cd web && npm run build
 make web-test             # cd web && npx vitest run
 make web-lint             # cd web && npm run lint
+make web-e2e              # Playwright smoke tests (needs live stack + chromium)
 ```
 
 Run a single test: `go test ./internal/scout/ -run TestScoutName -v`
