@@ -133,17 +133,19 @@ func (s *Service) runSeedMode(ctx context.Context, req RunRequest) (RunResult, e
 	for _, candidate := range candidates {
 		var threadParams research.EnsureThreadForResearchItemParams
 		var proposalParams research.CreateProposalParams
+		var draft *providers.ProposalDraft
 
 		if s.analyzer != nil {
-			draft, err := s.buildDraft(ctx, candidate)
+			draftValue, err := s.buildDraft(ctx, candidate)
 			if err != nil {
 				return RunResult{}, err
 			}
-			threadParams, err = s.buildThreadFromDraft(candidate, draft)
+			draft = &draftValue
+			threadParams, err = s.buildThreadFromDraft(candidate, draftValue)
 			if err != nil {
 				return RunResult{}, err
 			}
-			proposalParams, err = s.buildProposalFromDraft(candidate, draft, "")
+			proposalParams, err = s.buildProposalFromDraft(candidate, draftValue, "")
 			if err != nil {
 				return RunResult{}, err
 			}
@@ -178,6 +180,15 @@ func (s *Service) runSeedMode(ctx context.Context, req RunRequest) (RunResult, e
 			return RunResult{}, fmt.Errorf("create proposal for research item %s: %w", candidate.ResearchItemID, err)
 		}
 		if createdProposal {
+			var criteriaSpecs []providers.CriterionSpec
+			var criteriaHuman []string
+			if draft != nil {
+				criteriaHuman = draft.SuccessCriteria
+				criteriaSpecs = draft.SuccessCriteriaSpec
+			}
+			if err := s.persistProposalSuccessCriteria(ctx, proposal.ID, criteriaHuman, criteriaSpecs, proposalParams.EvaluationPlanJSON); err != nil {
+				return RunResult{}, fmt.Errorf("persist success criteria for proposal %s: %w", proposal.ID, err)
+			}
 			result.Proposed++
 			result.ProposalIDs = append(result.ProposalIDs, proposal.ID)
 		} else {
@@ -523,6 +534,7 @@ func architectPromptVersionParams() research.EnsurePromptVersionParams {
 			"evaluation_axes",
 			"deliverables",
 			"success_criteria",
+			"success_criteria_spec",
 			"compute_tier",
 			"expected_runtime",
 			"gpu_class",

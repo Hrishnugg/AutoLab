@@ -116,6 +116,7 @@ type ThreadPlanningProposal struct {
 	EvaluationPlanJSON   json.RawMessage `json:"evaluation_plan"`
 	ComputeEstimateJSON  json.RawMessage `json:"compute_estimate"`
 	RiskAssessmentJSON   json.RawMessage `json:"risk_assessment"`
+	SuccessCriteriaJSON  json.RawMessage `json:"success_criteria_json"`
 	CreatedAt            time.Time       `json:"created_at"`
 	UpdatedAt            time.Time       `json:"updated_at"`
 }
@@ -587,6 +588,7 @@ func (s *Store) ListThreadPlanningProposals(ctx context.Context, threadID string
 			evaluation_plan,
 			compute_estimate,
 			risk_assessment,
+			success_criteria_json,
 			created_at,
 			updated_at
 		FROM proposals
@@ -619,6 +621,7 @@ func (s *Store) ListThreadPlanningProposals(ctx context.Context, threadID string
 			&item.EvaluationPlanJSON,
 			&item.ComputeEstimateJSON,
 			&item.RiskAssessmentJSON,
+			&item.SuccessCriteriaJSON,
 			&item.CreatedAt,
 			&item.UpdatedAt,
 		); err != nil {
@@ -669,6 +672,7 @@ func (s *Store) GetPlanningProposal(ctx context.Context, proposalID string) (Thr
 			evaluation_plan,
 			compute_estimate,
 			risk_assessment,
+			success_criteria_json,
 			created_at,
 			updated_at
 		FROM proposals
@@ -690,6 +694,7 @@ func (s *Store) GetPlanningProposal(ctx context.Context, proposalID string) (Thr
 		&item.EvaluationPlanJSON,
 		&item.ComputeEstimateJSON,
 		&item.RiskAssessmentJSON,
+		&item.SuccessCriteriaJSON,
 		&item.CreatedAt,
 		&item.UpdatedAt,
 	)
@@ -890,7 +895,10 @@ func (s *Store) GetProposalDetail(ctx context.Context, proposalID string) (Propo
 			objective,
 			template_name,
 			status,
-			budget_cents
+			budget_cents,
+			workspace_path,
+			workspace_git_root,
+			spec
 		FROM experiments
 		WHERE proposal_id = $1::uuid
 		ORDER BY updated_at DESC, created_at DESC
@@ -913,6 +921,9 @@ func (s *Store) GetProposalDetail(ctx context.Context, proposalID string) (Propo
 			&experiment.TemplateName,
 			&experiment.Status,
 			&experiment.BudgetCents,
+			&experiment.WorkspacePath,
+			&experiment.WorkspaceGitRoot,
+			&experiment.SpecJSON,
 		); err != nil {
 			return ProposalDetail{}, fmt.Errorf("scan proposal experiment: %w", err)
 		}

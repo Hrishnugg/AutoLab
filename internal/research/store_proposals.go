@@ -25,6 +25,7 @@ type Proposal struct {
 	BacklogItemID        *string
 	RevisionNumber       int
 	RevisionReason       string
+	SuccessCriteriaJSON  json.RawMessage
 }
 
 type ProposalReviewCandidate struct {
@@ -140,7 +141,8 @@ func (s *Store) CreateProposal(ctx context.Context, params CreateProposalParams)
 					CASE WHEN supersedes_proposal_id IS NULL THEN NULL ELSE supersedes_proposal_id::text END,
 					CASE WHEN backlog_item_id IS NULL THEN NULL ELSE backlog_item_id::text END,
 					revision_number,
-					revision_reason
+					revision_reason,
+					success_criteria_json
 				FROM proposals
 				WHERE source_research_item_id = $1::uuid
 				  AND status IN ('draft', 'under_review', 'revision_requested', 'council_required', 'human_gate_required', 'approved', 'scheduled')
@@ -158,6 +160,7 @@ func (s *Store) CreateProposal(ctx context.Context, params CreateProposalParams)
 				&proposal.BacklogItemID,
 				&proposal.RevisionNumber,
 				&proposal.RevisionReason,
+				&proposal.SuccessCriteriaJSON,
 			)
 			switch {
 			case err == nil:
@@ -204,7 +207,8 @@ func (s *Store) CreateProposal(ctx context.Context, params CreateProposalParams)
 				CASE WHEN supersedes_proposal_id IS NULL THEN NULL ELSE supersedes_proposal_id::text END,
 				CASE WHEN backlog_item_id IS NULL THEN NULL ELSE backlog_item_id::text END,
 				revision_number,
-				revision_reason
+				revision_reason,
+				success_criteria_json
 		`,
 			params.ThreadID,
 			params.SourceResearchItemID,
@@ -235,6 +239,7 @@ func (s *Store) CreateProposal(ctx context.Context, params CreateProposalParams)
 			&proposal.BacklogItemID,
 			&proposal.RevisionNumber,
 			&proposal.RevisionReason,
+			&proposal.SuccessCriteriaJSON,
 		)
 		if err != nil {
 			return fmt.Errorf("insert proposal: %w", err)
@@ -248,6 +253,29 @@ func (s *Store) CreateProposal(ctx context.Context, params CreateProposalParams)
 	}
 
 	return proposal, created, nil
+}
+
+func (s *Store) SetProposalSuccessCriteria(ctx context.Context, proposalID string, payload json.RawMessage) error {
+	if s.db == nil {
+		return fmt.Errorf("database not configured")
+	}
+
+	if len(payload) == 0 {
+		payload = json.RawMessage(`{"human_readable":[],"criteria":[]}`)
+	}
+
+	_, err := s.db.Exec(ctx, `
+		UPDATE proposals
+		SET success_criteria_json = $2,
+			updated_at = NOW()
+		WHERE id = $1::uuid
+	`, proposalID, payload)
+	if err != nil {
+		return fmt.Errorf("set proposal success criteria: %w", err)
+	}
+
+	s.publishLiveUpdate("proposal_success_criteria_updated", []string{live.TopicProposals, live.TopicControlPlane}, live.Ref{Kind: live.RefProposal, ID: strings.TrimSpace(proposalID)})
+	return nil
 }
 
 func (s *Store) ListProposalReviewCandidates(ctx context.Context, limit int) ([]ProposalReviewCandidate, error) {

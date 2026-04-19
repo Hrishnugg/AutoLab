@@ -183,21 +183,22 @@ func (p *OpenAIAnalysisProvider) PlanDiscoveryAgenda(ctx context.Context, req Di
 
 func (p *OpenAIAnalysisProvider) DraftProposal(ctx context.Context, req ProposalDraftRequest) (ProposalDraft, error) {
 	var output struct {
-		ThreadTitle     string          `json:"thread_title"`
-		ThreadGoal      string          `json:"thread_goal"`
-		ProposalTitle   string          `json:"proposal_title"`
-		ProposalSummary string          `json:"proposal_summary"`
-		Hypothesis      string          `json:"hypothesis"`
-		ExecutionPhases []ProposalPhase `json:"execution_phases"`
-		Inputs          []string        `json:"inputs"`
-		Baselines       []BaselineRef   `json:"baselines"`
-		EvaluationAxes  []string        `json:"evaluation_axes"`
-		Deliverables    []string        `json:"deliverables"`
-		SuccessCriteria []string        `json:"success_criteria"`
-		ComputeTier     string          `json:"compute_tier"`
-		ExpectedRuntime string          `json:"expected_runtime"`
-		GPUClass        string          `json:"gpu_class"`
-		Risks           []string        `json:"risks"`
+		ThreadTitle         string          `json:"thread_title"`
+		ThreadGoal          string          `json:"thread_goal"`
+		ProposalTitle       string          `json:"proposal_title"`
+		ProposalSummary     string          `json:"proposal_summary"`
+		Hypothesis          string          `json:"hypothesis"`
+		ExecutionPhases     []ProposalPhase `json:"execution_phases"`
+		Inputs              []string        `json:"inputs"`
+		Baselines           []BaselineRef   `json:"baselines"`
+		EvaluationAxes      []string        `json:"evaluation_axes"`
+		Deliverables        []string        `json:"deliverables"`
+		SuccessCriteria     []string        `json:"success_criteria"`
+		SuccessCriteriaSpec []CriterionSpec `json:"success_criteria_spec"`
+		ComputeTier         string          `json:"compute_tier"`
+		ExpectedRuntime     string          `json:"expected_runtime"`
+		GPUClass            string          `json:"gpu_class"`
+		Risks               []string        `json:"risks"`
 	}
 
 	call, err := p.runStructuredJSON(ctx, openAIAnalysisRequest{
@@ -214,22 +215,23 @@ func (p *OpenAIAnalysisProvider) DraftProposal(ctx context.Context, req Proposal
 	}
 
 	return ProposalDraft{
-		ThreadTitle:     output.ThreadTitle,
-		ThreadGoal:      output.ThreadGoal,
-		ProposalTitle:   output.ProposalTitle,
-		ProposalSummary: output.ProposalSummary,
-		Hypothesis:      output.Hypothesis,
-		ExecutionPhases: output.ExecutionPhases,
-		Inputs:          output.Inputs,
-		Baselines:       output.Baselines,
-		EvaluationAxes:  output.EvaluationAxes,
-		Deliverables:    output.Deliverables,
-		SuccessCriteria: output.SuccessCriteria,
-		ComputeTier:     output.ComputeTier,
-		ExpectedRuntime: output.ExpectedRuntime,
-		GPUClass:        output.GPUClass,
-		Risks:           output.Risks,
-		Call:            call,
+		ThreadTitle:         output.ThreadTitle,
+		ThreadGoal:          output.ThreadGoal,
+		ProposalTitle:       output.ProposalTitle,
+		ProposalSummary:     output.ProposalSummary,
+		Hypothesis:          output.Hypothesis,
+		ExecutionPhases:     output.ExecutionPhases,
+		Inputs:              output.Inputs,
+		Baselines:           output.Baselines,
+		EvaluationAxes:      output.EvaluationAxes,
+		Deliverables:        output.Deliverables,
+		SuccessCriteria:     output.SuccessCriteria,
+		SuccessCriteriaSpec: output.SuccessCriteriaSpec,
+		ComputeTier:         output.ComputeTier,
+		ExpectedRuntime:     output.ExpectedRuntime,
+		GPUClass:            output.GPUClass,
+		Risks:               output.Risks,
+		Call:                call,
 	}, nil
 }
 
@@ -739,7 +741,7 @@ func scoutPromptInstructions() string {
 }
 
 func architectPromptInstructions() string {
-	return "You are Architect, the planning layer for an autonomous AI/ML research lab. Given a promising paper and its context, draft a concrete internal research proposal and return JSON that exactly matches the schema. Prefer crisp, testable plans over broad speculation."
+	return "You are Architect, the planning layer for an autonomous AI/ML research lab. Given a promising paper and its context, draft a concrete internal research proposal and return JSON that exactly matches the schema. Prefer crisp, testable plans over broad speculation. When possible, include machine-readable success_criteria_spec entries that a downstream critic can evaluate."
 }
 
 func reviewerPromptInstructions() string {
@@ -945,6 +947,23 @@ func proposalDraftStructuredSchema() map[string]any {
 			"evaluation_axes":  stringArraySchema(),
 			"deliverables":     stringArraySchema(),
 			"success_criteria": stringArraySchema(),
+			"success_criteria_spec": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"name":                     map[string]any{"type": "string"},
+						"threshold":                map[string]any{"type": "number"},
+						"direction":                map[string]any{"type": "string", "enum": []string{"gte", "lte", "eq"}},
+						"unit":                     map[string]any{"type": "string"},
+						"baseline":                 map[string]any{"type": "string"},
+						"negative_result_is_valid": map[string]any{"type": "boolean"},
+						"notes":                    map[string]any{"type": "string"},
+					},
+					"required":             []string{"name"},
+					"additionalProperties": false,
+				},
+			},
 			"compute_tier":     map[string]any{"type": "string"},
 			"expected_runtime": map[string]any{"type": "string"},
 			"gpu_class":        map[string]any{"type": "string"},

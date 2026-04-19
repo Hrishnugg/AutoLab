@@ -359,6 +359,9 @@ func (s *Service) applyThreadProgramProposalRevisions(
 		if !created {
 			continue
 		}
+		if err := s.persistRevisionProposalSuccessCriteria(ctx, proposal.ID, source, revision); err != nil {
+			return nil, err
+		}
 
 		if err := s.research.UpdateProposalStatus(ctx, sourceProposalID, "superseded", nil); err != nil {
 			return nil, err

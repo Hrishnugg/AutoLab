@@ -10,149 +10,174 @@ import (
 )
 
 type Config struct {
-	AppEnv                         string
-	HTTPAddr                       string
-	HTTPRequestTimeout             time.Duration
-	OperatorAdminToken             string
-	DatabaseURL                    string
-	DBMaxConns                     int
-	DBMinConns                     int
-	LogLevelValue                  string
-	ShutdownTimeout                time.Duration
-	EnableBackgroundJobs           bool
-	DiscoveryInterval              time.Duration
-	WebDiscoveryInterval           time.Duration
-	DiscoveryRunOnStartup          bool
-	ScoutRunLimit                  int
-	ArchitectRunLimit              int
-	ReviewRunLimit                 int
-	CouncilRunLimit                int
-	EngineerDispatchLimit          int
-	EngineerSyncLimit              int
-	MemoryEmbedLimit               int
-	StrategicCouncilLimit          int
-	DefaultAnalysisProvider        string
-	DefaultComputeProvider         string
-	OpenAIAPIKey                   string
-	OpenAIAPIBaseURL               string
-	OpenAIAnalysisModel            string
-	OpenAIAnalysisReasoningEffort  string
-	OpenAIScoutReasoningEffort     string
-	OpenAIArchitectReasoningEffort string
-	OpenAIReviewerReasoningEffort  string
-	OpenAIAnalysisTimeout          time.Duration
-	AnthropicAPIKey                string
-	AnthropicAPIBaseURL            string
-	AnthropicAnalysisTimeout       time.Duration
-	AnthropicCouncilModel          string
-	AnthropicCouncilThinkingType   string
-	AnthropicCouncilThinkingEffort string
-	AnthropicCouncilThinkingBudget int
-	GeminiAPIKey                   string
-	GeminiAPIBaseURL               string
-	GeminiAnalysisTimeout          time.Duration
-	GeminiCouncilModel             string
-	GeminiCouncilThinkingLevel     string
-	GeminiCouncilThinkingBudget    int
-	DeepSeekAPIKey                 string
-	DeepSeekAPIBaseURL             string
-	DeepSeekAnalysisTimeout        time.Duration
-	DeepSeekStrategicModel         string
-	KimiAPIKey                     string
-	KimiAPIBaseURL                 string
-	KimiAnalysisTimeout            time.Duration
-	KimiStrategicModel             string
-	ModalTokenID                   string
-	ModalTokenSecret               string
-	ModalEnvironment               string
-	ModalAppName                   string
-	ModalBaseImage                 string
-	ModalCPU                       float64
-	ModalMemoryMiB                 int
-	EnableOpenAlexDiscovery        bool
-	OpenAlexAPIURL                 string
-	OpenAlexHTTPTimeout            time.Duration
-	OpenAlexQuery                  string
-	OpenAlexMaxResults             int
-	EnableSemanticScholarDiscovery bool
-	SemanticScholarAPIURL          string
-	SemanticScholarHTTPTimeout     time.Duration
-	SemanticScholarQuery           string
-	SemanticScholarMaxResults      int
-	SemanticScholarAPIKey          string
-	EnablePapersWithCodeDiscovery  bool
-	PapersWithCodeAPIURL           string
-	PapersWithCodeHTTPTimeout      time.Duration
-	PapersWithCodeQuery            string
-	PapersWithCodeMaxResults       int
-	EnableGitHubDiscovery          bool
-	GitHubAPIURL                   string
-	GitHubHTTPTimeout              time.Duration
-	GitHubQuery                    string
-	GitHubMaxResults               int
-	GitHubToken                    string
-	EnableHuggingFaceDiscovery     bool
-	HuggingFaceAPIURL              string
-	HuggingFaceHTTPTimeout         time.Duration
-	HuggingFaceQuery               string
-	HuggingFaceMaxResults          int
-	HuggingFaceToken               string
-	EnableReleaseFeedsDiscovery    bool
-	ReleaseFeedsHTTPTimeout        time.Duration
-	ReleaseFeedsQuery              string
-	ReleaseFeedsMaxResults         int
-	EnableWebDiscovery             bool
-	WebSearchQuery                 string
-	WebSearchMaxResults            int
-	EnableSocialNewsDiscovery      bool
-	SocialNewsQuery                string
-	SocialNewsMaxResults           int
-	DiscoveryTopicShards           []string
-	BrowserUsePythonBin            string
-	BrowserUseWorkerPath           string
-	BrowserUseSearchEngine         string
-	BrowserUseAllowlistProfilePath string
-	BrowserUseAuthProfileDir       string
-	BrowserUseTaskTimeout          time.Duration
-	BrowserUseMaxPagesPerTask      int
-	OpenAICouncilPrimaryModel      string
-	OpenAICouncilPrimaryReasoning  string
-	StrategicCouncilInterval       time.Duration
-	StrategicPrimaryAxisWeight     float64
-	StrategicDisagreementThreshold float64
-	StrategicMoonshotTargetPct     int
-	StrategicCoreTargetPct         int
-	StrategicMicroTargetPct        int
-	StrategicMinActiveMoonshots    int
-	TasteConvergenceInterval       time.Duration
-	TasteOutcomeBackfillInterval   time.Duration
-	TasteBacktestSampleLimit       int
-	TasteHighThreshold             float64
-	TasteHighConfidenceThreshold   float64
-	TasteOutcomeHighThreshold      float64
-	TasteConvergenceWindowDays     int
-	TasteConvergenceMinMatches     int
-	TasteInternalConsistencyDays   int
-	ArxivAPIURL                    string
-	ArxivCategories                []string
-	ArxivMaxResults                int
-	ArxivHTTPTimeout               time.Duration
-	PDFHTTPTimeout                 time.Duration
-	PDFMaxBytes                    int64
-	ArtifactsDir                   string
-	WorkspacesDir                  string
-	LocalPythonBin                 string
-	LocalExecTimeout               time.Duration
-	LocalPromotionMaxRuntime       time.Duration
-	LocalPromotionMaxBudgetCents   int64
-	LocalCapabilityAutoDetect      bool
-	LocalCapabilityAutoDetectSet   bool
-	LocalCapabilityMaxCPU          *float64
-	LocalCapabilityMaxMemoryMiB    *int
-	LocalCapabilityGPUClasses      []string
-	LocalCapabilityGPUClassesSet   bool
-	LocalCapabilityMaxRuntime      *time.Duration
-	LocalCapabilityMaxBudgetCents  *int64
+	AppEnv                            string
+	HTTPAddr                          string
+	HTTPRequestTimeout                time.Duration
+	OperatorAdminToken                string
+	DatabaseURL                       string
+	DBMaxConns                        int
+	DBMinConns                        int
+	LogLevelValue                     string
+	ShutdownTimeout                   time.Duration
+	EnableBackgroundJobs              bool
+	DiscoveryInterval                 time.Duration
+	WebDiscoveryInterval              time.Duration
+	DiscoveryRunOnStartup             bool
+	ScoutRunLimit                     int
+	ArchitectRunLimit                 int
+	ReviewRunLimit                    int
+	CouncilRunLimit                   int
+	EngineerDispatchLimit             int
+	EngineerSyncLimit                 int
+	MemoryEmbedLimit                  int
+	StrategicCouncilLimit             int
+	DefaultAnalysisProvider           string
+	DefaultComputeProvider            string
+	AutoLabResearchRoot               string
+	AutoLabMCPEnabled                 bool
+	AutoLabMCPMountPath               string
+	OpencodeBinary                    string
+	OpencodeVersionPin                string
+	OpencodeServerPort                int
+	OpencodeServerHost                string
+	OpencodeServerUsername            string
+	OpencodeServerPassword            string
+	EngineerSessionsEnabled           bool
+	EngineerSessionTimeout            time.Duration
+	EngineerIterationCap              int
+	EngineerTurnsPerIteration         int
+	EngineerTokensPerTurn             int
+	EngineerTokensPerIteration        int
+	EngineerDollarsPerExperimentCents int64
+	EngineerDiskSoftQuotaMB           int64
+	EngineerDiskHardQuotaMB           int64
+	EngineerPlanProvider              string
+	EngineerPlanModel                 string
+	EngineerBuildProvider             string
+	EngineerBuildModel                string
+	CriticProvider                    string
+	CriticModel                       string
+	CriticReviseRateAlert             float64
+	OpenAIAPIKey                      string
+	OpenAIAPIBaseURL                  string
+	OpenAIAnalysisModel               string
+	OpenAIAnalysisReasoningEffort     string
+	OpenAIScoutReasoningEffort        string
+	OpenAIArchitectReasoningEffort    string
+	OpenAIReviewerReasoningEffort     string
+	OpenAIAnalysisTimeout             time.Duration
+	AnthropicAPIKey                   string
+	AnthropicAPIBaseURL               string
+	AnthropicAnalysisTimeout          time.Duration
+	AnthropicCouncilModel             string
+	AnthropicCouncilThinkingType      string
+	AnthropicCouncilThinkingEffort    string
+	AnthropicCouncilThinkingBudget    int
+	GeminiAPIKey                      string
+	GeminiAPIBaseURL                  string
+	GeminiAnalysisTimeout             time.Duration
+	GeminiCouncilModel                string
+	GeminiCouncilThinkingLevel        string
+	GeminiCouncilThinkingBudget       int
+	DeepSeekAPIKey                    string
+	DeepSeekAPIBaseURL                string
+	DeepSeekAnalysisTimeout           time.Duration
+	DeepSeekStrategicModel            string
+	KimiAPIKey                        string
+	KimiAPIBaseURL                    string
+	KimiAnalysisTimeout               time.Duration
+	KimiStrategicModel                string
+	ModalTokenID                      string
+	ModalTokenSecret                  string
+	ModalEnvironment                  string
+	ModalAppName                      string
+	ModalBaseImage                    string
+	ModalCPU                          float64
+	ModalMemoryMiB                    int
+	EnableOpenAlexDiscovery           bool
+	OpenAlexAPIURL                    string
+	OpenAlexHTTPTimeout               time.Duration
+	OpenAlexQuery                     string
+	OpenAlexMaxResults                int
+	EnableSemanticScholarDiscovery    bool
+	SemanticScholarAPIURL             string
+	SemanticScholarHTTPTimeout        time.Duration
+	SemanticScholarQuery              string
+	SemanticScholarMaxResults         int
+	SemanticScholarAPIKey             string
+	EnablePapersWithCodeDiscovery     bool
+	PapersWithCodeAPIURL              string
+	PapersWithCodeHTTPTimeout         time.Duration
+	PapersWithCodeQuery               string
+	PapersWithCodeMaxResults          int
+	EnableGitHubDiscovery             bool
+	GitHubAPIURL                      string
+	GitHubHTTPTimeout                 time.Duration
+	GitHubQuery                       string
+	GitHubMaxResults                  int
+	GitHubToken                       string
+	EnableHuggingFaceDiscovery        bool
+	HuggingFaceAPIURL                 string
+	HuggingFaceHTTPTimeout            time.Duration
+	HuggingFaceQuery                  string
+	HuggingFaceMaxResults             int
+	HuggingFaceToken                  string
+	EnableReleaseFeedsDiscovery       bool
+	ReleaseFeedsHTTPTimeout           time.Duration
+	ReleaseFeedsQuery                 string
+	ReleaseFeedsMaxResults            int
+	EnableWebDiscovery                bool
+	WebSearchQuery                    string
+	WebSearchMaxResults               int
+	EnableSocialNewsDiscovery         bool
+	SocialNewsQuery                   string
+	SocialNewsMaxResults              int
+	DiscoveryTopicShards              []string
+	BrowserUsePythonBin               string
+	BrowserUseWorkerPath              string
+	BrowserUseSearchEngine            string
+	BrowserUseAllowlistProfilePath    string
+	BrowserUseAuthProfileDir          string
+	BrowserUseTaskTimeout             time.Duration
+	BrowserUseMaxPagesPerTask         int
+	OpenAICouncilPrimaryModel         string
+	OpenAICouncilPrimaryReasoning     string
+	StrategicCouncilInterval          time.Duration
+	StrategicPrimaryAxisWeight        float64
+	StrategicDisagreementThreshold    float64
+	StrategicMoonshotTargetPct        int
+	StrategicCoreTargetPct            int
+	StrategicMicroTargetPct           int
+	StrategicMinActiveMoonshots       int
+	TasteConvergenceInterval          time.Duration
+	TasteOutcomeBackfillInterval      time.Duration
+	TasteBacktestSampleLimit          int
+	TasteHighThreshold                float64
+	TasteHighConfidenceThreshold      float64
+	TasteOutcomeHighThreshold         float64
+	TasteConvergenceWindowDays        int
+	TasteConvergenceMinMatches        int
+	TasteInternalConsistencyDays      int
+	ArxivAPIURL                       string
+	ArxivCategories                   []string
+	ArxivMaxResults                   int
+	ArxivHTTPTimeout                  time.Duration
+	PDFHTTPTimeout                    time.Duration
+	PDFMaxBytes                       int64
+	ArtifactsDir                      string
+	WorkspacesDir                     string
+	LocalPythonBin                    string
+	LocalExecTimeout                  time.Duration
+	LocalPromotionMaxRuntime          time.Duration
+	LocalPromotionMaxBudgetCents      int64
+	LocalCapabilityAutoDetect         bool
+	LocalCapabilityAutoDetectSet      bool
+	LocalCapabilityMaxCPU             *float64
+	LocalCapabilityMaxMemoryMiB       *int
+	LocalCapabilityGPUClasses         []string
+	LocalCapabilityGPUClassesSet      bool
+	LocalCapabilityMaxRuntime         *time.Duration
+	LocalCapabilityMaxBudgetCents     *int64
 }
 
 func Load() (Config, error) {
@@ -215,6 +240,28 @@ func Load() (Config, error) {
 	}
 
 	engineerSyncLimit, err := parsePositiveInt("ENGINEER_SYNC_LIMIT", 25)
+	if err != nil {
+		return Config{}, err
+	}
+
+	opencodeServerPort, err := parseNonNegativeInt("OPENCODE_SERVER_PORT", 4096)
+	if err != nil {
+		return Config{}, err
+	}
+
+	engineerIterationCap, err := parsePositiveInt("ENGINEER_ITERATION_CAP", 4)
+	if err != nil {
+		return Config{}, err
+	}
+	engineerTurnsPerIteration, err := parsePositiveInt("ENGINEER_TURNS_PER_ITERATION", 30)
+	if err != nil {
+		return Config{}, err
+	}
+	engineerTokensPerTurn, err := parsePositiveInt("ENGINEER_TOKENS_PER_TURN", 20000)
+	if err != nil {
+		return Config{}, err
+	}
+	engineerTokensPerIteration, err := parsePositiveInt("ENGINEER_TOKENS_PER_ITERATION", 120000)
 	if err != nil {
 		return Config{}, err
 	}
@@ -319,6 +366,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("parse KIMI_ANALYSIS_TIMEOUT: %w", err)
 	}
+	engineerSessionTimeout, err := time.ParseDuration(envOrDefault("ENGINEER_SESSION_TIMEOUT", "2h"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse ENGINEER_SESSION_TIMEOUT: %w", err)
+	}
 	browserUseTaskTimeout, err := time.ParseDuration(envOrDefault("BROWSER_USE_TASK_TIMEOUT", "3m"))
 	if err != nil {
 		return Config{}, fmt.Errorf("parse BROWSER_USE_TASK_TIMEOUT: %w", err)
@@ -404,6 +455,18 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	engineerDollarsPerExperimentCents, err := parsePositiveInt64("ENGINEER_DOLLARS_PER_EXPERIMENT_CENTS", 2500)
+	if err != nil {
+		return Config{}, err
+	}
+	engineerDiskSoftQuotaMB, err := parsePositiveInt64("ENGINEER_DISK_SOFT_QUOTA_MB", 10240)
+	if err != nil {
+		return Config{}, err
+	}
+	engineerDiskHardQuotaMB, err := parsePositiveInt64("ENGINEER_DISK_HARD_QUOTA_MB", 20480)
+	if err != nil {
+		return Config{}, err
+	}
 	localCapabilityMaxBudgetCents, localCapabilityMaxBudgetCentsSet, err := parseOptionalPositiveInt64("LOCAL_CAPABILITY_MAX_BUDGET_CENTS")
 	if err != nil {
 		return Config{}, err
@@ -446,6 +509,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	criticReviseRateAlert, err := parsePositiveFloat64("CRITIC_REVISE_RATE_ALERT", 0.3)
+	if err != nil {
+		return Config{}, err
+	}
 	strategicMoonshotTargetPct, err := parsePositiveInt("STRATEGIC_MOONSHOT_TARGET_PCT", 15)
 	if err != nil {
 		return Config{}, err
@@ -469,150 +536,191 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	autoLabResearchRoot := envOrDefault("AUTOLAB_RESEARCH_ROOT", os.ExpandEnv("$HOME/research/autolab"))
+	autoLabMCPEnabled := parseBool("AUTOLAB_MCP_ENABLED", true)
+	autoLabMCPMountPath := envOrDefault("AUTOLAB_MCP_MOUNT_PATH", "/api/v1/mcp/engineer")
+	opencodeBinary := envOrDefault("OPENCODE_BINARY", "opencode")
+	opencodeVersionPin := envOrDefault("OPENCODE_VERSION_PIN", "v1.4.11")
+	opencodeServerHost := envOrDefault("OPENCODE_SERVER_HOST", "127.0.0.1")
+	opencodeServerUsername := envOrDefault("OPENCODE_SERVER_USERNAME", "autolab")
+	opencodeServerPassword := strings.TrimSpace(os.Getenv("OPENCODE_SERVER_PASSWORD"))
+	engineerSessionsEnabled := parseBool("ENGINEER_SESSIONS_ENABLED", false)
+	engineerPlanProvider := envOrDefault("ENGINEER_PLAN_PROVIDER", "anthropic")
+	engineerPlanModel := envOrDefault("ENGINEER_PLAN_MODEL", "claude-haiku-4-5-20251001")
+	engineerBuildProvider := envOrDefault("ENGINEER_BUILD_PROVIDER", "anthropic")
+	engineerBuildModel := envOrDefault("ENGINEER_BUILD_MODEL", "claude-sonnet-4-6")
+	criticProvider := envOrDefault("CRITIC_PROVIDER", "anthropic")
+	criticModel := envOrDefault("CRITIC_MODEL", "claude-sonnet-4-6")
+
 	return Config{
-		AppEnv:                         envOrDefault("APP_ENV", "development"),
-		HTTPAddr:                       envOrDefault("HTTP_ADDR", ":8080"),
-		HTTPRequestTimeout:             httpRequestTimeout,
-		OperatorAdminToken:             strings.TrimSpace(os.Getenv("OPERATOR_ADMIN_TOKEN")),
-		DatabaseURL:                    strings.TrimSpace(os.Getenv("DATABASE_URL")),
-		DBMaxConns:                     dbMaxConns,
-		DBMinConns:                     dbMinConns,
-		LogLevelValue:                  envOrDefault("LOG_LEVEL", "info"),
-		ShutdownTimeout:                shutdownTimeout,
-		EnableBackgroundJobs:           parseBool("ENABLE_BACKGROUND_JOBS", true),
-		DiscoveryInterval:              discoveryInterval,
-		WebDiscoveryInterval:           webDiscoveryInterval,
-		DiscoveryRunOnStartup:          parseBool("DISCOVERY_RUN_ON_STARTUP", true),
-		ScoutRunLimit:                  scoutRunLimit,
-		ArchitectRunLimit:              architectRunLimit,
-		ReviewRunLimit:                 reviewRunLimit,
-		CouncilRunLimit:                councilRunLimit,
-		StrategicCouncilLimit:          strategicCouncilLimit,
-		EngineerDispatchLimit:          engineerDispatchLimit,
-		EngineerSyncLimit:              engineerSyncLimit,
-		MemoryEmbedLimit:               memoryEmbedLimit,
-		DefaultAnalysisProvider:        envOrDefault("DEFAULT_ANALYSIS_PROVIDER", "mock"),
-		DefaultComputeProvider:         envOrDefault("DEFAULT_COMPUTE_PROVIDER", "mock"),
-		OpenAIAPIKey:                   strings.TrimSpace(os.Getenv("OPENAI_API_KEY")),
-		OpenAIAPIBaseURL:               envOrDefault("OPENAI_API_BASE_URL", "https://api.openai.com/v1"),
-		OpenAIAnalysisModel:            envOrDefault("OPENAI_ANALYSIS_MODEL", "gpt-5.4"),
-		OpenAIAnalysisReasoningEffort:  openAIAnalysisReasoningEffort,
-		OpenAIScoutReasoningEffort:     openAIScoutReasoningEffort,
-		OpenAIArchitectReasoningEffort: openAIArchitectReasoningEffort,
-		OpenAIReviewerReasoningEffort:  openAIReviewerReasoningEffort,
-		OpenAIAnalysisTimeout:          openAIAnalysisTimeout,
-		AnthropicAPIKey:                strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY")),
-		AnthropicAPIBaseURL:            envOrDefault("ANTHROPIC_API_BASE_URL", "https://api.anthropic.com/v1"),
-		AnthropicAnalysisTimeout:       anthropicAnalysisTimeout,
-		AnthropicCouncilModel:          envOrDefault("ANTHROPIC_COUNCIL_MODEL", "claude-sonnet-4-5"),
-		AnthropicCouncilThinkingType:   envOrDefault("ANTHROPIC_COUNCIL_THINKING_TYPE", "adaptive"),
-		AnthropicCouncilThinkingEffort: strings.ToLower(strings.TrimSpace(os.Getenv("ANTHROPIC_COUNCIL_THINKING_EFFORT"))),
-		AnthropicCouncilThinkingBudget: anthropicCouncilThinkingBudget,
-		GeminiAPIKey:                   strings.TrimSpace(os.Getenv("GEMINI_API_KEY")),
-		GeminiAPIBaseURL:               envOrDefault("GEMINI_API_BASE_URL", "https://generativelanguage.googleapis.com/v1beta"),
-		GeminiAnalysisTimeout:          geminiAnalysisTimeout,
-		GeminiCouncilModel:             envOrDefault("GEMINI_COUNCIL_MODEL", "gemini-2.5-pro"),
-		GeminiCouncilThinkingLevel:     strings.ToLower(strings.TrimSpace(os.Getenv("GEMINI_COUNCIL_THINKING_LEVEL"))),
-		GeminiCouncilThinkingBudget:    geminiCouncilThinkingBudget,
-		DeepSeekAPIKey:                 strings.TrimSpace(os.Getenv("DEEPSEEK_API_KEY")),
-		DeepSeekAPIBaseURL:             envOrAliasDefault([]string{"DEEPSEEK_API_BASE_URL"}, "https://api.deepseek.com"),
-		DeepSeekAnalysisTimeout:        deepSeekAnalysisTimeout,
-		DeepSeekStrategicModel:         envOrDefault("DEEPSEEK_STRATEGIC_MODEL", "deepseek-reasoner"),
-		KimiAPIKey:                     strings.TrimSpace(envOrAliasDefault([]string{"MOONSHOT_API_KEY", "KIMI_API_KEY"}, "")),
-		KimiAPIBaseURL:                 envOrAliasDefault([]string{"MOONSHOT_API_BASE_URL", "KIMI_API_BASE_URL"}, "https://api.moonshot.ai/v1"),
-		KimiAnalysisTimeout:            kimiAnalysisTimeout,
-		KimiStrategicModel:             envOrAliasDefault([]string{"MOONSHOT_STRATEGIC_MODEL", "KIMI_STRATEGIC_MODEL"}, "kimi-k2.5"),
-		ModalTokenID:                   strings.TrimSpace(os.Getenv("MODAL_TOKEN_ID")),
-		ModalTokenSecret:               strings.TrimSpace(os.Getenv("MODAL_TOKEN_SECRET")),
-		ModalEnvironment:               strings.TrimSpace(os.Getenv("MODAL_ENVIRONMENT")),
-		ModalAppName:                   envOrDefault("MODAL_APP_NAME", "autolab-engineer"),
-		ModalBaseImage:                 envOrDefault("MODAL_BASE_IMAGE", "python:3.11-slim"),
-		ModalCPU:                       modalCPU,
-		ModalMemoryMiB:                 modalMemoryMiB,
-		EnableOpenAlexDiscovery:        parseBool("ENABLE_OPENALEX_DISCOVERY", false),
-		OpenAlexAPIURL:                 envOrDefault("OPENALEX_API_URL", "https://api.openalex.org/works"),
-		OpenAlexHTTPTimeout:            openAlexHTTPTimeout,
-		OpenAlexQuery:                  envOrDefault("OPENALEX_QUERY", "artificial intelligence machine learning language model agents multimodal"),
-		OpenAlexMaxResults:             openAlexMaxResults,
-		EnableSemanticScholarDiscovery: parseBool("ENABLE_SEMANTIC_SCHOLAR_DISCOVERY", false),
-		SemanticScholarAPIURL:          envOrDefault("SEMANTIC_SCHOLAR_API_URL", "https://api.semanticscholar.org/graph/v1/paper/search/bulk"),
-		SemanticScholarHTTPTimeout:     semanticScholarHTTPTimeout,
-		SemanticScholarQuery:           envOrDefault("SEMANTIC_SCHOLAR_QUERY", "artificial intelligence machine learning language model agents multimodal"),
-		SemanticScholarMaxResults:      semanticScholarMaxResults,
-		SemanticScholarAPIKey:          strings.TrimSpace(os.Getenv("SEMANTIC_SCHOLAR_API_KEY")),
-		EnablePapersWithCodeDiscovery:  parseBool("ENABLE_PAPERSWITHCODE_DISCOVERY", false),
-		PapersWithCodeAPIURL:           envOrDefault("PAPERSWITHCODE_API_URL", "https://huggingface.co/papers/trending"),
-		PapersWithCodeHTTPTimeout:      papersWithCodeHTTPTimeout,
-		PapersWithCodeQuery:            envOrDefault("PAPERSWITHCODE_QUERY", "benchmark leaderboard sota evaluation"),
-		PapersWithCodeMaxResults:       papersWithCodeMaxResults,
-		EnableGitHubDiscovery:          parseBool("ENABLE_GITHUB_DISCOVERY", false),
-		GitHubAPIURL:                   envOrDefault("GITHUB_API_URL", "https://api.github.com/search/repositories"),
-		GitHubHTTPTimeout:              gitHubHTTPTimeout,
-		GitHubQuery:                    envOrDefault("GITHUB_QUERY", "llm agents"),
-		GitHubMaxResults:               gitHubMaxResults,
-		GitHubToken:                    strings.TrimSpace(os.Getenv("GITHUB_TOKEN")),
-		EnableHuggingFaceDiscovery:     parseBool("ENABLE_HUGGINGFACE_DISCOVERY", false),
-		HuggingFaceAPIURL:              envOrDefault("HUGGINGFACE_API_URL", "https://huggingface.co/api/models"),
-		HuggingFaceHTTPTimeout:         huggingFaceHTTPTimeout,
-		HuggingFaceQuery:               envOrDefault("HUGGINGFACE_QUERY", "agent"),
-		HuggingFaceMaxResults:          huggingFaceMaxResults,
-		HuggingFaceToken:               strings.TrimSpace(os.Getenv("HUGGINGFACE_TOKEN")),
-		EnableReleaseFeedsDiscovery:    parseBool("ENABLE_RELEASEFEEDS_DISCOVERY", false),
-		ReleaseFeedsHTTPTimeout:        releaseFeedsHTTPTimeout,
-		ReleaseFeedsQuery:              envOrDefault("RELEASEFEEDS_QUERY", "model release benchmark evaluation launch"),
-		ReleaseFeedsMaxResults:         releaseFeedsMaxResults,
-		EnableWebDiscovery:             parseBool("ENABLE_WEB_DISCOVERY", false),
-		WebSearchQuery:                 envOrDefault("WEB_DISCOVERY_QUERY", "latest ai research releases benchmarks model announcements"),
-		WebSearchMaxResults:            webSearchMaxResults,
-		EnableSocialNewsDiscovery:      parseBool("ENABLE_SOCIALNEWS_DISCOVERY", false),
-		SocialNewsQuery:                envOrDefault("SOCIALNEWS_QUERY", "latest ai release benchmark discussion"),
-		SocialNewsMaxResults:           socialNewsMaxResults,
-		DiscoveryTopicShards:           parseCSV(envOrDefault("DISCOVERY_TOPIC_SHARDS", "agents,foundation_models,multimodal,ml_systems,open_source_repos,model_releases")),
-		BrowserUsePythonBin:            envOrDefault("BROWSER_USE_PYTHON_BIN", "python3"),
-		BrowserUseWorkerPath:           envOrDefault("BROWSER_USE_WORKER_PATH", "workers/browser_use_scout/worker.py"),
-		BrowserUseSearchEngine:         envOrDefault("BROWSER_USE_SEARCH_ENGINE", "DuckDuckGo"),
-		BrowserUseAllowlistProfilePath: envOrDefault("BROWSER_USE_ALLOWLIST_PROFILE_PATH", "workers/browser_use_scout/allowlists/default.json"),
-		BrowserUseAuthProfileDir:       envOrDefault("BROWSER_USE_AUTH_PROFILE_DIR", ".data/browser_profiles"),
-		BrowserUseTaskTimeout:          browserUseTaskTimeout,
-		BrowserUseMaxPagesPerTask:      browserUseMaxPagesPerTask,
-		OpenAICouncilPrimaryModel:      envOrDefault("OPENAI_COUNCIL_PRIMARY_MODEL", envOrDefault("OPENAI_ANALYSIS_MODEL", "gpt-5.4")),
-		OpenAICouncilPrimaryReasoning:  openAICouncilPrimaryReasoning,
-		StrategicCouncilInterval:       strategicCouncilInterval,
-		StrategicPrimaryAxisWeight:     strategicPrimaryAxisWeight,
-		StrategicDisagreementThreshold: strategicDisagreementThreshold,
-		StrategicMoonshotTargetPct:     strategicMoonshotTargetPct,
-		StrategicCoreTargetPct:         strategicCoreTargetPct,
-		StrategicMicroTargetPct:        strategicMicroTargetPct,
-		StrategicMinActiveMoonshots:    strategicMinActiveMoonshots,
-		TasteConvergenceInterval:       tasteConvergenceInterval,
-		TasteOutcomeBackfillInterval:   tasteOutcomeBackfillInterval,
-		TasteBacktestSampleLimit:       tasteBacktestSampleLimit,
-		TasteHighThreshold:             tasteHighThreshold,
-		TasteHighConfidenceThreshold:   tasteHighConfidenceThreshold,
-		TasteOutcomeHighThreshold:      tasteOutcomeHighThreshold,
-		TasteConvergenceWindowDays:     tasteConvergenceWindowDays,
-		TasteConvergenceMinMatches:     tasteConvergenceMinMatches,
-		TasteInternalConsistencyDays:   tasteInternalConsistencyDays,
-		ArxivAPIURL:                    envOrDefault("ARXIV_API_URL", "https://export.arxiv.org/api/query"),
-		ArxivCategories:                parseCSV(envOrDefault("ARXIV_CATEGORIES", "cs.AI,cs.LG,cs.CL,stat.ML")),
-		ArxivMaxResults:                arxivMaxResults,
-		ArxivHTTPTimeout:               arxivHTTPTimeout,
-		PDFHTTPTimeout:                 pdfHTTPTimeout,
-		PDFMaxBytes:                    pdfMaxBytes,
-		ArtifactsDir:                   envOrDefault("ARTIFACTS_DIR", ".data/artifacts"),
-		WorkspacesDir:                  envOrDefault("WORKSPACES_DIR", ".data/workspaces"),
-		LocalPythonBin:                 envOrDefault("LOCAL_PYTHON_BIN", "python3"),
-		LocalExecTimeout:               localExecTimeout,
-		LocalPromotionMaxRuntime:       localPromotionMaxRuntime,
-		LocalPromotionMaxBudgetCents:   localPromotionMaxBudgetCents,
-		LocalCapabilityAutoDetect:      boolOrDefault(localCapabilityAutoDetect, localCapabilityAutoDetectSet, true),
-		LocalCapabilityAutoDetectSet:   localCapabilityAutoDetectSet,
-		LocalCapabilityMaxCPU:          optionalFloat64Ptr(localCapabilityMaxCPU, localCapabilityMaxCPUSet),
-		LocalCapabilityMaxMemoryMiB:    optionalIntPtr(localCapabilityMaxMemoryMiB, localCapabilityMaxMemoryMiBSet),
-		LocalCapabilityGPUClasses:      localCapabilityGPUClasses,
-		LocalCapabilityGPUClassesSet:   localCapabilityGPUClassesSet,
-		LocalCapabilityMaxRuntime:      optionalDurationPtr(localCapabilityMaxRuntime, localCapabilityMaxRuntimeSet),
-		LocalCapabilityMaxBudgetCents:  optionalInt64Ptr(localCapabilityMaxBudgetCents, localCapabilityMaxBudgetCentsSet),
+		AppEnv:                            envOrDefault("APP_ENV", "development"),
+		HTTPAddr:                          envOrDefault("HTTP_ADDR", ":8080"),
+		HTTPRequestTimeout:                httpRequestTimeout,
+		OperatorAdminToken:                strings.TrimSpace(os.Getenv("OPERATOR_ADMIN_TOKEN")),
+		DatabaseURL:                       strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		DBMaxConns:                        dbMaxConns,
+		DBMinConns:                        dbMinConns,
+		LogLevelValue:                     envOrDefault("LOG_LEVEL", "info"),
+		ShutdownTimeout:                   shutdownTimeout,
+		EnableBackgroundJobs:              parseBool("ENABLE_BACKGROUND_JOBS", true),
+		DiscoveryInterval:                 discoveryInterval,
+		WebDiscoveryInterval:              webDiscoveryInterval,
+		DiscoveryRunOnStartup:             parseBool("DISCOVERY_RUN_ON_STARTUP", true),
+		ScoutRunLimit:                     scoutRunLimit,
+		ArchitectRunLimit:                 architectRunLimit,
+		ReviewRunLimit:                    reviewRunLimit,
+		CouncilRunLimit:                   councilRunLimit,
+		StrategicCouncilLimit:             strategicCouncilLimit,
+		EngineerDispatchLimit:             engineerDispatchLimit,
+		EngineerSyncLimit:                 engineerSyncLimit,
+		MemoryEmbedLimit:                  memoryEmbedLimit,
+		DefaultAnalysisProvider:           envOrDefault("DEFAULT_ANALYSIS_PROVIDER", "mock"),
+		DefaultComputeProvider:            envOrDefault("DEFAULT_COMPUTE_PROVIDER", "mock"),
+		AutoLabResearchRoot:               autoLabResearchRoot,
+		AutoLabMCPEnabled:                 autoLabMCPEnabled,
+		AutoLabMCPMountPath:               autoLabMCPMountPath,
+		OpencodeBinary:                    opencodeBinary,
+		OpencodeVersionPin:                opencodeVersionPin,
+		OpencodeServerPort:                opencodeServerPort,
+		OpencodeServerHost:                opencodeServerHost,
+		OpencodeServerUsername:            opencodeServerUsername,
+		OpencodeServerPassword:            opencodeServerPassword,
+		EngineerSessionsEnabled:           engineerSessionsEnabled,
+		EngineerSessionTimeout:            engineerSessionTimeout,
+		EngineerIterationCap:              engineerIterationCap,
+		EngineerTurnsPerIteration:         engineerTurnsPerIteration,
+		EngineerTokensPerTurn:             engineerTokensPerTurn,
+		EngineerTokensPerIteration:        engineerTokensPerIteration,
+		EngineerDollarsPerExperimentCents: engineerDollarsPerExperimentCents,
+		EngineerDiskSoftQuotaMB:           engineerDiskSoftQuotaMB,
+		EngineerDiskHardQuotaMB:           engineerDiskHardQuotaMB,
+		EngineerPlanProvider:              engineerPlanProvider,
+		EngineerPlanModel:                 engineerPlanModel,
+		EngineerBuildProvider:             engineerBuildProvider,
+		EngineerBuildModel:                engineerBuildModel,
+		CriticProvider:                    criticProvider,
+		CriticModel:                       criticModel,
+		CriticReviseRateAlert:             criticReviseRateAlert,
+		OpenAIAPIKey:                      strings.TrimSpace(os.Getenv("OPENAI_API_KEY")),
+		OpenAIAPIBaseURL:                  envOrDefault("OPENAI_API_BASE_URL", "https://api.openai.com/v1"),
+		OpenAIAnalysisModel:               envOrDefault("OPENAI_ANALYSIS_MODEL", "gpt-5.4"),
+		OpenAIAnalysisReasoningEffort:     openAIAnalysisReasoningEffort,
+		OpenAIScoutReasoningEffort:        openAIScoutReasoningEffort,
+		OpenAIArchitectReasoningEffort:    openAIArchitectReasoningEffort,
+		OpenAIReviewerReasoningEffort:     openAIReviewerReasoningEffort,
+		OpenAIAnalysisTimeout:             openAIAnalysisTimeout,
+		AnthropicAPIKey:                   strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY")),
+		AnthropicAPIBaseURL:               envOrDefault("ANTHROPIC_API_BASE_URL", "https://api.anthropic.com/v1"),
+		AnthropicAnalysisTimeout:          anthropicAnalysisTimeout,
+		AnthropicCouncilModel:             envOrDefault("ANTHROPIC_COUNCIL_MODEL", "claude-sonnet-4-5"),
+		AnthropicCouncilThinkingType:      envOrDefault("ANTHROPIC_COUNCIL_THINKING_TYPE", "adaptive"),
+		AnthropicCouncilThinkingEffort:    strings.ToLower(strings.TrimSpace(os.Getenv("ANTHROPIC_COUNCIL_THINKING_EFFORT"))),
+		AnthropicCouncilThinkingBudget:    anthropicCouncilThinkingBudget,
+		GeminiAPIKey:                      strings.TrimSpace(os.Getenv("GEMINI_API_KEY")),
+		GeminiAPIBaseURL:                  envOrDefault("GEMINI_API_BASE_URL", "https://generativelanguage.googleapis.com/v1beta"),
+		GeminiAnalysisTimeout:             geminiAnalysisTimeout,
+		GeminiCouncilModel:                envOrDefault("GEMINI_COUNCIL_MODEL", "gemini-2.5-pro"),
+		GeminiCouncilThinkingLevel:        strings.ToLower(strings.TrimSpace(os.Getenv("GEMINI_COUNCIL_THINKING_LEVEL"))),
+		GeminiCouncilThinkingBudget:       geminiCouncilThinkingBudget,
+		DeepSeekAPIKey:                    strings.TrimSpace(os.Getenv("DEEPSEEK_API_KEY")),
+		DeepSeekAPIBaseURL:                envOrAliasDefault([]string{"DEEPSEEK_API_BASE_URL"}, "https://api.deepseek.com"),
+		DeepSeekAnalysisTimeout:           deepSeekAnalysisTimeout,
+		DeepSeekStrategicModel:            envOrDefault("DEEPSEEK_STRATEGIC_MODEL", "deepseek-reasoner"),
+		KimiAPIKey:                        strings.TrimSpace(envOrAliasDefault([]string{"MOONSHOT_API_KEY", "KIMI_API_KEY"}, "")),
+		KimiAPIBaseURL:                    envOrAliasDefault([]string{"MOONSHOT_API_BASE_URL", "KIMI_API_BASE_URL"}, "https://api.moonshot.ai/v1"),
+		KimiAnalysisTimeout:               kimiAnalysisTimeout,
+		KimiStrategicModel:                envOrAliasDefault([]string{"MOONSHOT_STRATEGIC_MODEL", "KIMI_STRATEGIC_MODEL"}, "kimi-k2.5"),
+		ModalTokenID:                      strings.TrimSpace(os.Getenv("MODAL_TOKEN_ID")),
+		ModalTokenSecret:                  strings.TrimSpace(os.Getenv("MODAL_TOKEN_SECRET")),
+		ModalEnvironment:                  strings.TrimSpace(os.Getenv("MODAL_ENVIRONMENT")),
+		ModalAppName:                      envOrDefault("MODAL_APP_NAME", "autolab-engineer"),
+		ModalBaseImage:                    envOrDefault("MODAL_BASE_IMAGE", "python:3.11-slim"),
+		ModalCPU:                          modalCPU,
+		ModalMemoryMiB:                    modalMemoryMiB,
+		EnableOpenAlexDiscovery:           parseBool("ENABLE_OPENALEX_DISCOVERY", false),
+		OpenAlexAPIURL:                    envOrDefault("OPENALEX_API_URL", "https://api.openalex.org/works"),
+		OpenAlexHTTPTimeout:               openAlexHTTPTimeout,
+		OpenAlexQuery:                     envOrDefault("OPENALEX_QUERY", "artificial intelligence machine learning language model agents multimodal"),
+		OpenAlexMaxResults:                openAlexMaxResults,
+		EnableSemanticScholarDiscovery:    parseBool("ENABLE_SEMANTIC_SCHOLAR_DISCOVERY", false),
+		SemanticScholarAPIURL:             envOrDefault("SEMANTIC_SCHOLAR_API_URL", "https://api.semanticscholar.org/graph/v1/paper/search/bulk"),
+		SemanticScholarHTTPTimeout:        semanticScholarHTTPTimeout,
+		SemanticScholarQuery:              envOrDefault("SEMANTIC_SCHOLAR_QUERY", "artificial intelligence machine learning language model agents multimodal"),
+		SemanticScholarMaxResults:         semanticScholarMaxResults,
+		SemanticScholarAPIKey:             strings.TrimSpace(os.Getenv("SEMANTIC_SCHOLAR_API_KEY")),
+		EnablePapersWithCodeDiscovery:     parseBool("ENABLE_PAPERSWITHCODE_DISCOVERY", false),
+		PapersWithCodeAPIURL:              envOrDefault("PAPERSWITHCODE_API_URL", "https://huggingface.co/papers/trending"),
+		PapersWithCodeHTTPTimeout:         papersWithCodeHTTPTimeout,
+		PapersWithCodeQuery:               envOrDefault("PAPERSWITHCODE_QUERY", "benchmark leaderboard sota evaluation"),
+		PapersWithCodeMaxResults:          papersWithCodeMaxResults,
+		EnableGitHubDiscovery:             parseBool("ENABLE_GITHUB_DISCOVERY", false),
+		GitHubAPIURL:                      envOrDefault("GITHUB_API_URL", "https://api.github.com/search/repositories"),
+		GitHubHTTPTimeout:                 gitHubHTTPTimeout,
+		GitHubQuery:                       envOrDefault("GITHUB_QUERY", "llm agents"),
+		GitHubMaxResults:                  gitHubMaxResults,
+		GitHubToken:                       strings.TrimSpace(os.Getenv("GITHUB_TOKEN")),
+		EnableHuggingFaceDiscovery:        parseBool("ENABLE_HUGGINGFACE_DISCOVERY", false),
+		HuggingFaceAPIURL:                 envOrDefault("HUGGINGFACE_API_URL", "https://huggingface.co/api/models"),
+		HuggingFaceHTTPTimeout:            huggingFaceHTTPTimeout,
+		HuggingFaceQuery:                  envOrDefault("HUGGINGFACE_QUERY", "agent"),
+		HuggingFaceMaxResults:             huggingFaceMaxResults,
+		HuggingFaceToken:                  strings.TrimSpace(os.Getenv("HUGGINGFACE_TOKEN")),
+		EnableReleaseFeedsDiscovery:       parseBool("ENABLE_RELEASEFEEDS_DISCOVERY", false),
+		ReleaseFeedsHTTPTimeout:           releaseFeedsHTTPTimeout,
+		ReleaseFeedsQuery:                 envOrDefault("RELEASEFEEDS_QUERY", "model release benchmark evaluation launch"),
+		ReleaseFeedsMaxResults:            releaseFeedsMaxResults,
+		EnableWebDiscovery:                parseBool("ENABLE_WEB_DISCOVERY", false),
+		WebSearchQuery:                    envOrDefault("WEB_DISCOVERY_QUERY", "latest ai research releases benchmarks model announcements"),
+		WebSearchMaxResults:               webSearchMaxResults,
+		EnableSocialNewsDiscovery:         parseBool("ENABLE_SOCIALNEWS_DISCOVERY", false),
+		SocialNewsQuery:                   envOrDefault("SOCIALNEWS_QUERY", "latest ai release benchmark discussion"),
+		SocialNewsMaxResults:              socialNewsMaxResults,
+		DiscoveryTopicShards:              parseCSV(envOrDefault("DISCOVERY_TOPIC_SHARDS", "agents,foundation_models,multimodal,ml_systems,open_source_repos,model_releases")),
+		BrowserUsePythonBin:               envOrDefault("BROWSER_USE_PYTHON_BIN", "python3"),
+		BrowserUseWorkerPath:              envOrDefault("BROWSER_USE_WORKER_PATH", "workers/browser_use_scout/worker.py"),
+		BrowserUseSearchEngine:            envOrDefault("BROWSER_USE_SEARCH_ENGINE", "DuckDuckGo"),
+		BrowserUseAllowlistProfilePath:    envOrDefault("BROWSER_USE_ALLOWLIST_PROFILE_PATH", "workers/browser_use_scout/allowlists/default.json"),
+		BrowserUseAuthProfileDir:          envOrDefault("BROWSER_USE_AUTH_PROFILE_DIR", ".data/browser_profiles"),
+		BrowserUseTaskTimeout:             browserUseTaskTimeout,
+		BrowserUseMaxPagesPerTask:         browserUseMaxPagesPerTask,
+		OpenAICouncilPrimaryModel:         envOrDefault("OPENAI_COUNCIL_PRIMARY_MODEL", envOrDefault("OPENAI_ANALYSIS_MODEL", "gpt-5.4")),
+		OpenAICouncilPrimaryReasoning:     openAICouncilPrimaryReasoning,
+		StrategicCouncilInterval:          strategicCouncilInterval,
+		StrategicPrimaryAxisWeight:        strategicPrimaryAxisWeight,
+		StrategicDisagreementThreshold:    strategicDisagreementThreshold,
+		StrategicMoonshotTargetPct:        strategicMoonshotTargetPct,
+		StrategicCoreTargetPct:            strategicCoreTargetPct,
+		StrategicMicroTargetPct:           strategicMicroTargetPct,
+		StrategicMinActiveMoonshots:       strategicMinActiveMoonshots,
+		TasteConvergenceInterval:          tasteConvergenceInterval,
+		TasteOutcomeBackfillInterval:      tasteOutcomeBackfillInterval,
+		TasteBacktestSampleLimit:          tasteBacktestSampleLimit,
+		TasteHighThreshold:                tasteHighThreshold,
+		TasteHighConfidenceThreshold:      tasteHighConfidenceThreshold,
+		TasteOutcomeHighThreshold:         tasteOutcomeHighThreshold,
+		TasteConvergenceWindowDays:        tasteConvergenceWindowDays,
+		TasteConvergenceMinMatches:        tasteConvergenceMinMatches,
+		TasteInternalConsistencyDays:      tasteInternalConsistencyDays,
+		ArxivAPIURL:                       envOrDefault("ARXIV_API_URL", "https://export.arxiv.org/api/query"),
+		ArxivCategories:                   parseCSV(envOrDefault("ARXIV_CATEGORIES", "cs.AI,cs.LG,cs.CL,stat.ML")),
+		ArxivMaxResults:                   arxivMaxResults,
+		ArxivHTTPTimeout:                  arxivHTTPTimeout,
+		PDFHTTPTimeout:                    pdfHTTPTimeout,
+		PDFMaxBytes:                       pdfMaxBytes,
+		ArtifactsDir:                      envOrDefault("ARTIFACTS_DIR", ".data/artifacts"),
+		WorkspacesDir:                     envOrDefault("WORKSPACES_DIR", ".data/workspaces"),
+		LocalPythonBin:                    envOrDefault("LOCAL_PYTHON_BIN", "python3"),
+		LocalExecTimeout:                  localExecTimeout,
+		LocalPromotionMaxRuntime:          localPromotionMaxRuntime,
+		LocalPromotionMaxBudgetCents:      localPromotionMaxBudgetCents,
+		LocalCapabilityAutoDetect:         boolOrDefault(localCapabilityAutoDetect, localCapabilityAutoDetectSet, true),
+		LocalCapabilityAutoDetectSet:      localCapabilityAutoDetectSet,
+		LocalCapabilityMaxCPU:             optionalFloat64Ptr(localCapabilityMaxCPU, localCapabilityMaxCPUSet),
+		LocalCapabilityMaxMemoryMiB:       optionalIntPtr(localCapabilityMaxMemoryMiB, localCapabilityMaxMemoryMiBSet),
+		LocalCapabilityGPUClasses:         localCapabilityGPUClasses,
+		LocalCapabilityGPUClassesSet:      localCapabilityGPUClassesSet,
+		LocalCapabilityMaxRuntime:         optionalDurationPtr(localCapabilityMaxRuntime, localCapabilityMaxRuntimeSet),
+		LocalCapabilityMaxBudgetCents:     optionalInt64Ptr(localCapabilityMaxBudgetCents, localCapabilityMaxBudgetCentsSet),
 	}, nil
 }
 

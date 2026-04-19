@@ -4,7 +4,9 @@
 
 **Source of truth:** `engineer-critic-harness-design.md` is authoritative. When this plan and the design doc diverge, follow the design doc and update this plan before implementing.
 
-**Architecture:** Control plane spawns one long-lived `opencode serve` daemon per host. Per experiment, it creates a workspace under `AUTOLAB_RESEARCH_ROOT/<thread>/<experiment>/` (git + uv venv), starts an OpenCode session pinned to that directory, exposes an MCP server via `mark3labs/mcp-go` mounted on the existing Chi router, and consumes the SSE event stream to persist every turn and tool call. On `declare_ready_for_review`, the control plane git-commits a snapshot tag and invokes a fresh-context Go Critic (`internal/critic/`) that returns a structured verdict routing to `launch_full | revise | block | escalate_to_architect | conclusive`.
+**How to read this plan:** Phase 0 and persisted contracts are authoritative. Later-phase inline code blocks are implementation sketches and acceptance-test anchors, not a mandate to copy every field name or helper verbatim if the repo's real seams differ. Preserve the contract, keep the acceptance criteria honest, and update the plan when implementation reality forces a local choice.
+
+**Architecture:** Control plane spawns one long-lived `opencode serve` daemon per host. Per experiment, it creates a workspace under `AUTOLAB_RESEARCH_ROOT/<thread>/<experiment>/` (git + uv venv), starts an OpenCode session pinned to that directory, exposes an MCP server via `mark3labs/mcp-go` mounted on the existing Chi router, and consumes the SSE event stream to persist every turn and tool call. On `declare_ready_for_review`, the control plane git-commits a snapshot tag and invokes a fresh-context Go Critic (`internal/critic/`) that returns a structured verdict routing to `launch_full | revise | block | escalate_to_architect | conclusive`; the Critic verdict and summary are the durable iteration-to-iteration handoff, while the Engineer scratchpad remains supplementary.
 
 **Tech Stack:** Go 1.25.5, PostgreSQL 17 + pgvector, pgx/v5, Chi v5, OpenCode v1.4.11 (pinned), `github.com/sst/opencode-sdk-go@v0.19.2` (with hand-rolled HTTP fallback for `/v2` surfaces), `github.com/mark3labs/mcp-go@v0.48.0`, `uv` for Python venv, React 19 + TanStack Router/Query, Zod.
 
@@ -42,6 +44,7 @@
 - **DO NOT** modify `internal/engineer/service.go` Dispatch/Sync signatures — they must stay binary-compatible for the existing local-python smoke path.
 - **Frontend file naming:** kebab-case files under `web/src/`; component names PascalCase.
 - **Before each task:** run `git status` to confirm clean tree or confirm you're resuming a known WIP.
+- **Iteration handoff:** when the plan mentions compressed scratchpad context, treat the Critic-authored or control-plane-composed review summary as the durable next-iteration input. The Engineer's `scratchpad.md` is useful operator/debug context, not the sole persisted memory.
 
 ---
 
@@ -8184,8 +8187,9 @@ Not supported in v1. If an operator wants to nudge a running session, the clean 
 
 ## Workspace retention
 
-Workspaces are kept indefinitely by default. To reclaim space:
+Workspaces are kept indefinitely by default, but the intended v1 retention posture is "keep repo + outputs, prune regenerable environments sooner." To reclaim space:
 - `find $AUTOLAB_RESEARCH_ROOT -name '.venv' -type d -mtime +30 -exec rm -rf {} +`
+- Leave `AGENTS.md`, git history, outputs, and logs in place unless the entire workspace is being archived.
 - Archive completed experiment workspaces to object storage (future work).
 
 ## Health checks

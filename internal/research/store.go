@@ -39,6 +39,13 @@ func nullableStringPtr(value *string) any {
 	return *value
 }
 
+func nullableInt(value int) any {
+	if value <= 0 {
+		return nil
+	}
+	return value
+}
+
 func syncExperimentStatusToLatestRun(ctx context.Context, tx pgx.Tx, experimentID string) error {
 	var latestRunStatus *string
 	if err := tx.QueryRow(ctx, `
