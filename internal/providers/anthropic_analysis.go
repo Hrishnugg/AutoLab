@@ -143,21 +143,22 @@ func (p *AnthropicAnalysisProvider) PlanDiscoveryAgenda(ctx context.Context, req
 
 func (p *AnthropicAnalysisProvider) DraftProposal(ctx context.Context, req ProposalDraftRequest) (ProposalDraft, error) {
 	var output struct {
-		ThreadTitle     string          `json:"thread_title"`
-		ThreadGoal      string          `json:"thread_goal"`
-		ProposalTitle   string          `json:"proposal_title"`
-		ProposalSummary string          `json:"proposal_summary"`
-		Hypothesis      string          `json:"hypothesis"`
-		ExecutionPhases []ProposalPhase `json:"execution_phases"`
-		Inputs          []string        `json:"inputs"`
-		Baselines       []BaselineRef   `json:"baselines"`
-		EvaluationAxes  []string        `json:"evaluation_axes"`
-		Deliverables    []string        `json:"deliverables"`
-		SuccessCriteria []string        `json:"success_criteria"`
-		ComputeTier     string          `json:"compute_tier"`
-		ExpectedRuntime string          `json:"expected_runtime"`
-		GPUClass        string          `json:"gpu_class"`
-		Risks           []string        `json:"risks"`
+		ThreadTitle         string          `json:"thread_title"`
+		ThreadGoal          string          `json:"thread_goal"`
+		ProposalTitle       string          `json:"proposal_title"`
+		ProposalSummary     string          `json:"proposal_summary"`
+		Hypothesis          string          `json:"hypothesis"`
+		ExecutionPhases     []ProposalPhase `json:"execution_phases"`
+		Inputs              []string        `json:"inputs"`
+		Baselines           []BaselineRef   `json:"baselines"`
+		EvaluationAxes      []string        `json:"evaluation_axes"`
+		Deliverables        []string        `json:"deliverables"`
+		SuccessCriteria     []string        `json:"success_criteria"`
+		SuccessCriteriaSpec []CriterionSpec `json:"success_criteria_spec"`
+		ComputeTier         string          `json:"compute_tier"`
+		ExpectedRuntime     string          `json:"expected_runtime"`
+		GPUClass            string          `json:"gpu_class"`
+		Risks               []string        `json:"risks"`
 	}
 
 	call, err := p.runStructuredJSON(ctx, anthropicAnalysisRequest{
@@ -173,22 +174,23 @@ func (p *AnthropicAnalysisProvider) DraftProposal(ctx context.Context, req Propo
 	}
 
 	return ProposalDraft{
-		ThreadTitle:     output.ThreadTitle,
-		ThreadGoal:      output.ThreadGoal,
-		ProposalTitle:   output.ProposalTitle,
-		ProposalSummary: output.ProposalSummary,
-		Hypothesis:      output.Hypothesis,
-		ExecutionPhases: output.ExecutionPhases,
-		Inputs:          output.Inputs,
-		Baselines:       output.Baselines,
-		EvaluationAxes:  output.EvaluationAxes,
-		Deliverables:    output.Deliverables,
-		SuccessCriteria: output.SuccessCriteria,
-		ComputeTier:     output.ComputeTier,
-		ExpectedRuntime: output.ExpectedRuntime,
-		GPUClass:        output.GPUClass,
-		Risks:           output.Risks,
-		Call:            call,
+		ThreadTitle:         output.ThreadTitle,
+		ThreadGoal:          output.ThreadGoal,
+		ProposalTitle:       output.ProposalTitle,
+		ProposalSummary:     output.ProposalSummary,
+		Hypothesis:          output.Hypothesis,
+		ExecutionPhases:     output.ExecutionPhases,
+		Inputs:              output.Inputs,
+		Baselines:           output.Baselines,
+		EvaluationAxes:      output.EvaluationAxes,
+		Deliverables:        output.Deliverables,
+		SuccessCriteria:     output.SuccessCriteria,
+		SuccessCriteriaSpec: output.SuccessCriteriaSpec,
+		ComputeTier:         output.ComputeTier,
+		ExpectedRuntime:     output.ExpectedRuntime,
+		GPUClass:            output.GPUClass,
+		Risks:               output.Risks,
+		Call:                call,
 	}, nil
 }
 

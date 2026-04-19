@@ -25,6 +25,8 @@ type Experiment struct {
 	TemplateName       string
 	Status             string
 	BudgetCents        int64
+	WorkspacePath      *string
+	WorkspaceGitRoot   *string
 	SpecJSON           json.RawMessage
 }
 
@@ -36,6 +38,8 @@ type ExperimentRun struct {
 	ProviderRunID             string
 	Status                    string
 	WorkspaceURI              string
+	GitSHA                    *string
+	Iteration                 *int
 	FailureSummary            string
 	FailureClass              string
 	FailureStage              string
@@ -133,6 +137,8 @@ type ExperimentRunDetail struct {
 	CodeRef                   string          `json:"code_ref"`
 	EnvironmentRef            string          `json:"environment_ref"`
 	WorkspaceURI              string          `json:"workspace_uri"`
+	GitSHA                    *string         `json:"git_sha,omitempty"`
+	Iteration                 *int            `json:"iteration,omitempty"`
 	FailureSummary            string          `json:"failure_summary,omitempty"`
 	FailureClass              string          `json:"failure_class,omitempty"`
 	FailureStage              string          `json:"failure_stage,omitempty"`
@@ -176,6 +182,8 @@ func (s *Store) EnsureExperiment(ctx context.Context, params EnsureExperimentPar
 				template_name,
 				status,
 				budget_cents,
+				workspace_path,
+				workspace_git_root,
 				spec
 			FROM experiments
 			WHERE proposal_id = $1::uuid
@@ -202,6 +210,8 @@ func (s *Store) EnsureExperiment(ctx context.Context, params EnsureExperimentPar
 			&experiment.TemplateName,
 			&experiment.Status,
 			&experiment.BudgetCents,
+			&experiment.WorkspacePath,
+			&experiment.WorkspaceGitRoot,
 			&experiment.SpecJSON,
 		)
 		switch {
@@ -239,6 +249,8 @@ func (s *Store) EnsureExperiment(ctx context.Context, params EnsureExperimentPar
 				template_name,
 				status,
 				budget_cents,
+				workspace_path,
+				workspace_git_root,
 				spec
 		`,
 			params.ProposalID,
@@ -264,6 +276,8 @@ func (s *Store) EnsureExperiment(ctx context.Context, params EnsureExperimentPar
 			&experiment.TemplateName,
 			&experiment.Status,
 			&experiment.BudgetCents,
+			&experiment.WorkspacePath,
+			&experiment.WorkspaceGitRoot,
 			&experiment.SpecJSON,
 		)
 		if err != nil {
@@ -335,6 +349,8 @@ func (s *Store) CreateExperimentRun(ctx context.Context, params CreateExperiment
 			COALESCE(provider_run_id, ''),
 			status,
 			workspace_uri,
+			git_sha,
+			iteration,
 			failure_summary,
 			failure_class,
 			failure_stage,
@@ -366,6 +382,8 @@ func (s *Store) CreateExperimentRun(ctx context.Context, params CreateExperiment
 		&run.ProviderRunID,
 		&run.Status,
 		&run.WorkspaceURI,
+		&run.GitSHA,
+		&run.Iteration,
 		&run.FailureSummary,
 		&run.FailureClass,
 		&run.FailureStage,
@@ -549,6 +567,45 @@ func (s *Store) ApplyExperimentRunSync(ctx context.Context, params ApplyExperime
 	return nil
 }
 
+func (s *Store) SetExperimentWorkspace(ctx context.Context, experimentID, workspacePath, workspaceGitRoot string) error {
+	if s.db == nil {
+		return fmt.Errorf("database not configured")
+	}
+
+	_, err := s.db.Exec(ctx, `
+		UPDATE experiments
+		SET workspace_path = $2,
+			workspace_git_root = $3,
+			updated_at = NOW()
+		WHERE id = $1::uuid
+	`, experimentID, nullableString(strings.TrimSpace(workspacePath)), nullableString(strings.TrimSpace(workspaceGitRoot)))
+	if err != nil {
+		return fmt.Errorf("set experiment workspace: %w", err)
+	}
+
+	s.publishLiveUpdate("experiment_workspace_updated", []string{live.TopicExperiments, live.TopicControlPlane}, live.Ref{Kind: live.RefExperiment, ID: strings.TrimSpace(experimentID)})
+	return nil
+}
+
+func (s *Store) SetExperimentRunGitMetadata(ctx context.Context, runID, gitSHA string, iteration int) error {
+	if s.db == nil {
+		return fmt.Errorf("database not configured")
+	}
+
+	_, err := s.db.Exec(ctx, `
+		UPDATE experiment_runs
+		SET git_sha = $2,
+			iteration = $3,
+			updated_at = NOW()
+		WHERE id = $1::uuid
+	`, runID, nullableString(strings.TrimSpace(gitSHA)), nullableInt(iteration))
+	if err != nil {
+		return fmt.Errorf("set experiment run git metadata: %w", err)
+	}
+
+	return nil
+}
+
 func (s *Store) GetExperimentDetail(ctx context.Context, experimentID string) (ExperimentDetail, error) {
 	if s.db == nil {
 		return ExperimentDetail{}, fmt.Errorf("database not configured")
@@ -569,6 +626,8 @@ func (s *Store) GetExperimentDetail(ctx context.Context, experimentID string) (E
 			e.template_name,
 			e.status,
 			e.budget_cents,
+			e.workspace_path,
+			e.workspace_git_root,
 			e.spec,
 			latest_run.status
 		FROM experiments e
@@ -592,6 +651,8 @@ func (s *Store) GetExperimentDetail(ctx context.Context, experimentID string) (E
 		&detail.Experiment.TemplateName,
 		&detail.Experiment.Status,
 		&detail.Experiment.BudgetCents,
+		&detail.Experiment.WorkspacePath,
+		&detail.Experiment.WorkspaceGitRoot,
 		&detail.Experiment.SpecJSON,
 		&latestRunStatus,
 	)
@@ -613,6 +674,8 @@ func (s *Store) GetExperimentDetail(ctx context.Context, experimentID string) (E
 			code_ref,
 			environment_ref,
 			workspace_uri,
+			git_sha,
+			iteration,
 			failure_summary,
 			failure_class,
 			failure_stage,
@@ -647,6 +710,8 @@ func (s *Store) GetExperimentDetail(ctx context.Context, experimentID string) (E
 			&run.CodeRef,
 			&run.EnvironmentRef,
 			&run.WorkspaceURI,
+			&run.GitSHA,
+			&run.Iteration,
 			&run.FailureSummary,
 			&run.FailureClass,
 			&run.FailureStage,

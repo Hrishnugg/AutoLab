@@ -266,20 +266,47 @@ func (p *MockAnalysisProvider) DraftProposal(_ context.Context, req ProposalDraf
 			{Name: "paper_reported_baseline", Source: "seed_paper"},
 			{Name: "simple_reimplementation", Source: "autolab_engineer"},
 		},
-		EvaluationAxes:  []string{"faithfulness", "performance", "cost", "reproducibility"},
-		Deliverables:    []string{"reproduction_report", "metric_table", "artifact_bundle"},
-		SuccessCriteria: []string{"match or explain the core reported result", "identify the main implementation sensitivities", "document one credible extension experiment"},
+		EvaluationAxes: []string{"faithfulness", "performance", "cost", "reproducibility"},
+		Deliverables:   []string{"reproduction_report", "metric_table", "artifact_bundle"},
+		SuccessCriteria: []string{
+			"match or explain the core reported result",
+			"identify the main implementation sensitivities",
+			"document one credible extension experiment",
+		},
+		SuccessCriteriaSpec: []CriterionSpec{
+			{
+				Name:                  "core_result_match_or_explanation",
+				NegativeResultIsValid: true,
+				Notes:                 "Either recover the paper's headline result or produce a clear causal explanation for the gap.",
+			},
+			{
+				Name:  "implementation_sensitivities_documented",
+				Notes: "Record the main training, data, or infrastructure sensitivities that materially affect reproduction.",
+			},
+			{
+				Name:  "credible_extension_experiment",
+				Notes: "Produce at least one bounded extension that tests robustness, generalization, or cost-quality tradeoffs.",
+			},
+		},
 		ComputeTier:     computeTier,
 		ExpectedRuntime: expectedRuntime,
 		GPUClass:        recommendedGPUClassFromText(req.Title + "\n" + req.Summary),
 		Risks:           riskList,
 		Call: &AnalysisCall{
-			ModelProvider:    p.Name(),
-			ModelName:        "mock-analysis-v1",
-			RequestPayload:   map[string]any{"title": req.Title, "scout_key": req.ScoutKey},
-			ResponsePayload:  map[string]any{"proposal_title": truncateWithEllipsis(fmt.Sprintf("Reproduce and extend: %s", strings.TrimSpace(req.Title)), 96)},
-			StructuredOutput: map[string]any{"proposal_title": truncateWithEllipsis(fmt.Sprintf("Reproduce and extend: %s", strings.TrimSpace(req.Title)), 96), "compute_tier": computeTier},
-			Status:           "succeeded",
+			ModelProvider:   p.Name(),
+			ModelName:       "mock-analysis-v1",
+			RequestPayload:  map[string]any{"title": req.Title, "scout_key": req.ScoutKey},
+			ResponsePayload: map[string]any{"proposal_title": truncateWithEllipsis(fmt.Sprintf("Reproduce and extend: %s", strings.TrimSpace(req.Title)), 96)},
+			StructuredOutput: map[string]any{
+				"proposal_title": truncateWithEllipsis(fmt.Sprintf("Reproduce and extend: %s", strings.TrimSpace(req.Title)), 96),
+				"compute_tier":   computeTier,
+				"success_criteria_spec": []CriterionSpec{
+					{Name: "core_result_match_or_explanation"},
+					{Name: "implementation_sensitivities_documented"},
+					{Name: "credible_extension_experiment"},
+				},
+			},
+			Status: "succeeded",
 		},
 	}, nil
 }

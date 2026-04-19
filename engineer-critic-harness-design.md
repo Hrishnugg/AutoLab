@@ -202,7 +202,7 @@ iteration N:
       conclusive    → hand off to Chronicler
 ```
 
-Context compression between iterations: iteration N+1 starts with a compressed scratchpad (written by the engineer at the end of iteration N: "what I did, what worked, what didn't, what to try next"), NOT the raw turn history of iteration N. This prevents context explosion across 3–4 iterations.
+Context compression between iterations: iteration N+1 starts with a compressed handoff, NOT the raw turn history of iteration N. The durable handoff should be Critic-authored or control-plane-composed from the Critic verdict plus current workspace state; the Engineer's `scratchpad.md` remains useful, but it is advisory memory rather than the sole source of truth for the next iteration. This prevents context explosion while reducing the chance that the Engineer quietly rewrites its own failure narrative across iterations.
 
 ### 5.6 Budgets and Kill Switches
 
@@ -210,7 +210,7 @@ Layered budgets, each with a hard kill:
 
 - **tokens per turn:** per-call model token cap (standard)
 - **turns per iteration:** ~30 for v1, configurable
-- **iterations per experiment:** 4 for v1, hard cap, then human gate
+- **iterations per experiment:** default 4 for v1, configurable per deployment; hitting the cap routes to human gate
 - **dollars per experiment:** authoring-side USD cap, separate from compute budget
 - **wall-clock per session:** e.g. 2 hours, prevents zombie sessions
 - **disk per workspace:** 10 GB soft, 20 GB hard kill
@@ -260,6 +260,27 @@ Without pre-registration, the Engineer can quietly redefine success as "whatever
 Success criteria should be concrete: specific metrics, specific thresholds, specific comparisons, specific outputs expected. "Improve accuracy" is not a success criterion. "Achieve ≥72% top-1 on CIFAR-10 validation with the proposed architecture, beating the baseline from the referenced paper" is.
 
 This introduces a lightweight new responsibility on the Architect: structured success criteria as part of the proposal. The Architect's current structured output schema expands to include a `success_criteria` field.
+
+For persistence, v1 stores success criteria in a stable JSON shape:
+
+```json
+{
+  "human_readable": ["..."],
+  "criteria": [
+    {
+      "name": "...",
+      "threshold": 0,
+      "direction": "at_least",
+      "unit": "...",
+      "baseline": 0,
+      "negative_result_is_valid": false,
+      "notes": "..."
+    }
+  ]
+}
+```
+
+If a provider only yields human-readable criteria, `criteria` is an empty array and `human_readable` remains the source of truth.
 
 ---
 
@@ -320,6 +341,7 @@ Each experiment gets its own `.venv/`, managed by `uv`:
 - `uv` with a shared pip cache keeps install time and disk usage manageable.
 - The venv is created at session start from `requirements.txt` (seeded from the scaffold or template if one was used).
 - Reproducibility: `uv pip freeze > requirements.lock` at launch SHA, committed.
+- The workspace's git history, AGENTS.md, outputs, and logs are the durable record. The `.venv/` is intentionally regenerable and may be garbage-collected earlier than the rest of the workspace under a retention policy.
 
 ### 8.4 Thread Continuity via `parent_experiment_id`
 
@@ -483,7 +505,9 @@ LLM calls from OpenCode sessions persist to `llm_runs` with `workflow_run_id` po
 
 ## 13. Safety and Isolation (without Docker)
 
-V1 does not containerize workspaces. Isolation is achieved via:
+V1 does not containerize workspaces. Isolation is best-effort containment for a confused agent, not a hard security sandbox for malicious code. The accepted v1 risk is that host-level filesystem or process blast radius is reduced, not eliminated.
+
+Isolation is achieved via:
 
 - **OpenCode file-root enforcement.** File tools are constrained to the workspace root. Symlinks and `../` traversal are rejected. This is a config setting on the OpenCode session; verify behavior before trusting it.
 - **Bash cwd pinning.** Every bash invocation runs with `cwd = <workspace>`. Cannot accidentally touch the control plane repo or home dir.
@@ -491,6 +515,8 @@ V1 does not containerize workspaces. Isolation is achieved via:
 - **Process supervision.** Engineer's OpenCode process is supervised by the control plane. If control plane dies, OpenCode processes are SIGKILLed. No orphan agents chewing tokens overnight.
 - **Disk quota enforcement.** Soft + hard disk limits per workspace. ML experiments can write 50 GB model checkpoints fast; catch this before it fills the SSD.
 - **Network allowlist (best-effort).** Outgoing network from the session is restricted to a known list (modal.com, huggingface.co, github.com, pypi.org, arxiv.org, etc.). Best-effort because without a container we can't fully enforce, but egress policy at the OS level gets us most of the way.
+
+These controls are operational guardrails, not guarantees. Until there is a real container or VM boundary, the docs should not imply otherwise.
 
 Docker is deferred. Revisit when any of these become true:
 - AutoLab becomes hosted/multi-tenant
@@ -519,13 +545,14 @@ No observability surfaces are allowed to regress. OpenCode is NOT a black box.
 | Risk | Mitigation |
 |---|---|
 | Engineer reward-hacks the Critic | Pre-registered success criteria (Architect writes them before Engineer starts), Critic reads from fresh context, Critic measures code against criteria not just outputs |
-| Context explosion across iterations | Per-iteration scratchpad, iteration N+1 starts with compressed summary + current code tree, NOT raw turn history |
+| Context explosion across iterations | Iteration N+1 starts with a Critic-authored or control-plane-composed handoff summary plus current code tree, NOT raw turn history |
 | Token/dollar budget blow-up | Layered budgets with hard kills enforced by control plane supervisor; OpenCode's internal limits are advisory |
 | Engineer stuck on a bug that's actually a bad hypothesis | Critic has `escalate_to_architect` verdict; v1 routes this to human gate until Architect revision loop exists |
 | OpenCode version churn breaks the contract | Pin version, vendor if necessary, treat upgrades as versioned infra changes with regression suite |
 | Observability bifurcation (LLM calls hidden inside OpenCode) | SDK event stream subscription is mandatory; persist to `llm_runs` for every turn |
 | Workspace disk fills the host SSD | Per-workspace disk quota with hard kill; periodic cleanup of old experiment workspaces (retention policy TBD) |
 | Engineer writes to control plane filesystem by accident | OpenCode file-root enforcement + bash cwd pinning; verify on first implementation |
+| Confused agent still has host-level blast radius | Accepted v1 risk; reduce with cwd/file-root/env/quota controls, document honestly, and defer hard containment to docker/VM isolation |
 | Secrets leak into logs/artifacts/commits | Scoped env vars (only pass what's needed); scrub known secret patterns in artifact persistence |
 | Critic becomes expensive rubber-stamping | Track critic revise-rate as a metric; if < some threshold across experiments, the critic has collapsed — investigate |
 
@@ -540,7 +567,7 @@ In scope:
 - Workspaces as real folders under user-configured research root
 - Per-experiment git and venv (uv)
 - `parent_experiment_id` soft continuity
-- 4-iteration cap with human gate
+- Default 4-iteration cap with human gate
 - Paper reproduction and paper extension experiments
 - Layered budgets and kill switches
 - Full observability through existing `llm_runs`/`workflow_runs` paths
@@ -571,7 +598,7 @@ Explicitly out of scope for v1:
 ## 18. Open Questions
 
 - How does the Critic distinguish "code is wrong" from "code is right but the paper's method doesn't reproduce"? The second case is a valid and publishable negative result. Success criteria need to handle "reproduction failed, and here's why" as a valid `conclusive` outcome, not a `revise`.
-- What retention policy for completed experiment workspaces? Forever is untenable at scale. Archive to object storage after N days?
+- What retention policy for completed experiment workspaces? The likely v1 answer is "retain repo + outputs, GC `.venv/` sooner," but the exact thresholds still need to be chosen.
 - Should the Engineer's system prompt be versioned and A/B tested across experiments? Probably yes eventually, out of scope for v1.
 - How does a human operator inject feedback mid-session? Need a clean interrupt path. Design TBD.
 - If OpenCode adds native multi-agent / subagent support that surpasses our Go-side Critic architecturally, is it worth reconsidering? Likely no — the fresh-context argument for the Critic is architecturally load-bearing, not incidental.

@@ -80,6 +80,16 @@ type BaselineRef struct {
 	Source string
 }
 
+type CriterionSpec struct {
+	Name                  string  `json:"name"`
+	Threshold             float64 `json:"threshold,omitempty"`
+	Direction             string  `json:"direction,omitempty"`
+	Unit                  string  `json:"unit,omitempty"`
+	Baseline              string  `json:"baseline,omitempty"`
+	NegativeResultIsValid bool    `json:"negative_result_is_valid,omitempty"`
+	Notes                 string  `json:"notes,omitempty"`
+}
+
 type ProposalDraftRequest struct {
 	ResearchItemID  string
 	Source          string
@@ -100,22 +110,23 @@ type ProposalDraftRequest struct {
 }
 
 type ProposalDraft struct {
-	ThreadTitle     string
-	ThreadGoal      string
-	ProposalTitle   string
-	ProposalSummary string
-	Hypothesis      string
-	ExecutionPhases []ProposalPhase
-	Inputs          []string
-	Baselines       []BaselineRef
-	EvaluationAxes  []string
-	Deliverables    []string
-	SuccessCriteria []string
-	ComputeTier     string
-	ExpectedRuntime string
-	GPUClass        string
-	Risks           []string
-	Call            *AnalysisCall
+	ThreadTitle         string
+	ThreadGoal          string
+	ProposalTitle       string
+	ProposalSummary     string
+	Hypothesis          string
+	ExecutionPhases     []ProposalPhase
+	Inputs              []string
+	Baselines           []BaselineRef
+	EvaluationAxes      []string
+	Deliverables        []string
+	SuccessCriteria     []string
+	SuccessCriteriaSpec []CriterionSpec
+	ComputeTier         string
+	ExpectedRuntime     string
+	GPUClass            string
+	Risks               []string
+	Call                *AnalysisCall
 }
 
 type ProposalReviewRequest struct {

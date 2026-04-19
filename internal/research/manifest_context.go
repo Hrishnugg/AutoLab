@@ -56,6 +56,7 @@ type ProposalManifestCore struct {
 	EvaluationPlanJSON   json.RawMessage `json:"evaluation_plan"`
 	ComputeEstimateJSON  json.RawMessage `json:"compute_estimate"`
 	RiskAssessmentJSON   json.RawMessage `json:"risk_assessment"`
+	SuccessCriteriaJSON  json.RawMessage `json:"success_criteria_json"`
 	CreatedAt            time.Time       `json:"created_at"`
 	UpdatedAt            time.Time       `json:"updated_at"`
 }
@@ -802,6 +803,7 @@ func (s *Store) getProposalManifestCore(ctx context.Context, proposalID string) 
 			p.evaluation_plan,
 			p.compute_estimate,
 			p.risk_assessment,
+			p.success_criteria_json,
 			p.created_at,
 			p.updated_at,
 			t.id::text,
@@ -831,6 +833,7 @@ func (s *Store) getProposalManifestCore(ctx context.Context, proposalID string) 
 		&proposal.EvaluationPlanJSON,
 		&proposal.ComputeEstimateJSON,
 		&proposal.RiskAssessmentJSON,
+		&proposal.SuccessCriteriaJSON,
 		&proposal.CreatedAt,
 		&proposal.UpdatedAt,
 		&thread.ID,

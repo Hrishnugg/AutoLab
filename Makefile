@@ -1,6 +1,6 @@
 APP_NAME=lab
 
-.PHONY: run run-backend build fmt lint test ci tidy db-up db-down migrate seed setup-dev smoke-live-planning test-db-integration web-install web-dev web-build web-test web-lint web-e2e
+.PHONY: run run-backend build fmt lint test ci tidy db-up db-down migrate migrate-audit seed setup-dev smoke-live-planning test-db-integration web-install web-dev web-build web-test web-lint web-e2e
 
 run: run-backend
 
@@ -39,17 +39,10 @@ db-down:
 	docker compose down
 
 migrate:
-	@for file in $$(ls migrations/*.up.sql | sort); do \
-		echo "applying $$file"; \
-		if command -v psql >/dev/null 2>&1; then \
-			psql "$$DATABASE_URL" -f "$$file"; \
-		elif docker ps --format '{{.Names}}' | grep -qx autolab-postgres; then \
-			docker exec -i autolab-postgres psql "$${DATABASE_URL:-postgres://lab:lab@localhost:5432/autolab?sslmode=disable}" -v ON_ERROR_STOP=1 -f - < "$$file"; \
-		else \
-			echo "psql not found and autolab-postgres container is not running"; \
-			exit 1; \
-		fi; \
-	done
+	@./scripts/migrate.sh apply
+
+migrate-audit:
+	@./scripts/migrate.sh audit
 
 seed:
 	@echo "Seeding dev fixtures (this TRUNCATEs operator tables)..."
