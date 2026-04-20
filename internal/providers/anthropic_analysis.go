@@ -246,6 +246,23 @@ func (p *AnthropicAnalysisProvider) ReviewProposal(ctx context.Context, req Prop
 	}, nil
 }
 
+func (p *AnthropicAnalysisProvider) ReviewCritique(ctx context.Context, req CritiqueRequest) (CritiqueResult, error) {
+	var output critiqueRawOutput
+
+	call, err := p.runStructuredJSON(ctx, anthropicAnalysisRequest{
+		Instructions:    criticPromptInstructions(),
+		UserText:        buildCritiqueInput(req),
+		SchemaName:      "critic_verdict",
+		Schema:          critiqueStructuredSchema(),
+		MaxOutputTokens: p.policy.MaxOutputTokens,
+	}, &output)
+	if err != nil {
+		return CritiqueResult{}, err
+	}
+
+	return critiqueResultFromOutput(output, call), nil
+}
+
 func (p *AnthropicAnalysisProvider) ComposeManifest(ctx context.Context, req ManifestComposeRequest) (ManifestComposition, error) {
 	var output struct {
 		Summary         string   `json:"summary"`

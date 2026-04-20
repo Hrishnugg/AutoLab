@@ -2,6 +2,7 @@ package providers
 
 import (
 	"context"
+	"fmt"
 	"time"
 )
 
@@ -49,4 +50,8 @@ func (p *DeepSeekAnalysisProvider) ReviewStrategicCouncil(ctx context.Context, r
 		Reasoning:         normalizeStrategicReasoning(output.Reasoning),
 		Call:              call,
 	}, nil
+}
+
+func (p *DeepSeekAnalysisProvider) ReviewCritique(context.Context, CritiqueRequest) (CritiqueResult, error) {
+	return CritiqueResult{}, fmt.Errorf("%s provider: ReviewCritique not yet implemented", p.Name())
 }

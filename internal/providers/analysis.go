@@ -170,6 +170,41 @@ type ProposalReviewResult struct {
 	Call              *AnalysisCall
 }
 
+type CritiqueRequest struct {
+	IterationID      string
+	ExperimentID     string
+	ProposalID       string
+	ThreadID         string
+	ReviewStage      string
+	ProposalTitle    string
+	Hypothesis       string
+	SuccessCriteria  json.RawMessage
+	AGENTSMDBody     string
+	GitDiff          string
+	CurrentFileTree  string
+	KeyFiles         map[string]string
+	OutputsSummary   string
+	PriorVerdictJSON json.RawMessage
+	WorkingContext   string
+}
+
+type CritiqueResult struct {
+	Verdict            string
+	Confidence         float64
+	Summary            string
+	FlaggedIssues      []CritiqueIssue
+	SuggestedNextSteps []string
+	Call               *AnalysisCall
+}
+
+type CritiqueIssue struct {
+	File     string `json:"file,omitempty"`
+	Line     int    `json:"line,omitempty"`
+	Severity string `json:"severity"`
+	Category string `json:"category"`
+	Message  string `json:"message"`
+}
+
 type CouncilVoteContext struct {
 	CouncilRole    string
 	ModelProvider  string
@@ -292,6 +327,7 @@ type AnalysisProvider interface {
 	DraftProposal(context.Context, ProposalDraftRequest) (ProposalDraft, error)
 	PlanThreadProgram(context.Context, ThreadProgramRequest) (ThreadProgramPlan, error)
 	ReviewProposal(context.Context, ProposalReviewRequest) (ProposalReviewResult, error)
+	ReviewCritique(context.Context, CritiqueRequest) (CritiqueResult, error)
 	ComposeManifest(context.Context, ManifestComposeRequest) (ManifestComposition, error)
 	ReviewStrategicCouncil(context.Context, StrategicCouncilRequest) (StrategicCouncilResult, error)
 }

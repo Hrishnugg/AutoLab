@@ -241,6 +241,10 @@ func (p *GeminiAnalysisProvider) ReviewProposal(ctx context.Context, req Proposa
 	}, nil
 }
 
+func (p *GeminiAnalysisProvider) ReviewCritique(context.Context, CritiqueRequest) (CritiqueResult, error) {
+	return CritiqueResult{}, fmt.Errorf("%s provider: ReviewCritique not yet implemented", p.Name())
+}
+
 func (p *GeminiAnalysisProvider) ComposeManifest(ctx context.Context, req ManifestComposeRequest) (ManifestComposition, error) {
 	var output struct {
 		Summary         string   `json:"summary"`

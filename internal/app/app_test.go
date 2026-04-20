@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/Hrishnugg/AutoLab/internal/config"
+	"github.com/Hrishnugg/AutoLab/internal/providers"
 )
 
 func TestBuildCouncilMembersRequiresAllThreeProviders(t *testing.T) {
@@ -53,5 +54,41 @@ func TestBuildCouncilMembersUsesThreeDistinctProviders(t *testing.T) {
 		if gotProviders[i] != wantProviders[i] {
 			t.Fatalf("provider %d mismatch: got %q want %q", i, gotProviders[i], wantProviders[i])
 		}
+	}
+}
+
+func TestBuildCriticBootstrapUsesDedicatedConfiguredProvider(t *testing.T) {
+	bootstrap := buildCriticBootstrap(config.Config{
+		CriticProvider:                "openai",
+		CriticModel:                   "gpt-5.4",
+		OpenAIAPIKey:                  "openai-key",
+		OpenAIAPIBaseURL:              "https://api.openai.com/v1",
+		OpenAIAnalysisTimeout:         0,
+		OpenAIReviewerReasoningEffort: "high",
+	}, providers.NewMockAnalysisProvider())
+
+	if bootstrap.Warning != "" {
+		t.Fatalf("unexpected warning: %s", bootstrap.Warning)
+	}
+	if bootstrap.ProviderName != "openai" || bootstrap.ModelName != "gpt-5.4" {
+		t.Fatalf("unexpected critic bootstrap: %+v", bootstrap)
+	}
+	if bootstrap.Analyzer == nil || bootstrap.Analyzer.Name() != "openai" {
+		t.Fatalf("expected dedicated openai analyzer, got %+v", bootstrap.Analyzer)
+	}
+}
+
+func TestBuildCriticBootstrapFallsBackWhenConfiguredProviderUnavailable(t *testing.T) {
+	fallback := providers.NewNamedMockAnalysisProvider("fallback-analyzer")
+	bootstrap := buildCriticBootstrap(config.Config{
+		CriticProvider: "anthropic",
+		CriticModel:    "claude-sonnet-4-6",
+	}, fallback)
+
+	if bootstrap.Warning == "" {
+		t.Fatal("expected fallback warning")
+	}
+	if bootstrap.Analyzer == nil || bootstrap.Analyzer.Name() != "fallback-analyzer" {
+		t.Fatalf("expected fallback analyzer, got %+v", bootstrap.Analyzer)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/architect"
 	"github.com/Hrishnugg/AutoLab/internal/chronicler"
 	"github.com/Hrishnugg/AutoLab/internal/council"
+	"github.com/Hrishnugg/AutoLab/internal/critic"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Hrishnugg/AutoLab/internal/api"
@@ -56,6 +58,7 @@ type App struct {
 	logger         *slog.Logger
 	db             *pgxpool.Pool
 	server         *http.Server
+	critic         *critic.Service
 	backgroundJobs []func(context.Context)
 }
 
@@ -80,6 +83,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	var scoutRunner scout.Runner
 	var architectRunner architect.Runner
 	var reviewerRunner reviewer.Runner
+	var criticService *critic.Service
 	var councilRunner council.Runner
 	var strategicRunner strategic.Runner
 	var strategicScheduler strategic.Scheduler
@@ -191,6 +195,16 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		if err != nil {
 			return nil, err
 		}
+		criticBootstrap := buildCriticBootstrap(cfg, analysisProvider)
+		if criticBootstrap.Warning != "" && logger != nil {
+			logger.Warn("critic provider bootstrap fallback",
+				"warning", criticBootstrap.Warning,
+				"configured_provider", cfg.CriticProvider,
+				"configured_model", cfg.CriticModel,
+				"fallback_provider", criticBootstrap.Analyzer.Name(),
+			)
+		}
+		criticService = critic.NewService(logger, researchStore, criticBootstrap.Analyzer)
 		arxivClient := arxiv.NewClient(cfg.ArxivAPIURL, cfg.ArxivHTTPTimeout)
 		arxivSyncer = ingest.NewService(
 			logger,
@@ -587,8 +601,142 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		logger:         logger,
 		db:             db,
 		server:         server,
+		critic:         criticService,
 		backgroundJobs: backgroundJobs,
 	}, nil
+}
+
+type criticBootstrap struct {
+	Analyzer     providers.AnalysisProvider
+	ProviderName string
+	ModelName    string
+	Warning      string
+}
+
+func buildCriticBootstrap(cfg config.Config, fallback providers.AnalysisProvider) criticBootstrap {
+	if fallback == nil {
+		fallback = providers.NewMockAnalysisProvider()
+	}
+
+	providerName := strings.TrimSpace(cfg.CriticProvider)
+	if providerName == "" {
+		providerName = strings.TrimSpace(cfg.DefaultAnalysisProvider)
+	}
+	if providerName == "" {
+		providerName = fallback.Name()
+	}
+
+	fallbackBootstrap := func(warning string) criticBootstrap {
+		modelName := strings.TrimSpace(cfg.CriticModel)
+		if modelName == "" {
+			modelName = fallback.Name()
+		}
+		return criticBootstrap{
+			Analyzer:     fallback,
+			ProviderName: fallback.Name(),
+			ModelName:    modelName,
+			Warning:      warning,
+		}
+	}
+
+	switch providerName {
+	case "mock":
+		modelName := strings.TrimSpace(cfg.CriticModel)
+		if modelName == "" {
+			modelName = "mock-critic-v1"
+		}
+		analyzer := providers.NewNamedMockAnalysisProvider("mock")
+		return criticBootstrap{Analyzer: analyzer, ProviderName: analyzer.Name(), ModelName: modelName}
+	case "openai":
+		if strings.TrimSpace(cfg.OpenAIAPIKey) == "" {
+			return fallbackBootstrap("critic provider openai could not be built: missing OPENAI_API_KEY")
+		}
+		modelName := strings.TrimSpace(cfg.CriticModel)
+		if modelName == "" {
+			modelName = strings.TrimSpace(cfg.OpenAIAnalysisModel)
+		}
+		analyzer := providers.NewOpenAIAnalysisProvider(
+			cfg.OpenAIAPIKey,
+			cfg.OpenAIAPIBaseURL,
+			modelName,
+			cfg.OpenAIAnalysisTimeout,
+			providers.OpenAIAnalysisPolicy{ReviewerReasoningEffort: cfg.OpenAIReviewerReasoningEffort},
+		)
+		return criticBootstrap{Analyzer: analyzer, ProviderName: analyzer.Name(), ModelName: modelName}
+	case "anthropic":
+		if strings.TrimSpace(cfg.AnthropicAPIKey) == "" {
+			return fallbackBootstrap("critic provider anthropic could not be built: missing ANTHROPIC_API_KEY")
+		}
+		modelName := strings.TrimSpace(cfg.CriticModel)
+		if modelName == "" {
+			modelName = strings.TrimSpace(cfg.AnthropicCouncilModel)
+		}
+		analyzer := providers.NewAnthropicAnalysisProvider(
+			cfg.AnthropicAPIKey,
+			cfg.AnthropicAPIBaseURL,
+			modelName,
+			cfg.AnthropicAnalysisTimeout,
+			providers.AnthropicAnalysisPolicy{
+				ThinkingType:   cfg.AnthropicCouncilThinkingType,
+				ThinkingEffort: cfg.AnthropicCouncilThinkingEffort,
+				ThinkingBudget: cfg.AnthropicCouncilThinkingBudget,
+			},
+		)
+		return criticBootstrap{Analyzer: analyzer, ProviderName: analyzer.Name(), ModelName: modelName}
+	case "gemini":
+		if strings.TrimSpace(cfg.GeminiAPIKey) == "" {
+			return fallbackBootstrap("critic provider gemini could not be built: missing GEMINI_API_KEY")
+		}
+		modelName := strings.TrimSpace(cfg.CriticModel)
+		if modelName == "" {
+			modelName = strings.TrimSpace(cfg.GeminiCouncilModel)
+		}
+		analyzer := providers.NewGeminiAnalysisProvider(
+			cfg.GeminiAPIKey,
+			cfg.GeminiAPIBaseURL,
+			modelName,
+			cfg.GeminiAnalysisTimeout,
+			providers.GeminiAnalysisPolicy{
+				ThinkingLevel:  cfg.GeminiCouncilThinkingLevel,
+				ThinkingBudget: cfg.GeminiCouncilThinkingBudget,
+			},
+		)
+		return criticBootstrap{Analyzer: analyzer, ProviderName: analyzer.Name(), ModelName: modelName}
+	case "deepseek":
+		if strings.TrimSpace(cfg.DeepSeekAPIKey) == "" {
+			return fallbackBootstrap("critic provider deepseek could not be built: missing DEEPSEEK_API_KEY")
+		}
+		modelName := strings.TrimSpace(cfg.CriticModel)
+		if modelName == "" {
+			modelName = strings.TrimSpace(cfg.DeepSeekStrategicModel)
+		}
+		analyzer := providers.NewDeepSeekAnalysisProvider(
+			cfg.DeepSeekAPIKey,
+			cfg.DeepSeekAPIBaseURL,
+			modelName,
+			cfg.DeepSeekAnalysisTimeout,
+			providers.OpenAIAnalysisPolicy{ReviewerReasoningEffort: cfg.OpenAIReviewerReasoningEffort},
+		)
+		return criticBootstrap{Analyzer: analyzer, ProviderName: analyzer.Name(), ModelName: modelName}
+	case "kimi":
+		if strings.TrimSpace(cfg.KimiAPIKey) == "" {
+			return fallbackBootstrap("critic provider kimi could not be built: missing KIMI_API_KEY")
+		}
+		modelName := strings.TrimSpace(cfg.CriticModel)
+		if modelName == "" {
+			modelName = strings.TrimSpace(cfg.KimiStrategicModel)
+		}
+		analyzer := providers.NewKimiAnalysisProvider(
+			cfg.KimiAPIKey,
+			cfg.KimiAPIBaseURL,
+			modelName,
+			cfg.KimiAnalysisTimeout,
+			providers.OpenAIAnalysisPolicy{ReviewerReasoningEffort: cfg.OpenAIReviewerReasoningEffort},
+		)
+		return criticBootstrap{Analyzer: analyzer, ProviderName: analyzer.Name(), ModelName: modelName}
+	default:
+		return fallbackBootstrap(fmt.Sprintf("critic provider %q is not supported", providerName))
+	}
 }
 
 func buildDiscoverySourceSyncer(logger *slog.Logger, researchStore *research.Store, cfg config.Config) *discoverysources.Service {

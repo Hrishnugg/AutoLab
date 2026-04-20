@@ -157,6 +157,7 @@ func NewRouterWithOptions(handler *api.Handler, opts RouterOptions) http.Handler
 			r.Get("/audit-events", handler.ListAuditEvents)
 			r.Get("/experiments", handler.ListExperiments)
 			r.Get("/experiments/{id}", handler.GetExperiment)
+			r.Get("/engineer-iterations/{iterationId}/critic-reviews", handler.ListCriticReviewsForIteration)
 			r.Get("/discovery", handler.ListDiscoveryEntries)
 			r.Get("/memory/search", handler.SearchMemory)
 			r.Get("/manifests", handler.ListManifests)

@@ -524,6 +524,10 @@ func (s stubAgendaPlanner) ReviewProposal(context.Context, providers.ProposalRev
 	return providers.ProposalReviewResult{}, nil
 }
 
+func (s stubAgendaPlanner) ReviewCritique(context.Context, providers.CritiqueRequest) (providers.CritiqueResult, error) {
+	return providers.CritiqueResult{}, nil
+}
+
 func (s stubAgendaPlanner) ComposeManifest(context.Context, providers.ManifestComposeRequest) (providers.ManifestComposition, error) {
 	return providers.ManifestComposition{}, nil
 }
