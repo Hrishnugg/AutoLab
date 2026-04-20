@@ -13,6 +13,7 @@ func TestEngineerSliceMigrationsReverseAndReapply(t *testing.T) {
 	db := New(t)
 
 	for _, filename := range []string{
+		"000037_engineer_tool_calls.down.sql",
 		"000036_proposals_success_criteria.down.sql",
 		"000035_experiment_runs_git_iteration.down.sql",
 		"000034_experiments_workspace.down.sql",
@@ -31,6 +32,7 @@ func TestEngineerSliceMigrationsReverseAndReapply(t *testing.T) {
 		"000034_experiments_workspace.up.sql",
 		"000035_experiment_runs_git_iteration.up.sql",
 		"000036_proposals_success_criteria.up.sql",
+		"000037_engineer_tool_calls.up.sql",
 	} {
 		execMigrationFile(t, ctx, db, filename)
 	}
@@ -52,7 +54,7 @@ func execMigrationFile(t *testing.T, ctx context.Context, db *DB, filename strin
 func assertEngineerSliceSchemaAbsent(t *testing.T, ctx context.Context, db *DB) {
 	t.Helper()
 
-	for _, tableName := range []string{"engineer_sessions", "engineer_iterations", "critic_reviews"} {
+	for _, tableName := range []string{"engineer_sessions", "engineer_iterations", "critic_reviews", "engineer_tool_calls"} {
 		var exists bool
 		if err := db.Pool.QueryRow(ctx, `SELECT to_regclass('public.' || $1) IS NOT NULL`, tableName).Scan(&exists); err != nil {
 			t.Fatalf("check table %s absence: %v", tableName, err)
@@ -73,7 +75,7 @@ func assertEngineerSliceSchemaAbsent(t *testing.T, ctx context.Context, db *DB) 
 func assertEngineerSliceSchemaPresent(t *testing.T, ctx context.Context, db *DB) {
 	t.Helper()
 
-	for _, tableName := range []string{"engineer_sessions", "engineer_iterations", "critic_reviews"} {
+	for _, tableName := range []string{"engineer_sessions", "engineer_iterations", "critic_reviews", "engineer_tool_calls"} {
 		var exists bool
 		if err := db.Pool.QueryRow(ctx, `SELECT to_regclass('public.' || $1) IS NOT NULL`, tableName).Scan(&exists); err != nil {
 			t.Fatalf("check table %s presence: %v", tableName, err)
