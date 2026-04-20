@@ -42,6 +42,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/jobs"
 	"github.com/Hrishnugg/AutoLab/internal/live"
 	"github.com/Hrishnugg/AutoLab/internal/manifests"
+	"github.com/Hrishnugg/AutoLab/internal/mcpserver"
 	"github.com/Hrishnugg/AutoLab/internal/memory"
 	"github.com/Hrishnugg/AutoLab/internal/postgres"
 	"github.com/Hrishnugg/AutoLab/internal/providers"
@@ -587,11 +588,15 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	// cache via the live WebSocket.
 	handler.StartOverviewCacheInvalidator(ctx, liveBroker)
 
+	mcpHandler := buildMCPHandler(logger, cfg, researchStore, memorySearcher, artifactStore)
+
 	server := &http.Server{
 		Addr: cfg.HTTPAddr,
 		Handler: httpserver.NewRouterWithOptions(handler, httpserver.RouterOptions{
-			Timeout:    cfg.HTTPRequestTimeout,
-			AdminToken: cfg.OperatorAdminToken,
+			Timeout:      cfg.HTTPRequestTimeout,
+			AdminToken:   cfg.OperatorAdminToken,
+			MCPHandler:   mcpHandler,
+			MCPMountPath: cfg.AutoLabMCPMountPath,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
@@ -611,6 +616,26 @@ type criticBootstrap struct {
 	ProviderName string
 	ModelName    string
 	Warning      string
+}
+
+func buildMCPHandler(
+	logger *slog.Logger,
+	cfg config.Config,
+	store *research.Store,
+	searcher memory.Searcher,
+	artifactStore *storage.LocalStore,
+) http.Handler {
+	if !cfg.AutoLabMCPEnabled || store == nil || searcher == nil {
+		return nil
+	}
+
+	srv := mcpserver.New(logger, mcpserver.Options{
+		Name:    "autolab-engineer",
+		Version: "1.0.0",
+	})
+	readOnly := mcpserver.NewReadOnlyHandlers(logger, store, searcher, artifactStore, cfg.AutoLabResearchRoot)
+	readOnly.RegisterOn(srv)
+	return srv.HTTPHandler()
 }
 
 func buildCriticBootstrap(cfg config.Config, fallback providers.AnalysisProvider) criticBootstrap {

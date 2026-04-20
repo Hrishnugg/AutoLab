@@ -17,8 +17,10 @@ import (
 // RouterOptions configures NewRouter. A zero value is valid and means the
 // same as legacy behavior (no admin-token protection), used by tests.
 type RouterOptions struct {
-	Timeout    time.Duration
-	AdminToken string
+	Timeout      time.Duration
+	AdminToken   string
+	MCPHandler   http.Handler
+	MCPMountPath string
 }
 
 // requireAdminToken gates write requests to /admin/* by resolving the
@@ -103,6 +105,10 @@ func NewRouterWithOptions(handler *api.Handler, opts RouterOptions) http.Handler
 	router.Get("/", handler.Index)
 	router.Get("/healthz", handler.Healthz)
 	router.Get("/readyz", handler.Readyz)
+
+	if opts.MCPHandler != nil {
+		router.Mount(normalizeMountPath(opts.MCPMountPath), opts.MCPHandler)
+	}
 
 	router.Route("/api/v1", func(r chi.Router) {
 		r.Get("/ws", handler.LiveWebSocket)
@@ -222,4 +228,15 @@ func NewRouterWithOptions(handler *api.Handler, opts RouterOptions) http.Handler
 	})
 
 	return router
+}
+
+func normalizeMountPath(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return "/api/v1/mcp/engineer"
+	}
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	return path
 }

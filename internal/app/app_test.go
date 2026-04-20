@@ -1,10 +1,16 @@
 package app
 
 import (
+	"context"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/Hrishnugg/AutoLab/internal/config"
+	"github.com/Hrishnugg/AutoLab/internal/memory"
 	"github.com/Hrishnugg/AutoLab/internal/providers"
+	"github.com/Hrishnugg/AutoLab/internal/research"
 )
 
 func TestBuildCouncilMembersRequiresAllThreeProviders(t *testing.T) {
@@ -90,5 +96,56 @@ func TestBuildCriticBootstrapFallsBackWhenConfiguredProviderUnavailable(t *testi
 	}
 	if bootstrap.Analyzer == nil || bootstrap.Analyzer.Name() != "fallback-analyzer" {
 		t.Fatalf("expected fallback analyzer, got %+v", bootstrap.Analyzer)
+	}
+}
+
+type stubMemorySearcher struct{}
+
+func (stubMemorySearcher) Search(context.Context, memory.SearchRequest) (memory.SearchResult, error) {
+	return memory.SearchResult{}, nil
+}
+
+func TestBuildMCPHandlerReturnsNilWhenDisabled(t *testing.T) {
+	handler := buildMCPHandler(slog.Default(), config.Config{
+		AutoLabMCPEnabled: false,
+	}, nil, nil, nil)
+	if handler != nil {
+		t.Fatalf("expected nil MCP handler when disabled, got %#v", handler)
+	}
+}
+
+func TestBuildMCPHandlerReturnsNilWithoutStore(t *testing.T) {
+	handler := buildMCPHandler(slog.Default(), config.Config{
+		AutoLabMCPEnabled: true,
+	}, nil, stubMemorySearcher{}, nil)
+	if handler != nil {
+		t.Fatalf("expected nil MCP handler without store, got %#v", handler)
+	}
+}
+
+func TestBuildMCPHandlerReturnsHandlerWhenEnabled(t *testing.T) {
+	handler := buildMCPHandler(slog.Default(), config.Config{
+		AutoLabMCPEnabled:   true,
+		AutoLabResearchRoot: t.TempDir(),
+	}, &research.Store{}, stubMemorySearcher{}, nil)
+	if handler == nil {
+		t.Fatal("expected MCP handler when enabled")
+	}
+}
+
+func TestAppWithoutDBDoesNotMountMCP(t *testing.T) {
+	app, err := New(context.Background(), config.Config{
+		HTTPAddr:          "127.0.0.1:0",
+		AutoLabMCPEnabled: true,
+	}, slog.Default())
+	if err != nil {
+		t.Fatalf("New returned error: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/mcp/engineer", nil)
+	recorder := httptest.NewRecorder()
+	app.server.Handler.ServeHTTP(recorder, req)
+	if recorder.Code == http.StatusOK || recorder.Code == http.StatusNoContent {
+		t.Fatalf("expected MCP path to be unmounted without DB, got %d", recorder.Code)
 	}
 }
