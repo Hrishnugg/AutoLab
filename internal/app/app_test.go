@@ -1,7 +1,9 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -108,7 +110,7 @@ func (stubMemorySearcher) Search(context.Context, memory.SearchRequest) (memory.
 func TestBuildMCPHandlerReturnsNilWhenDisabled(t *testing.T) {
 	handler := buildMCPHandler(slog.Default(), config.Config{
 		AutoLabMCPEnabled: false,
-	}, nil, nil, nil)
+	}, nil, nil, nil, nil)
 	if handler != nil {
 		t.Fatalf("expected nil MCP handler when disabled, got %#v", handler)
 	}
@@ -117,19 +119,79 @@ func TestBuildMCPHandlerReturnsNilWhenDisabled(t *testing.T) {
 func TestBuildMCPHandlerReturnsNilWithoutStore(t *testing.T) {
 	handler := buildMCPHandler(slog.Default(), config.Config{
 		AutoLabMCPEnabled: true,
-	}, nil, stubMemorySearcher{}, nil)
+	}, nil, stubMemorySearcher{}, nil, nil)
 	if handler != nil {
 		t.Fatalf("expected nil MCP handler without store, got %#v", handler)
 	}
 }
 
 func TestBuildMCPHandlerReturnsHandlerWhenEnabled(t *testing.T) {
+	signalBus := buildSignalBus(config.Config{AutoLabMCPEnabled: true}, &research.Store{})
 	handler := buildMCPHandler(slog.Default(), config.Config{
 		AutoLabMCPEnabled:   true,
 		AutoLabResearchRoot: t.TempDir(),
-	}, &research.Store{}, stubMemorySearcher{}, nil)
+	}, &research.Store{}, stubMemorySearcher{}, nil, signalBus)
 	if handler == nil {
 		t.Fatal("expected MCP handler when enabled")
+	}
+}
+
+func TestBuildSignalBusHonorsMCPGate(t *testing.T) {
+	if bus := buildSignalBus(config.Config{AutoLabMCPEnabled: false}, &research.Store{}); bus != nil {
+		t.Fatalf("expected nil signal bus when MCP disabled, got %#v", bus)
+	}
+	if bus := buildSignalBus(config.Config{AutoLabMCPEnabled: true}, nil); bus != nil {
+		t.Fatalf("expected nil signal bus without store, got %#v", bus)
+	}
+	if bus := buildSignalBus(config.Config{AutoLabMCPEnabled: true}, &research.Store{}); bus == nil {
+		t.Fatal("expected signal bus when MCP enabled and store present")
+	}
+}
+
+func TestBuildMCPHandlerRegistersSignalTools(t *testing.T) {
+	handler := buildMCPHandler(slog.Default(), config.Config{
+		AutoLabMCPEnabled:   true,
+		AutoLabResearchRoot: t.TempDir(),
+	}, &research.Store{}, stubMemorySearcher{}, nil, buildSignalBus(config.Config{
+		AutoLabMCPEnabled: true,
+	}, &research.Store{}))
+	if handler == nil {
+		t.Fatal("expected handler")
+	}
+
+	reqBody, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "tools/list",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(reqBody))
+	req.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, req)
+
+	var resp struct {
+		Result struct {
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode tools/list response: %v", err)
+	}
+
+	found := make(map[string]bool)
+	for _, tool := range resp.Result.Tools {
+		found[tool.Name] = true
+	}
+	for _, name := range []string{
+		"autolab_declare_ready_for_review",
+		"autolab_declare_blocked",
+		"autolab_request_architect_revision",
+	} {
+		if !found[name] {
+			t.Fatalf("expected tool %q in tools/list, got %+v", name, resp.Result.Tools)
+		}
 	}
 }
 

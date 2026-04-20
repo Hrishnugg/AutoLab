@@ -89,6 +89,7 @@ type MarkEngineerIterationReadyParams struct {
 	ID          string
 	ReadyGitSHA string
 	ReadyGitTag string
+	Scratchpad  string
 	ReadyAt     *time.Time
 }
 
@@ -661,12 +662,40 @@ func (s *Store) MarkEngineerIterationReady(ctx context.Context, params MarkEngin
 		SET status = 'ready_for_review',
 			ready_git_sha = $2,
 			ready_git_tag = $3,
-			ready_at = $4,
+			scratchpad = CASE
+				WHEN $4 <> '' THEN $4
+				ELSE scratchpad
+			END,
+			ready_at = $5,
 			updated_at = NOW()
 		WHERE id = $1::uuid
-	`, params.ID, nullableString(strings.TrimSpace(params.ReadyGitSHA)), nullableString(strings.TrimSpace(params.ReadyGitTag)), readyAt)
+	`, params.ID, nullableString(strings.TrimSpace(params.ReadyGitSHA)), nullableString(strings.TrimSpace(params.ReadyGitTag)), strings.TrimSpace(params.Scratchpad), readyAt)
 	if err != nil {
 		return fmt.Errorf("mark engineer iteration ready: %w", err)
+	}
+
+	return nil
+}
+
+func (s *Store) TerminateEngineerIteration(ctx context.Context, iterationID string, endedAt *time.Time) error {
+	if s.db == nil {
+		return fmt.Errorf("database not configured")
+	}
+
+	if endedAt == nil {
+		now := time.Now().UTC()
+		endedAt = &now
+	}
+
+	_, err := s.db.Exec(ctx, `
+		UPDATE engineer_iterations
+		SET status = 'terminal',
+			ended_at = $2,
+			updated_at = NOW()
+		WHERE id = $1::uuid
+	`, iterationID, endedAt)
+	if err != nil {
+		return fmt.Errorf("terminate engineer iteration: %w", err)
 	}
 
 	return nil

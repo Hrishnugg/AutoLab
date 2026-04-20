@@ -55,12 +55,13 @@ import (
 )
 
 type App struct {
-	cfg            config.Config
-	logger         *slog.Logger
-	db             *pgxpool.Pool
-	server         *http.Server
-	critic         *critic.Service
-	backgroundJobs []func(context.Context)
+	cfg             config.Config
+	logger          *slog.Logger
+	db              *pgxpool.Pool
+	server          *http.Server
+	critic          *critic.Service
+	engineerSignals *mcpserver.SignalBus
+	backgroundJobs  []func(context.Context)
 }
 
 func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, error) {
@@ -588,7 +589,8 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	// cache via the live WebSocket.
 	handler.StartOverviewCacheInvalidator(ctx, liveBroker)
 
-	mcpHandler := buildMCPHandler(logger, cfg, researchStore, memorySearcher, artifactStore)
+	engineerSignals := buildSignalBus(cfg, researchStore)
+	mcpHandler := buildMCPHandler(logger, cfg, researchStore, memorySearcher, artifactStore, engineerSignals)
 
 	server := &http.Server{
 		Addr: cfg.HTTPAddr,
@@ -602,12 +604,13 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	}
 
 	return &App{
-		cfg:            cfg,
-		logger:         logger,
-		db:             db,
-		server:         server,
-		critic:         criticService,
-		backgroundJobs: backgroundJobs,
+		cfg:             cfg,
+		logger:          logger,
+		db:              db,
+		server:          server,
+		critic:          criticService,
+		engineerSignals: engineerSignals,
+		backgroundJobs:  backgroundJobs,
 	}, nil
 }
 
@@ -624,6 +627,7 @@ func buildMCPHandler(
 	store *research.Store,
 	searcher memory.Searcher,
 	artifactStore *storage.LocalStore,
+	signalBus *mcpserver.SignalBus,
 ) http.Handler {
 	if !cfg.AutoLabMCPEnabled || store == nil || searcher == nil {
 		return nil
@@ -635,7 +639,18 @@ func buildMCPHandler(
 	})
 	readOnly := mcpserver.NewReadOnlyHandlers(logger, store, searcher, artifactStore, cfg.AutoLabResearchRoot)
 	readOnly.RegisterOn(srv)
+	if signalBus != nil {
+		signals := mcpserver.NewSignalHandlers(logger, store, signalBus)
+		signals.RegisterOn(srv)
+	}
 	return srv.HTTPHandler()
+}
+
+func buildSignalBus(cfg config.Config, store *research.Store) *mcpserver.SignalBus {
+	if !cfg.AutoLabMCPEnabled || store == nil {
+		return nil
+	}
+	return mcpserver.NewSignalBus(8)
 }
 
 func buildCriticBootstrap(cfg config.Config, fallback providers.AnalysisProvider) criticBootstrap {

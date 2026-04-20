@@ -18,6 +18,13 @@ type Options struct {
 
 type ToolHandler func(ctx context.Context, args map[string]any) (map[string]any, error)
 
+type ToolOptions struct {
+	ReadOnly    bool
+	Idempotent  bool
+	Destructive bool
+	OpenWorld   bool
+}
+
 type ToolCallError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
@@ -73,6 +80,15 @@ func New(logger *slog.Logger, opts Options) *Server {
 }
 
 func (s *Server) AddTool(name, description string, schema map[string]any, handler ToolHandler) {
+	s.AddToolWithOptions(name, description, schema, ToolOptions{
+		ReadOnly:    true,
+		Idempotent:  true,
+		Destructive: false,
+		OpenWorld:   false,
+	}, handler)
+}
+
+func (s *Server) AddToolWithOptions(name, description string, schema map[string]any, opts ToolOptions, handler ToolHandler) {
 	if handler == nil {
 		return
 	}
@@ -86,10 +102,10 @@ func (s *Server) AddTool(name, description string, schema map[string]any, handle
 
 	tool := mcp.NewToolWithRawSchema(name, description, schemaBody)
 	tool.Annotations = mcp.ToolAnnotation{
-		ReadOnlyHint:    mcp.ToBoolPtr(true),
-		IdempotentHint:  mcp.ToBoolPtr(true),
-		DestructiveHint: mcp.ToBoolPtr(false),
-		OpenWorldHint:   mcp.ToBoolPtr(false),
+		ReadOnlyHint:    mcp.ToBoolPtr(opts.ReadOnly),
+		IdempotentHint:  mcp.ToBoolPtr(opts.Idempotent),
+		DestructiveHint: mcp.ToBoolPtr(opts.Destructive),
+		OpenWorldHint:   mcp.ToBoolPtr(opts.OpenWorld),
 	}
 	s.mcp.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		out, err := handler(ctx, req.GetArguments())

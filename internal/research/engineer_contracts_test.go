@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/Hrishnugg/AutoLab/internal/research"
 	"github.com/Hrishnugg/AutoLab/internal/testdb"
@@ -126,6 +127,7 @@ func TestEngineerIterationLifecycle(t *testing.T) {
 		ID:          iteration.ID,
 		ReadyGitSHA: "abc123",
 		ReadyGitTag: "iter-1-ready",
+		Scratchpad:  "ready summary",
 	}); err != nil {
 		t.Fatalf("mark engineer iteration ready: %v", err)
 	}
@@ -144,8 +146,70 @@ func TestEngineerIterationLifecycle(t *testing.T) {
 	if got.ReadyGitSHA == nil || *got.ReadyGitSHA != "abc123" || got.ReadyGitTag == nil || *got.ReadyGitTag != "iter-1-ready" {
 		t.Fatalf("unexpected ready git metadata: %+v", got)
 	}
+	if got.Scratchpad != "ready summary" {
+		t.Fatalf("expected scratchpad to persist ready summary, got %+v", got)
+	}
 	if got.CriticVerdict != "revise" || got.Status != "reviewed" || got.ReadyAt == nil {
 		t.Fatalf("unexpected iteration review state: %+v", got)
+	}
+}
+
+func TestTerminateEngineerIterationAndStartWorkflowRun(t *testing.T) {
+	ctx := context.Background()
+	db := testdb.New(t)
+	experiment := testdb.SeedExperiment(t, ctx, db.Store)
+
+	run, err := db.Store.CreateWorkflowRun(ctx, research.CreateWorkflowRunParams{
+		WorkflowKind: "engineer_iteration",
+		TargetKind:   "experiment",
+		TargetID:     &experiment.ID,
+	})
+	if err != nil {
+		t.Fatalf("create workflow run: %v", err)
+	}
+	if err := db.Store.StartWorkflowRun(ctx, run.ID); err != nil {
+		t.Fatalf("start workflow run: %v", err)
+	}
+
+	startedRun, ok, err := db.Store.GetWorkflowRun(ctx, run.ID)
+	if err != nil {
+		t.Fatalf("get workflow run: %v", err)
+	}
+	if !ok || startedRun.Status != "running" || startedRun.StartedAt == nil {
+		t.Fatalf("unexpected started workflow run: %+v ok=%v", startedRun, ok)
+	}
+
+	session, err := db.Store.CreateEngineerSession(ctx, research.CreateEngineerSessionParams{
+		ExperimentID:    experiment.ID,
+		OpencodeVersion: "v1.4.11",
+	})
+	if err != nil {
+		t.Fatalf("create engineer session: %v", err)
+	}
+	iteration, err := db.Store.CreateEngineerIteration(ctx, research.CreateEngineerIterationParams{
+		SessionID:       session.ID,
+		WorkflowRunID:   &run.ID,
+		IterationNumber: 1,
+		Mode:            "build",
+	})
+	if err != nil {
+		t.Fatalf("create engineer iteration: %v", err)
+	}
+
+	endedAt := time.Now().UTC()
+	if err := db.Store.TerminateEngineerIteration(ctx, iteration.ID, &endedAt); err != nil {
+		t.Fatalf("terminate engineer iteration: %v", err)
+	}
+
+	iterations, err := db.Store.ListEngineerIterationsBySession(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("list engineer iterations: %v", err)
+	}
+	if len(iterations) != 1 {
+		t.Fatalf("expected 1 engineer iteration, got %d", len(iterations))
+	}
+	if iterations[0].Status != "terminal" || iterations[0].EndedAt == nil {
+		t.Fatalf("unexpected terminated iteration: %+v", iterations[0])
 	}
 }
 
