@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -22,6 +23,13 @@ func TestClientCreateSessionPromptAbort(t *testing.T) {
 			sawCreate = true
 			if r.URL.Query().Get("directory") != "/tmp/workspace" {
 				t.Fatalf("unexpected create session directory query: %s", r.URL.RawQuery)
+			}
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatalf("decode create session body: %v", err)
+			}
+			if _, exists := body["parentID"]; exists {
+				t.Fatalf("expected parentID to be omitted when empty, got %+v", body)
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id":        "ses-1",
@@ -160,5 +168,21 @@ func TestClientSubscribeParsesEvents(t *testing.T) {
 	}
 	if !strings.Contains(string(second.Properties), "\"providerID\":\"anthropic\"") {
 		t.Fatalf("unexpected second event properties: %s", string(second.Properties))
+	}
+}
+
+func TestNormalizeDirectoryResolvesExistingPath(t *testing.T) {
+	dir := t.TempDir()
+	want, err := filepath.Abs(dir)
+	if err != nil {
+		t.Fatalf("abs tempdir: %v", err)
+	}
+	if resolved, err := filepath.EvalSymlinks(want); err == nil && resolved != "" {
+		want = resolved
+	}
+
+	got := normalizeDirectory(dir)
+	if got != want {
+		t.Fatalf("normalizeDirectory(%q) = %q, want %q", dir, got, want)
 	}
 }

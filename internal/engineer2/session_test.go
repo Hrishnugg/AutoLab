@@ -185,6 +185,12 @@ func TestSessionStartSnapshotResumeKill(t *testing.T) {
 	if len(client.created) != 1 || client.created[0].Directory != session.Workspace.Layout.Root {
 		t.Fatalf("unexpected create session calls: %+v", client.created)
 	}
+	if len(client.prompts) != 0 {
+		t.Fatalf("expected initial prompt to be deferred until dispatch, got %+v", client.prompts)
+	}
+	if err := session.DispatchPendingPrompt(ctx); err != nil {
+		t.Fatalf("DispatchPendingPrompt returned error: %v", err)
+	}
 	if len(client.prompts) != 1 || client.prompts[0].Input.Agent != "plan" {
 		t.Fatalf("unexpected initial prompt calls: %+v", client.prompts)
 	}

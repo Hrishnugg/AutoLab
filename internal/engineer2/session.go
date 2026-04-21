@@ -74,6 +74,7 @@ type StartInput struct {
 	ProposalID             string
 	ThreadID               string
 	ExperimentRunID        string
+	InitialMode            string
 	Budget                 Budget
 	AgentsFile             []byte
 	OpenCodeConfig         []byte
@@ -125,6 +126,9 @@ type Session struct {
 	buildPromptVersionID *string
 	planModel            *opencode.ModelRef
 	buildModel           *opencode.ModelRef
+	pendingPrompt        string
+	pendingMode          string
+	pendingModel         *opencode.ModelRef
 
 	mu     sync.Mutex
 	closed bool
@@ -256,10 +260,16 @@ func Start(ctx context.Context, deps Dependencies, in StartInput) (*Session, err
 		"opencode_session_id": openCodeSession.ID,
 	})
 
-	if _, err := session.startIteration(ctx, "plan", session.planModel, strings.TrimSpace(in.InitialPrompt)); err != nil {
+	initialMode := strings.TrimSpace(in.InitialMode)
+	if initialMode == "" {
+		initialMode = "plan"
+	}
+	initialMode = normalizeMode(initialMode)
+	if _, _, err := session.createIteration(ctx, initialMode); err != nil {
 		_ = session.Kill(context.Background(), "killed:iteration_start_failed")
 		return nil, err
 	}
+	session.setPendingPrompt(initialMode, session.modelForMode(initialMode), strings.TrimSpace(in.InitialPrompt))
 
 	return session, nil
 }
@@ -555,6 +565,35 @@ func (s *Session) RefreshUsageState(ctx context.Context) error {
 	return nil
 }
 
+func (s *Session) DispatchPendingPrompt(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+
+	s.mu.Lock()
+	mode := s.pendingMode
+	model := cloneModelPtr(s.pendingModel)
+	prompt := strings.TrimSpace(s.pendingPrompt)
+	s.pendingMode = ""
+	s.pendingModel = nil
+	s.pendingPrompt = ""
+	s.mu.Unlock()
+
+	if prompt == "" {
+		return nil
+	}
+
+	iteration, err := s.CurrentIteration(ctx)
+	if err != nil {
+		return err
+	}
+	runID := ""
+	if iteration.WorkflowRunID != nil {
+		runID = strings.TrimSpace(*iteration.WorkflowRunID)
+	}
+	return s.promptIteration(ctx, iteration, runID, mode, model, prompt)
+}
+
 func (s *Session) IsClosed() bool {
 	if s == nil {
 		return true
@@ -564,12 +603,8 @@ func (s *Session) IsClosed() bool {
 	return s.closed
 }
 
-func (s *Session) startIteration(ctx context.Context, mode string, model *opencode.ModelRef, prompt string) (research.EngineerIteration, error) {
+func (s *Session) createIteration(ctx context.Context, mode string) (research.EngineerIteration, string, error) {
 	mode = normalizeMode(mode)
-	prompt = strings.TrimSpace(prompt)
-	if prompt == "" {
-		return research.EngineerIteration{}, fmt.Errorf("iteration prompt is required")
-	}
 
 	s.mu.Lock()
 	nextIteration := s.state.IterationCount + 1
@@ -582,10 +617,10 @@ func (s *Session) startIteration(ctx context.Context, mode string, model *openco
 		InputPayloadJSON: mustJSON(map[string]any{"experiment_id": s.ExperimentID, "engineer_session_id": s.ID, "iteration_number": nextIteration, "mode": mode}),
 	})
 	if err != nil {
-		return research.EngineerIteration{}, fmt.Errorf("create engineer iteration workflow run: %w", err)
+		return research.EngineerIteration{}, "", fmt.Errorf("create engineer iteration workflow run: %w", err)
 	}
 	if err := s.store.StartWorkflowRun(ctx, run.ID); err != nil {
-		return research.EngineerIteration{}, fmt.Errorf("start engineer iteration workflow run: %w", err)
+		return research.EngineerIteration{}, "", fmt.Errorf("start engineer iteration workflow run: %w", err)
 	}
 
 	iteration, err := s.store.CreateEngineerIteration(ctx, research.CreateEngineerIterationParams{
@@ -601,12 +636,12 @@ func (s *Session) startIteration(ctx context.Context, mode string, model *openco
 			Error:        err.Error(),
 			FailureStage: "engineer_iteration_create",
 		})
-		return research.EngineerIteration{}, fmt.Errorf("create engineer iteration row: %w", err)
+		return research.EngineerIteration{}, "", fmt.Errorf("create engineer iteration row: %w", err)
 	}
 
 	count, err := s.store.IncrementEngineerSessionIterationCount(ctx, s.ID)
 	if err != nil {
-		return research.EngineerIteration{}, fmt.Errorf("increment engineer session iteration count: %w", err)
+		return research.EngineerIteration{}, "", fmt.Errorf("increment engineer session iteration count: %w", err)
 	}
 
 	s.mu.Lock()
@@ -621,6 +656,15 @@ func (s *Session) startIteration(ctx context.Context, mode string, model *openco
 		"workflow_run_id":     run.ID,
 	})
 
+	return iteration, run.ID, nil
+}
+
+func (s *Session) promptIteration(ctx context.Context, iteration research.EngineerIteration, workflowRunID, mode string, model *opencode.ModelRef, prompt string) error {
+	prompt = strings.TrimSpace(prompt)
+	if prompt == "" {
+		return fmt.Errorf("iteration prompt is required")
+	}
+
 	if err := s.client.Prompt(ctx, s.OpenCodeSessionID, opencode.PromptInput{
 		Directory: s.Workspace.Layout.Root,
 		Agent:     mode,
@@ -628,15 +672,28 @@ func (s *Session) startIteration(ctx context.Context, mode string, model *openco
 		Text:      prompt,
 	}); err != nil {
 		_ = s.store.TerminateEngineerIteration(context.Background(), iteration.ID, nil)
-		_ = s.store.CompleteWorkflowRun(context.Background(), research.CompleteWorkflowRunParams{
-			ID:           run.ID,
-			Status:       "failed",
-			Error:        err.Error(),
-			FailureStage: "opencode_prompt",
-		})
-		return research.EngineerIteration{}, fmt.Errorf("prompt opencode session: %w", err)
+		if workflowRunID != "" {
+			_ = s.store.CompleteWorkflowRun(context.Background(), research.CompleteWorkflowRunParams{
+				ID:           workflowRunID,
+				Status:       "failed",
+				Error:        err.Error(),
+				FailureStage: "opencode_prompt",
+			})
+		}
+		return fmt.Errorf("prompt opencode session: %w", err)
 	}
 
+	return nil
+}
+
+func (s *Session) startIteration(ctx context.Context, mode string, model *opencode.ModelRef, prompt string) (research.EngineerIteration, error) {
+	iteration, workflowRunID, err := s.createIteration(ctx, mode)
+	if err != nil {
+		return research.EngineerIteration{}, err
+	}
+	if err := s.promptIteration(ctx, iteration, workflowRunID, mode, model, prompt); err != nil {
+		return research.EngineerIteration{}, err
+	}
 	return iteration, nil
 }
 
@@ -748,6 +805,17 @@ func normalizeMode(mode string) string {
 	default:
 		return "build"
 	}
+}
+
+func (s *Session) setPendingPrompt(mode string, model *opencode.ModelRef, prompt string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pendingMode = normalizeMode(mode)
+	s.pendingModel = cloneModelPtr(model)
+	s.pendingPrompt = strings.TrimSpace(prompt)
 }
 
 func buildResumePrompt(prev research.EngineerIteration, feedback string) string {

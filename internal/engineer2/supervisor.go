@@ -121,7 +121,7 @@ func (s *Supervisor) Run(ctx context.Context, session *Session) error {
 		return nil
 	}
 
-	eventCh := make(chan opencode.Event)
+	eventCh := make(chan opencode.Event, 256)
 	streamErrCh := make(chan error, 1)
 	go func() {
 		defer close(eventCh)
@@ -137,6 +137,11 @@ func (s *Supervisor) Run(ctx context.Context, session *Session) error {
 		streamErrCh <- stream.Err()
 	}()
 
+	promptErrCh := make(chan error, 1)
+	go func() {
+		promptErrCh <- session.DispatchPendingPrompt(ctx)
+	}()
+
 	diskTicker := time.NewTicker(s.deps.DiskSampleInterval)
 	defer diskTicker.Stop()
 
@@ -148,6 +153,11 @@ func (s *Supervisor) Run(ctx context.Context, session *Session) error {
 				return nil
 			}
 			return s.killSession(session, "killed:context_cancelled")
+		case promptErr := <-promptErrCh:
+			promptErrCh = nil
+			if promptErr != nil {
+				return s.failSession(promptErr, session)
+			}
 		case streamErr := <-streamErrCh:
 			if ctx.Err() != nil || session.IsClosed() {
 				return nil

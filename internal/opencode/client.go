@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -21,7 +22,8 @@ type ClientConfig struct {
 }
 
 type Client struct {
-	sdk *sdk.Client
+	sdk    *sdk.Client
+	stream *sdk.Client
 }
 
 type Session struct {
@@ -87,26 +89,38 @@ func NewClient(cfg ClientConfig) *Client {
 		httpClient = &http.Client{Timeout: 2 * time.Minute}
 	}
 
-	cloned := *httpClient
-	cloned.Transport = basicAuthTransport{
+	requestHTTP := *httpClient
+	requestHTTP.Transport = basicAuthTransport{
 		base:     httpClient.Transport,
 		username: strings.TrimSpace(cfg.Username),
 		password: cfg.Password,
 	}
+	streamHTTP := requestHTTP
+	streamHTTP.Timeout = 0
 
 	opts := []option.RequestOption{
 		option.WithBaseURL(strings.TrimRight(cfg.BaseURL, "/")),
-		option.WithHTTPClient(&cloned),
+		option.WithHTTPClient(&requestHTTP),
 	}
-	return &Client{sdk: sdk.NewClient(opts...)}
+	streamOpts := []option.RequestOption{
+		option.WithBaseURL(strings.TrimRight(cfg.BaseURL, "/")),
+		option.WithHTTPClient(&streamHTTP),
+	}
+	return &Client{
+		sdk:    sdk.NewClient(opts...),
+		stream: sdk.NewClient(streamOpts...),
+	}
 }
 
 func (c *Client) CreateSession(ctx context.Context, in CreateSessionInput) (Session, error) {
-	res, err := c.sdk.Session.New(ctx, sdk.SessionNewParams{
-		Directory: sdk.F(strings.TrimSpace(in.Directory)),
-		ParentID:  sdk.F(strings.TrimSpace(in.ParentID)),
+	params := sdk.SessionNewParams{
+		Directory: sdk.F(normalizeDirectory(in.Directory)),
 		Title:     sdk.F(strings.TrimSpace(in.Title)),
-	})
+	}
+	if parentID := strings.TrimSpace(in.ParentID); parentID != "" {
+		params.ParentID = sdk.F(parentID)
+	}
+	res, err := c.sdk.Session.New(ctx, params)
 	if err != nil {
 		return Session{}, fmt.Errorf("create opencode session: %w", err)
 	}
@@ -131,7 +145,7 @@ func (c *Client) Prompt(ctx context.Context, sessionID string, in PromptInput) e
 	}
 	params := sdk.SessionPromptParams{
 		Parts:     sdk.F(parts),
-		Directory: sdk.F(strings.TrimSpace(in.Directory)),
+		Directory: sdk.F(normalizeDirectory(in.Directory)),
 		Agent:     sdk.F(strings.TrimSpace(in.Agent)),
 		NoReply:   sdk.F(in.NoReply),
 		System:    sdk.F(strings.TrimSpace(in.System)),
@@ -151,7 +165,7 @@ func (c *Client) Prompt(ctx context.Context, sessionID string, in PromptInput) e
 
 func (c *Client) Abort(ctx context.Context, sessionID, directory string) error {
 	if _, err := c.sdk.Session.Abort(ctx, strings.TrimSpace(sessionID), sdk.SessionAbortParams{
-		Directory: sdk.F(strings.TrimSpace(directory)),
+		Directory: sdk.F(normalizeDirectory(directory)),
 	}); err != nil {
 		return fmt.Errorf("abort opencode session: %w", err)
 	}
@@ -159,13 +173,32 @@ func (c *Client) Abort(ctx context.Context, sessionID, directory string) error {
 }
 
 func (c *Client) Subscribe(ctx context.Context, directory string) (*EventStream, error) {
-	stream := c.sdk.Event.ListStreaming(ctx, sdk.EventListParams{
-		Directory: sdk.F(strings.TrimSpace(directory)),
+	streamClient := c.stream
+	if streamClient == nil {
+		streamClient = c.sdk
+	}
+	stream := streamClient.Event.ListStreaming(ctx, sdk.EventListParams{
+		Directory: sdk.F(normalizeDirectory(directory)),
 	})
 	if err := stream.Err(); err != nil {
 		return nil, fmt.Errorf("subscribe opencode events: %w", err)
 	}
 	return &EventStream{stream: stream}, nil
+}
+
+func normalizeDirectory(dir string) string {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return ""
+	}
+	normalized := filepath.Clean(dir)
+	if abs, err := filepath.Abs(normalized); err == nil {
+		normalized = abs
+	}
+	if resolved, err := filepath.EvalSymlinks(normalized); err == nil && strings.TrimSpace(resolved) != "" {
+		normalized = resolved
+	}
+	return normalized
 }
 
 func (s *EventStream) Next() bool {
