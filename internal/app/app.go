@@ -35,6 +35,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources/socialnews"
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources/websearch"
 	"github.com/Hrishnugg/AutoLab/internal/engineer"
+	"github.com/Hrishnugg/AutoLab/internal/engineer2"
 	"github.com/Hrishnugg/AutoLab/internal/fulltext"
 	"github.com/Hrishnugg/AutoLab/internal/httpserver"
 	"github.com/Hrishnugg/AutoLab/internal/ingest"
@@ -44,6 +45,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/manifests"
 	"github.com/Hrishnugg/AutoLab/internal/mcpserver"
 	"github.com/Hrishnugg/AutoLab/internal/memory"
+	"github.com/Hrishnugg/AutoLab/internal/opencode"
 	"github.com/Hrishnugg/AutoLab/internal/postgres"
 	"github.com/Hrishnugg/AutoLab/internal/providers"
 	"github.com/Hrishnugg/AutoLab/internal/research"
@@ -52,6 +54,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/storage"
 	"github.com/Hrishnugg/AutoLab/internal/strategic"
 	"github.com/Hrishnugg/AutoLab/internal/taste"
+	"github.com/Hrishnugg/AutoLab/internal/workspace"
 )
 
 type App struct {
@@ -61,8 +64,49 @@ type App struct {
 	server          *http.Server
 	critic          *critic.Service
 	engineerSignals *mcpserver.SignalBus
+	engineerRuntime *engineerRuntime
 	backgroundJobs  []func(context.Context)
 }
+
+type opencodeProcess interface {
+	Start(ctx context.Context) error
+	Stop() error
+	BaseURL() string
+	BasicAuth() (string, string)
+}
+
+type engineerRuntime struct {
+	opencodeSupervisor opencodeProcess
+	opencodeClient     *opencode.Client
+	opencodeIngest     *opencode.Ingest
+	workspace          *workspace.Scaffolder
+	supervisor         *engineer2.Supervisor
+}
+
+func (r *engineerRuntime) Stop(context.Context) error {
+	if r == nil || r.opencodeSupervisor == nil {
+		return nil
+	}
+	return r.opencodeSupervisor.Stop()
+}
+
+var (
+	newOpenCodeProcess = func(logger *slog.Logger, cfg opencode.Config) opencodeProcess {
+		return opencode.NewSupervisor(logger, cfg)
+	}
+	newOpenCodeClient = func(cfg opencode.ClientConfig) *opencode.Client {
+		return opencode.NewClient(cfg)
+	}
+	newOpenCodeIngest = func(logger *slog.Logger, store *research.Store) *opencode.Ingest {
+		return opencode.NewIngest(logger, store)
+	}
+	newWorkspaceScaffolder = func(logger *slog.Logger, cfg workspace.ScaffolderConfig) *workspace.Scaffolder {
+		return workspace.NewScaffolder(logger, cfg)
+	}
+	newEngineerSupervisor = func(logger *slog.Logger, deps engineer2.SupervisorDependencies) *engineer2.Supervisor {
+		return engineer2.NewSupervisor(logger, deps)
+	}
+)
 
 func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, error) {
 	var db *pgxpool.Pool
@@ -591,6 +635,10 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 
 	engineerSignals := buildSignalBus(cfg, researchStore)
 	mcpHandler := buildMCPHandler(logger, cfg, researchStore, memorySearcher, artifactStore, engineerSignals)
+	engineerRuntime, err := buildEngineerRuntime(ctx, logger, cfg, researchStore, criticService, engineerSignals)
+	if err != nil {
+		return nil, err
+	}
 
 	server := &http.Server{
 		Addr: cfg.HTTPAddr,
@@ -610,6 +658,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		server:          server,
 		critic:          criticService,
 		engineerSignals: engineerSignals,
+		engineerRuntime: engineerRuntime,
 		backgroundJobs:  backgroundJobs,
 	}, nil
 }
@@ -651,6 +700,63 @@ func buildSignalBus(cfg config.Config, store *research.Store) *mcpserver.SignalB
 		return nil
 	}
 	return mcpserver.NewSignalBus(8)
+}
+
+func buildEngineerRuntime(
+	ctx context.Context,
+	logger *slog.Logger,
+	cfg config.Config,
+	store *research.Store,
+	criticService *critic.Service,
+	signalBus *mcpserver.SignalBus,
+) (*engineerRuntime, error) {
+	_ = signalBus
+
+	if !cfg.EngineerSessionsEnabled || store == nil {
+		return nil, nil
+	}
+	if criticService == nil {
+		return nil, fmt.Errorf("engineer runtime requires a critic service")
+	}
+
+	process := newOpenCodeProcess(logger, opencode.Config{
+		Binary:       cfg.OpencodeBinary,
+		Host:         cfg.OpencodeServerHost,
+		Port:         cfg.OpencodeServerPort,
+		Username:     cfg.OpencodeServerUsername,
+		Password:     cfg.OpencodeServerPassword,
+		ReadyTimeout: 30 * time.Second,
+	})
+	if err := process.Start(ctx); err != nil {
+		return nil, fmt.Errorf("start opencode supervisor: %w", err)
+	}
+
+	username, password := process.BasicAuth()
+	client := newOpenCodeClient(opencode.ClientConfig{
+		BaseURL:  process.BaseURL(),
+		Username: username,
+		Password: password,
+	})
+	ingest := newOpenCodeIngest(logger, store)
+	scaffolder := newWorkspaceScaffolder(logger, workspace.ScaffolderConfig{
+		ResearchRoot: cfg.AutoLabResearchRoot,
+	})
+	supervisor := newEngineerSupervisor(logger, engineer2.SupervisorDependencies{
+		Logger:             logger,
+		Subscriber:         engineer2.NewEventSubscriber(client),
+		Ingest:             ingest,
+		Critic:             criticService,
+		ResearchRoot:       cfg.AutoLabResearchRoot,
+		DiskSampleInterval: 15 * time.Second,
+	})
+
+	return &engineerRuntime{
+		opencodeSupervisor: process,
+		opencodeClient:     client,
+		opencodeIngest:     ingest,
+		workspace:          scaffolder,
+		supervisor:         supervisor,
+	}, nil
 }
 
 func buildCriticBootstrap(cfg config.Config, fallback providers.AnalysisProvider) criticBootstrap {
@@ -1095,8 +1201,11 @@ func (a *App) Run(ctx context.Context) error {
 	case err := <-errCh:
 		stop()
 		backgroundWG.Wait()
-		if a.db != nil {
-			a.db.Close()
+		if shutdownErr := a.shutdown(context.Background()); shutdownErr != nil {
+			if err != nil {
+				return fmt.Errorf("%w (shutdown: %v)", err, shutdownErr)
+			}
+			return shutdownErr
 		}
 		return err
 	case <-ctx.Done():
@@ -1107,18 +1216,33 @@ func (a *App) Run(ctx context.Context) error {
 
 		if err := a.server.Shutdown(shutdownCtx); err != nil {
 			backgroundWG.Wait()
-			if a.db != nil {
-				a.db.Close()
+			if shutdownErr := a.shutdown(context.Background()); shutdownErr != nil {
+				return fmt.Errorf("%w (shutdown: %v)", err, shutdownErr)
 			}
 			return err
 		}
 
 		backgroundWG.Wait()
 
-		if a.db != nil {
-			a.db.Close()
+		if err := a.shutdown(context.Background()); err != nil {
+			return err
 		}
 
 		return <-errCh
 	}
+}
+
+func (a *App) shutdown(ctx context.Context) error {
+	var firstErr error
+
+	if a != nil && a.engineerRuntime != nil {
+		if err := a.engineerRuntime.Stop(ctx); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if a != nil && a.db != nil {
+		a.db.Close()
+	}
+
+	return firstErr
 }

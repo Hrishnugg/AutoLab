@@ -16,7 +16,10 @@ import (
 )
 
 type Store interface {
+	GetEngineerSession(ctx context.Context, sessionID string) (research.EngineerSession, bool, error)
 	GetEngineerSessionByExperiment(ctx context.Context, experimentID string) (research.EngineerSession, bool, error)
+	GetEngineerSessionContext(ctx context.Context, sessionID string) (research.EngineerSessionContext, bool, error)
+	GetLatestCriticReviewForSession(ctx context.Context, sessionID string) (research.SessionCriticReview, bool, error)
 	CreateEngineerSession(ctx context.Context, params research.CreateEngineerSessionParams) (research.EngineerSession, error)
 	SetEngineerSessionOpenCodeSessionID(ctx context.Context, sessionID, opencodeSessionID string) error
 	IncrementEngineerSessionIterationCount(ctx context.Context, sessionID string) (int, error)
@@ -512,6 +515,53 @@ func (s *Session) BudgetSnapshot() BudgetState {
 		snap.Elapsed = time.Since(snap.StartedAt)
 	}
 	return snap
+}
+
+func (s *Session) RefreshUsageState(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+
+	row, ok, err := s.store.GetEngineerSession(ctx, s.ID)
+	if err != nil {
+		return fmt.Errorf("get engineer session usage: %w", err)
+	}
+	if !ok {
+		return fmt.Errorf("engineer session %s not found", s.ID)
+	}
+
+	iterations, err := s.store.ListEngineerIterationsBySession(ctx, s.ID)
+	if err != nil {
+		return fmt.Errorf("list engineer iterations usage: %w", err)
+	}
+
+	totalTurns := 0
+	for _, iteration := range iterations {
+		totalTurns += iteration.TurnCount
+	}
+
+	s.mu.Lock()
+	s.state.IterationCount = row.IterationCount
+	s.state.TotalTurns = totalTurns
+	s.state.TotalCostCents = row.TotalCostCents
+	if !row.StartedAt.IsZero() {
+		s.state.StartedAt = row.StartedAt.UTC()
+	}
+	if row.DiskBytesPeak > s.state.DiskBytes {
+		s.state.DiskBytes = row.DiskBytesPeak
+	}
+	s.mu.Unlock()
+
+	return nil
+}
+
+func (s *Session) IsClosed() bool {
+	if s == nil {
+		return true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
 }
 
 func (s *Session) startIteration(ctx context.Context, mode string, model *opencode.ModelRef, prompt string) (research.EngineerIteration, error) {

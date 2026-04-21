@@ -4,15 +4,21 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/Hrishnugg/AutoLab/internal/config"
+	"github.com/Hrishnugg/AutoLab/internal/critic"
+	"github.com/Hrishnugg/AutoLab/internal/engineer2"
 	"github.com/Hrishnugg/AutoLab/internal/memory"
+	"github.com/Hrishnugg/AutoLab/internal/opencode"
 	"github.com/Hrishnugg/AutoLab/internal/providers"
 	"github.com/Hrishnugg/AutoLab/internal/research"
+	"github.com/Hrishnugg/AutoLab/internal/workspace"
 )
 
 func TestBuildCouncilMembersRequiresAllThreeProviders(t *testing.T) {
@@ -209,5 +215,131 @@ func TestAppWithoutDBDoesNotMountMCP(t *testing.T) {
 	app.server.Handler.ServeHTTP(recorder, req)
 	if recorder.Code == http.StatusOK || recorder.Code == http.StatusNoContent {
 		t.Fatalf("expected MCP path to be unmounted without DB, got %d", recorder.Code)
+	}
+}
+
+type stubOpenCodeProcess struct {
+	startErr error
+	started  bool
+	stopped  bool
+	baseURL  string
+	username string
+	password string
+}
+
+func (p *stubOpenCodeProcess) Start(context.Context) error {
+	p.started = true
+	return p.startErr
+}
+
+func (p *stubOpenCodeProcess) Stop() error {
+	p.stopped = true
+	return nil
+}
+
+func (p *stubOpenCodeProcess) BaseURL() string {
+	if p.baseURL == "" {
+		return "http://127.0.0.1:4096"
+	}
+	return p.baseURL
+}
+
+func (p *stubOpenCodeProcess) BasicAuth() (string, string) {
+	if p.username == "" {
+		p.username = "autolab"
+	}
+	return p.username, p.password
+}
+
+func TestBuildEngineerRuntimeSkipsWhenDisabled(t *testing.T) {
+	runtime, err := buildEngineerRuntime(context.Background(), slog.Default(), config.Config{
+		EngineerSessionsEnabled: false,
+	}, &research.Store{}, critic.NewService(nil, &research.Store{}, providers.NewNamedMockAnalysisProvider("mock")), nil)
+	if err != nil {
+		t.Fatalf("buildEngineerRuntime returned error: %v", err)
+	}
+	if runtime != nil {
+		t.Fatalf("expected nil runtime when feature disabled, got %+v", runtime)
+	}
+}
+
+func TestBuildEngineerRuntimeBuildsDependenciesWhenEnabled(t *testing.T) {
+	process := &stubOpenCodeProcess{
+		baseURL:  "http://127.0.0.1:5050",
+		username: "codex",
+		password: "secret",
+	}
+
+	origProcess := newOpenCodeProcess
+	origClient := newOpenCodeClient
+	origIngest := newOpenCodeIngest
+	origWorkspace := newWorkspaceScaffolder
+	origSupervisor := newEngineerSupervisor
+	t.Cleanup(func() {
+		newOpenCodeProcess = origProcess
+		newOpenCodeClient = origClient
+		newOpenCodeIngest = origIngest
+		newWorkspaceScaffolder = origWorkspace
+		newEngineerSupervisor = origSupervisor
+	})
+
+	var clientCfg opencode.ClientConfig
+	var supervisorDeps engineer2.SupervisorDependencies
+	newOpenCodeProcess = func(*slog.Logger, opencode.Config) opencodeProcess { return process }
+	newOpenCodeClient = func(cfg opencode.ClientConfig) *opencode.Client {
+		clientCfg = cfg
+		return &opencode.Client{}
+	}
+	newOpenCodeIngest = func(*slog.Logger, *research.Store) *opencode.Ingest { return &opencode.Ingest{} }
+	newWorkspaceScaffolder = func(_ *slog.Logger, cfg workspace.ScaffolderConfig) *workspace.Scaffolder {
+		return workspace.NewScaffolder(slog.Default(), cfg)
+	}
+	newEngineerSupervisor = func(_ *slog.Logger, deps engineer2.SupervisorDependencies) *engineer2.Supervisor {
+		supervisorDeps = deps
+		return &engineer2.Supervisor{}
+	}
+
+	runtime, err := buildEngineerRuntime(context.Background(), slog.Default(), config.Config{
+		EngineerSessionsEnabled: true,
+		AutoLabResearchRoot:     t.TempDir(),
+		OpencodeBinary:          "opencode",
+		OpencodeServerHost:      "127.0.0.1",
+		OpencodeServerPort:      5050,
+		OpencodeServerUsername:  "codex",
+		OpencodeServerPassword:  "secret",
+	}, &research.Store{}, critic.NewService(nil, &research.Store{}, providers.NewNamedMockAnalysisProvider("mock")), nil)
+	if err != nil {
+		t.Fatalf("buildEngineerRuntime returned error: %v", err)
+	}
+	if runtime == nil || runtime.opencodeClient == nil || runtime.opencodeIngest == nil || runtime.workspace == nil || runtime.supervisor == nil {
+		t.Fatalf("expected runtime dependencies to be built, got %+v", runtime)
+	}
+	if !process.started {
+		t.Fatal("expected opencode process to start")
+	}
+	if clientCfg.BaseURL != "http://127.0.0.1:5050" || clientCfg.Username != "codex" || clientCfg.Password != "secret" {
+		t.Fatalf("unexpected opencode client config: %+v", clientCfg)
+	}
+	if supervisorDeps.Critic == nil || supervisorDeps.Ingest == nil || supervisorDeps.Subscriber == nil || supervisorDeps.ResearchRoot == "" {
+		t.Fatalf("unexpected supervisor deps: %+v", supervisorDeps)
+	}
+}
+
+func TestBuildEngineerRuntimeReturnsStartupError(t *testing.T) {
+	origProcess := newOpenCodeProcess
+	t.Cleanup(func() {
+		newOpenCodeProcess = origProcess
+	})
+
+	newOpenCodeProcess = func(*slog.Logger, opencode.Config) opencodeProcess {
+		return &stubOpenCodeProcess{startErr: errors.New("boom")}
+	}
+
+	_, err := buildEngineerRuntime(context.Background(), slog.Default(), config.Config{
+		EngineerSessionsEnabled: true,
+		AutoLabResearchRoot:     t.TempDir(),
+	}, &research.Store{}, critic.NewService(nil, &research.Store{}, providers.NewNamedMockAnalysisProvider("mock")), nil)
+	if err == nil || !strings.Contains(err.Error(), "start opencode supervisor") {
+		t.Fatalf("expected startup error, got %v", err)
 	}
 }
