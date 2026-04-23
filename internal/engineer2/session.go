@@ -406,7 +406,7 @@ func (s *Session) Kill(ctx context.Context, reason string) error {
 	workflowStatus := workflowRunStatusForSession(sessionStatus)
 	var firstErr error
 
-	if s.client != nil && s.OpenCodeSessionID != "" {
+	if s.client != nil && s.OpenCodeSessionID != "" && shouldAbortOpenCodeSession(reason) {
 		if err := s.client.Abort(ctx, s.OpenCodeSessionID, s.Workspace.Layout.Root); err != nil {
 			firstErr = err
 		}
@@ -467,6 +467,11 @@ func (s *Session) Signals() <-chan mcpserver.Signal {
 		return nil
 	}
 	return s.signalCh
+}
+
+func shouldAbortOpenCodeSession(reason string) bool {
+	reason = strings.TrimSpace(reason)
+	return !strings.HasPrefix(reason, "completed:")
 }
 
 func (s *Session) IterationRef(ctx context.Context) (opencode.IterationRef, error) {

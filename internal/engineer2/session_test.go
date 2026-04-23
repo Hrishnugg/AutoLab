@@ -307,6 +307,62 @@ func TestSessionStartSnapshotResumeKill(t *testing.T) {
 	}
 }
 
+func TestSessionKillCompletedDoesNotAbortOpenCode(t *testing.T) {
+	ctx := context.Background()
+	db := testdb.New(t)
+	experiment := testdb.SeedExperiment(t, ctx, db.Store)
+
+	run, err := db.Store.CreateExperimentRun(ctx, research.CreateExperimentRunParams{
+		ExperimentID:    experiment.ID,
+		ProviderName:    "local_python",
+		ProviderRunID:   "engineer2-run-complete",
+		RunStatus:       "queued",
+		CodeRef:         "refs/heads/main",
+		DatasetRefsJSON: []byte(`[]`),
+		EnvironmentRef:  "local",
+		Seed:            1,
+		RunConfigJSON:   []byte(`{"seed":"engineer2"}`),
+		WorkspaceURI:    "file:///tmp/autolab",
+	})
+	if err != nil {
+		t.Fatalf("create experiment run: %v", err)
+	}
+
+	scaffolder := testScaffolder(t)
+	client := &fakeClient{createSession: opencode.Session{ID: "oc-session-complete", Version: "v1.4.11"}}
+	session, err := Start(ctx, Dependencies{
+		Logger:    slog.Default(),
+		Store:     db.Store,
+		Audit:     db.Store,
+		Workspace: scaffolder,
+		Client:    client,
+		Signals:   mcpserver.NewSignalBus(2),
+	}, StartInput{
+		ExperimentID:           experiment.ID,
+		ProposalID:             experiment.ProposalID,
+		ThreadID:               experiment.ThreadID,
+		ExperimentRunID:        run.ID,
+		Budget:                 Budget{IterationCap: 1},
+		AgentsFile:             []byte("# AGENTS\n"),
+		OpenCodeConfig:         []byte(`{"mcp_mount_path":"/api/v1/mcp/engineer"}`),
+		InitialContextManifest: []byte(`{"files":[]}`),
+		InitialPrompt:          "do the work",
+		PlanModel:              opencode.ModelRef{ProviderID: "anthropic", ModelID: "claude-haiku"},
+		BuildModel:             opencode.ModelRef{ProviderID: "anthropic", ModelID: "claude-sonnet"},
+		OpenCodeVersion:        "v1.4.11",
+	})
+	if err != nil {
+		t.Fatalf("Start returned error: %v", err)
+	}
+
+	if err := session.Kill(ctx, "completed:launch_full_handoff"); err != nil {
+		t.Fatalf("Kill returned error: %v", err)
+	}
+	if len(client.aborts) != 0 {
+		t.Fatalf("expected no abort calls for completed session, got %+v", client.aborts)
+	}
+}
+
 func TestSessionSnapshotReadyOnCleanWorkspaceUsesHead(t *testing.T) {
 	ctx := context.Background()
 	db := testdb.New(t)

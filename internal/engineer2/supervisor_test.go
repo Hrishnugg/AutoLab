@@ -278,6 +278,66 @@ func TestSupervisorReadyForReviewReviseCreatesNextIterationAndPersistsCriticRevi
 	}
 }
 
+func TestSupervisorFailsFastOnAssistantMessageError(t *testing.T) {
+	ctx := context.Background()
+	h := newSupervisorHarness(t, Budget{
+		IterationCap:   4,
+		TotalTurnsCap:  10,
+		TotalCostCents: 1_000,
+		WallClock:      time.Hour,
+		DiskHardBytes:  1 << 20,
+	})
+
+	supervisor := NewSupervisor(nil, SupervisorDependencies{
+		Subscriber:   fakeSubscriber{stream: h.stream},
+		Ingest:       opencode.NewIngest(nil, h.db.Store),
+		Critic:       critic.NewService(nil, h.db.Store, &supervisorCriticProvider{}),
+		ResearchRoot: h.researchRoot,
+	})
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- supervisor.Run(ctx, h.session)
+	}()
+
+	h.stream.events <- opencode.Event{
+		Type: "message.updated",
+		Properties: []byte(`{
+			"info": {
+				"id": "msg_auth_failed",
+				"role": "assistant",
+				"sessionID": "oc-session-supervisor",
+				"providerID": "openai",
+				"modelID": "gpt-5.4",
+				"time": {"created": 1, "completed": 2},
+				"error": {
+					"name": "APIError",
+					"data": {
+						"message": "Your authentication token has been invalidated. Please try signing in again."
+					}
+				}
+			}
+		}`),
+	}
+
+	select {
+	case err := <-errCh:
+		if err == nil || !strings.Contains(err.Error(), "authentication token has been invalidated") {
+			t.Fatalf("expected assistant auth error, got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for supervisor to surface assistant message error")
+	}
+
+	sessionRow, ok, err := h.db.Store.GetEngineerSession(ctx, h.session.ID)
+	if err != nil {
+		t.Fatalf("get engineer session: %v", err)
+	}
+	if !ok || sessionRow.Status != "killed" || sessionRow.TerminalReason != "killed:supervisor_error" {
+		t.Fatalf("unexpected terminated session after assistant error: %+v ok=%v", sessionRow, ok)
+	}
+}
+
 func TestSupervisorReadyForReviewTerminalVerdicts(t *testing.T) {
 	cases := []struct {
 		name           string

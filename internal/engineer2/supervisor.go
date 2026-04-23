@@ -231,6 +231,9 @@ func (s *Supervisor) handleEvent(ctx context.Context, session *Session, event op
 	if err := s.deps.Ingest.Handle(ctx, event, ref); err != nil {
 		return false, fmt.Errorf("ingest opencode event %s: %w", strings.TrimSpace(event.Type), err)
 	}
+	if messageErr := assistantMessageError(event, ref.OpencodeSessionID); messageErr != "" {
+		return false, fmt.Errorf("opencode assistant error: %s", messageErr)
+	}
 
 	if event.Type == "session.idle" {
 		if err := session.RefreshUsageState(ctx); err != nil {
@@ -517,4 +520,45 @@ func critiqueIssuesToMaps(review critic.ReviewResult) []map[string]any {
 		out = append(out, item)
 	}
 	return out
+}
+
+type assistantMessageErrorPayload struct {
+	Info struct {
+		Role      string `json:"role"`
+		SessionID string `json:"sessionID"`
+		Error     *struct {
+			Name    string `json:"name"`
+			Message string `json:"message"`
+			Data    struct {
+				Message string `json:"message"`
+			} `json:"data"`
+		} `json:"error"`
+	} `json:"info"`
+}
+
+func assistantMessageError(event opencode.Event, sessionID string) string {
+	if strings.TrimSpace(event.Type) != "message.updated" {
+		return ""
+	}
+
+	var payload assistantMessageErrorPayload
+	if err := json.Unmarshal(event.Properties, &payload); err != nil {
+		return ""
+	}
+	if !strings.EqualFold(payload.Info.Role, "assistant") {
+		return ""
+	}
+	if strings.TrimSpace(payload.Info.SessionID) != strings.TrimSpace(sessionID) {
+		return ""
+	}
+	if payload.Info.Error == nil {
+		return ""
+	}
+	if msg := strings.TrimSpace(payload.Info.Error.Data.Message); msg != "" {
+		return msg
+	}
+	if msg := strings.TrimSpace(payload.Info.Error.Message); msg != "" {
+		return msg
+	}
+	return strings.TrimSpace(payload.Info.Error.Name)
 }
