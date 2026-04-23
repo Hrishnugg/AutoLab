@@ -13,6 +13,7 @@ func TestEngineerSliceMigrationsReverseAndReapply(t *testing.T) {
 	db := New(t)
 
 	for _, filename := range []string{
+		"000038_git_artifact_kinds.down.sql",
 		"000037_engineer_tool_calls.down.sql",
 		"000036_proposals_success_criteria.down.sql",
 		"000035_experiment_runs_git_iteration.down.sql",
@@ -33,6 +34,7 @@ func TestEngineerSliceMigrationsReverseAndReapply(t *testing.T) {
 		"000035_experiment_runs_git_iteration.up.sql",
 		"000036_proposals_success_criteria.up.sql",
 		"000037_engineer_tool_calls.up.sql",
+		"000038_git_artifact_kinds.up.sql",
 	} {
 		execMigrationFile(t, ctx, db, filename)
 	}
@@ -70,6 +72,7 @@ func assertEngineerSliceSchemaAbsent(t *testing.T, ctx context.Context, db *DB) 
 
 	assertConstraintContains(t, ctx, db, "workflow_runs_workflow_kind_check", []string{"engineer_session", "engineer_iteration", "critic_review"}, false)
 	assertConstraintContains(t, ctx, db, "prompt_versions_role_check", []string{"engineer", "critic"}, false)
+	assertConstraintContains(t, ctx, db, "artifacts_artifact_kind_check", []string{"git_log", "git_format_patch"}, false)
 }
 
 func assertEngineerSliceSchemaPresent(t *testing.T, ctx context.Context, db *DB) {
@@ -91,6 +94,7 @@ func assertEngineerSliceSchemaPresent(t *testing.T, ctx context.Context, db *DB)
 
 	assertConstraintContains(t, ctx, db, "workflow_runs_workflow_kind_check", []string{"engineer_session", "engineer_iteration", "critic_review"}, true)
 	assertConstraintContains(t, ctx, db, "prompt_versions_role_check", []string{"engineer", "critic"}, true)
+	assertConstraintContains(t, ctx, db, "artifacts_artifact_kind_check", []string{"git_log", "git_format_patch"}, true)
 }
 
 func assertColumnCount(t *testing.T, ctx context.Context, db *DB, tableName string, columnNames []string, want int) {

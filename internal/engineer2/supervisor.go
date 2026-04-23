@@ -38,6 +38,8 @@ type LaunchFullRequest struct {
 	ExperimentID     string                 `json:"experiment_id"`
 	ProposalID       string                 `json:"proposal_id"`
 	ThreadID         string                 `json:"thread_id"`
+	AuthoringRunID   string                 `json:"authoring_run_id"`
+	WorkspaceRoot    string                 `json:"workspace_root"`
 	IterationID      string                 `json:"iteration_id"`
 	IterationNumber  int                    `json:"iteration_number"`
 	ReviewedGitSHA   string                 `json:"reviewed_git_sha"`
@@ -489,6 +491,8 @@ func buildLaunchFullRequest(session *Session, snapshot ReadySnapshot, workflowRu
 		ExperimentID:    session.ExperimentID,
 		ProposalID:      session.ProposalID,
 		ThreadID:        session.ThreadID,
+		AuthoringRunID:  session.ExperimentRunID,
+		WorkspaceRoot:   session.Workspace.Layout.Root,
 		IterationID:     snapshot.IterationID,
 		IterationNumber: snapshot.IterationNumber,
 		ReviewedGitSHA:  snapshot.GitSHA,

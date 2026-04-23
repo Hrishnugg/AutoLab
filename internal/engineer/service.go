@@ -77,6 +77,7 @@ type researchStore interface {
 	EnsureExperiment(context.Context, research.EnsureExperimentParams) (research.Experiment, bool, error)
 	CreateExperimentRun(context.Context, research.CreateExperimentRunParams) (research.ExperimentRun, error)
 	UpdateExperimentRunLaunch(context.Context, research.UpdateExperimentRunLaunchParams) error
+	SetExperimentRunGitMetadata(context.Context, string, string, int) error
 	UpsertArtifact(context.Context, research.UpsertArtifactParams) error
 	InsertDiscoveryEntry(context.Context, research.InsertDiscoveryEntryParams) error
 }
@@ -1099,7 +1100,7 @@ func (s *Service) persistRunOutputs(ctx context.Context, candidate research.Engi
 				return err
 			}
 
-			if workspaceManifest, err := loadWorkspaceManifest(filepath.Join(workspacePath, "manifest.json")); err == nil {
+			if workspaceManifest, err := loadWorkspaceManifest(filepath.Join(workspacePath, "manifest.json")); err == nil && strings.TrimSpace(workspaceManifest.SourceTemplatePath) != "" {
 				if patchBundle, ok, err := createPatchBundle(workspaceManifest.SourceTemplatePath, filepath.Join(workspacePath, "template")); err != nil {
 					return err
 				} else if ok {

@@ -13,7 +13,9 @@ import (
 
 	"github.com/Hrishnugg/AutoLab/internal/config"
 	"github.com/Hrishnugg/AutoLab/internal/critic"
+	"github.com/Hrishnugg/AutoLab/internal/engineer"
 	"github.com/Hrishnugg/AutoLab/internal/engineer2"
+	"github.com/Hrishnugg/AutoLab/internal/mcpserver"
 	"github.com/Hrishnugg/AutoLab/internal/memory"
 	"github.com/Hrishnugg/AutoLab/internal/opencode"
 	"github.com/Hrishnugg/AutoLab/internal/providers"
@@ -254,7 +256,7 @@ func (p *stubOpenCodeProcess) BasicAuth() (string, string) {
 func TestBuildEngineerRuntimeSkipsWhenDisabled(t *testing.T) {
 	runtime, err := buildEngineerRuntime(context.Background(), slog.Default(), config.Config{
 		EngineerSessionsEnabled: false,
-	}, &research.Store{}, critic.NewService(nil, &research.Store{}, providers.NewNamedMockAnalysisProvider("mock")), nil)
+	}, &research.Store{}, critic.NewService(nil, &research.Store{}, providers.NewNamedMockAnalysisProvider("mock")), nil, nil, nil)
 	if err != nil {
 		t.Fatalf("buildEngineerRuntime returned error: %v", err)
 	}
@@ -299,19 +301,26 @@ func TestBuildEngineerRuntimeBuildsDependenciesWhenEnabled(t *testing.T) {
 		return &engineer2.Supervisor{}
 	}
 
+	store := &research.Store{}
 	runtime, err := buildEngineerRuntime(context.Background(), slog.Default(), config.Config{
 		EngineerSessionsEnabled: true,
 		AutoLabResearchRoot:     t.TempDir(),
+		AutoLabMCPMountPath:     "/api/v1/mcp/engineer",
+		HTTPAddr:                "127.0.0.1:5055",
 		OpencodeBinary:          "opencode",
 		OpencodeServerHost:      "127.0.0.1",
 		OpencodeServerPort:      5050,
 		OpencodeServerUsername:  "codex",
 		OpencodeServerPassword:  "secret",
-	}, &research.Store{}, critic.NewService(nil, &research.Store{}, providers.NewNamedMockAnalysisProvider("mock")), nil)
+		EngineerPlanProvider:    "anthropic",
+		EngineerPlanModel:       "claude-haiku",
+		EngineerBuildProvider:   "anthropic",
+		EngineerBuildModel:      "claude-sonnet",
+	}, store, critic.NewService(nil, store, providers.NewNamedMockAnalysisProvider("mock")), mcpserver.NewSignalBus(4), engineer.NewService(nil, store, providers.NewRegistry(providers.NewMockProvider()), nil, engineer.ServiceConfig{DefaultProvider: "local_python"}), nil)
 	if err != nil {
 		t.Fatalf("buildEngineerRuntime returned error: %v", err)
 	}
-	if runtime == nil || runtime.opencodeClient == nil || runtime.opencodeIngest == nil || runtime.workspace == nil || runtime.supervisor == nil {
+	if runtime == nil || runtime.opencodeClient == nil || runtime.opencodeIngest == nil || runtime.workspace == nil || runtime.supervisor == nil || runtime.dispatcher == nil {
 		t.Fatalf("expected runtime dependencies to be built, got %+v", runtime)
 	}
 	if !process.started {
@@ -322,6 +331,9 @@ func TestBuildEngineerRuntimeBuildsDependenciesWhenEnabled(t *testing.T) {
 	}
 	if supervisorDeps.Critic == nil || supervisorDeps.Ingest == nil || supervisorDeps.Subscriber == nil || supervisorDeps.ResearchRoot == "" {
 		t.Fatalf("unexpected supervisor deps: %+v", supervisorDeps)
+	}
+	if supervisorDeps.LaunchFull == nil {
+		t.Fatalf("expected launch_full handler in supervisor deps")
 	}
 }
 
@@ -338,7 +350,12 @@ func TestBuildEngineerRuntimeReturnsStartupError(t *testing.T) {
 	_, err := buildEngineerRuntime(context.Background(), slog.Default(), config.Config{
 		EngineerSessionsEnabled: true,
 		AutoLabResearchRoot:     t.TempDir(),
-	}, &research.Store{}, critic.NewService(nil, &research.Store{}, providers.NewNamedMockAnalysisProvider("mock")), nil)
+		AutoLabMCPMountPath:     "/api/v1/mcp/engineer",
+		EngineerPlanProvider:    "anthropic",
+		EngineerPlanModel:       "claude-haiku",
+		EngineerBuildProvider:   "anthropic",
+		EngineerBuildModel:      "claude-sonnet",
+	}, &research.Store{}, critic.NewService(nil, &research.Store{}, providers.NewNamedMockAnalysisProvider("mock")), mcpserver.NewSignalBus(4), engineer.NewService(nil, &research.Store{}, providers.NewRegistry(providers.NewMockProvider()), nil, engineer.ServiceConfig{DefaultProvider: "local_python"}), nil)
 	if err == nil || !strings.Contains(err.Error(), "start opencode supervisor") {
 		t.Fatalf("expected startup error, got %v", err)
 	}

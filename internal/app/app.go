@@ -79,15 +79,27 @@ type engineerRuntime struct {
 	opencodeSupervisor opencodeProcess
 	opencodeClient     *opencode.Client
 	opencodeIngest     *opencode.Ingest
-	workspace          *workspace.Scaffolder
+	workspace          engineer2.WorkspaceManager
 	supervisor         *engineer2.Supervisor
+	dispatcher         *engineer2.Dispatcher
 }
 
-func (r *engineerRuntime) Stop(context.Context) error {
-	if r == nil || r.opencodeSupervisor == nil {
+func (r *engineerRuntime) Stop(ctx context.Context) error {
+	if r == nil {
 		return nil
 	}
-	return r.opencodeSupervisor.Stop()
+	var firstErr error
+	if r.dispatcher != nil {
+		if err := r.dispatcher.Stop(ctx); err != nil {
+			firstErr = err
+		}
+	}
+	if r.opencodeSupervisor != nil {
+		if err := r.opencodeSupervisor.Stop(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 var (
@@ -137,6 +149,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	var engineerSyncer engineer.Syncer
 	var engineerReader engineer.Reader
 	var engineerController engineer.Controller
+	var engineerService *engineer.Service
 	var chroniclerRunner chronicler.Runner
 	var manifestRebuilder manifests.Rebuilder
 	var memoryEmbedder memory.Embedder
@@ -306,7 +319,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		reviewerRunner = reviewer.NewService(logger, researchStore, analysisProvider).WithManifestRefresher(manifestRefresher).WithContextBuilder(manifestService).WithArchitectScheduler(architectScheduler)
 		councilRunner = newCouncilService(logger, researchStore, cfg).WithManifestRefresher(manifestRefresher).WithContextBuilder(manifestService).WithArchitectScheduler(architectScheduler)
 		strategicRunner = newStrategicService(logger, researchStore, cfg).WithManifestRefresher(manifestRefresher).WithContextBuilder(manifestService).WithTasteScheduler(tasteScheduler)
-		engineerService := engineer.NewService(logger, researchStore, providerRegistry, artifactStore, engineer.ServiceConfig{
+		engineerService = engineer.NewService(logger, researchStore, providerRegistry, artifactStore, engineer.ServiceConfig{
 			WorkspacesDir:                cfg.WorkspacesDir,
 			DefaultProvider:              cfg.DefaultComputeProvider,
 			DefaultModalBaseImage:        cfg.ModalBaseImage,
@@ -635,7 +648,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 
 	engineerSignals := buildSignalBus(cfg, researchStore)
 	mcpHandler := buildMCPHandler(logger, cfg, researchStore, memorySearcher, artifactStore, engineerSignals)
-	engineerRuntime, err := buildEngineerRuntime(ctx, logger, cfg, researchStore, criticService, engineerSignals)
+	engineerRuntime, err := buildEngineerRuntime(ctx, logger, cfg, researchStore, criticService, engineerSignals, engineerService, artifactStore)
 	if err != nil {
 		return nil, err
 	}
@@ -709,14 +722,20 @@ func buildEngineerRuntime(
 	store *research.Store,
 	criticService *critic.Service,
 	signalBus *mcpserver.SignalBus,
+	engineerService *engineer.Service,
+	artifactStore *storage.LocalStore,
 ) (*engineerRuntime, error) {
-	_ = signalBus
-
 	if !cfg.EngineerSessionsEnabled || store == nil {
 		return nil, nil
 	}
 	if criticService == nil {
 		return nil, fmt.Errorf("engineer runtime requires a critic service")
+	}
+	if signalBus == nil {
+		return nil, fmt.Errorf("engineer runtime requires the MCP signal bus")
+	}
+	if engineerService == nil {
+		return nil, fmt.Errorf("engineer runtime requires the v1 engineer launch service")
 	}
 
 	process := newOpenCodeProcess(logger, opencode.Config{
@@ -741,22 +760,100 @@ func buildEngineerRuntime(
 	scaffolder := newWorkspaceScaffolder(logger, workspace.ScaffolderConfig{
 		ResearchRoot: cfg.AutoLabResearchRoot,
 	})
+	workspaceManager := engineer2.NewHydratingWorkspaceManager(scaffolder, store, artifactStore, workspace.GitRepoCloner{GitBinary: "git"}, engineer2.HydratingWorkspaceManagerConfig{
+		EnsureVenv: false,
+	})
 	supervisor := newEngineerSupervisor(logger, engineer2.SupervisorDependencies{
 		Logger:             logger,
 		Subscriber:         engineer2.NewEventSubscriber(client),
 		Ingest:             ingest,
 		Critic:             criticService,
+		LaunchFull:         engineerLaunchFullHandler{service: engineerService},
 		ResearchRoot:       cfg.AutoLabResearchRoot,
 		DiskSampleInterval: 15 * time.Second,
+	})
+	dispatcher := engineer2.NewDispatcher(engineer2.DispatcherDependencies{
+		Logger:         logger,
+		Store:          store,
+		Audit:          store,
+		Workspace:      workspaceManager,
+		ArtifactReader: artifactStore,
+		RepoCloner:     workspace.GitRepoCloner{GitBinary: "git"},
+		Client:         client,
+		Signals:        signalBus,
+		Supervisor:     supervisor,
+		Config: engineer2.DispatcherConfig{
+			ResearchRoot:                 cfg.AutoLabResearchRoot,
+			MCPBaseURL:                   engineerMCPBaseURL(cfg),
+			OpenCodeVersion:              cfg.OpencodeVersionPin,
+			EngineerPlanProvider:         cfg.EngineerPlanProvider,
+			EngineerPlanModel:            cfg.EngineerPlanModel,
+			EngineerBuildProvider:        cfg.EngineerBuildProvider,
+			EngineerBuildModel:           cfg.EngineerBuildModel,
+			EngineerIterationCap:         cfg.EngineerIterationCap,
+			EngineerTurnsPerIteration:    cfg.EngineerTurnsPerIteration,
+			EngineerDollarsPerExperiment: cfg.EngineerDollarsPerExperimentCents,
+			EngineerSessionTimeout:       cfg.EngineerSessionTimeout,
+			EngineerDiskHardQuotaMB:      cfg.EngineerDiskHardQuotaMB,
+			EngineerTotalTurnsCap:        cfg.EngineerIterationCap * cfg.EngineerTurnsPerIteration,
+			EngineerTotalCostCents:       cfg.EngineerDollarsPerExperimentCents,
+		},
 	})
 
 	return &engineerRuntime{
 		opencodeSupervisor: process,
 		opencodeClient:     client,
 		opencodeIngest:     ingest,
-		workspace:          scaffolder,
+		workspace:          workspaceManager,
 		supervisor:         supervisor,
+		dispatcher:         dispatcher,
 	}, nil
+}
+
+type engineerLaunchFullHandler struct {
+	service *engineer.Service
+}
+
+func (h engineerLaunchFullHandler) HandleLaunchFull(ctx context.Context, req engineer2.LaunchFullRequest) error {
+	if h.service == nil {
+		return fmt.Errorf("engineer launch service not configured")
+	}
+	_, err := h.service.LaunchReviewedWorkspace(ctx, engineer.ReviewedWorkspaceLaunchInput{
+		ExperimentID:     req.ExperimentID,
+		ProposalID:       req.ProposalID,
+		ThreadID:         req.ThreadID,
+		AuthoringRunID:   req.AuthoringRunID,
+		SessionID:        req.SessionID,
+		WorkspaceRoot:    req.WorkspaceRoot,
+		ReviewedGitSHA:   req.ReviewedGitSHA,
+		IterationNumber:  req.IterationNumber,
+		ReviewID:         req.ReviewID,
+		WorkflowRunID:    req.WorkflowRunID,
+		Verdict:          req.Verdict,
+		Summary:          req.Summary,
+		Confidence:       req.Confidence,
+		NextSteps:        req.NextSteps,
+		ReadySummary:     req.ReadySummary,
+		AdditionalFields: req.AdditionalFields,
+	})
+	return err
+}
+
+func engineerMCPBaseURL(cfg config.Config) string {
+	addr := strings.TrimSpace(cfg.HTTPAddr)
+	if addr == "" {
+		addr = "127.0.0.1:8080"
+	}
+	if strings.HasPrefix(addr, ":") {
+		addr = "127.0.0.1" + addr
+	}
+	if strings.HasPrefix(addr, "0.0.0.0:") {
+		addr = "127.0.0.1:" + strings.TrimPrefix(addr, "0.0.0.0:")
+	}
+	if !strings.Contains(addr, "://") {
+		addr = "http://" + addr
+	}
+	return strings.TrimRight(addr, "/") + "/" + strings.TrimLeft(strings.TrimSpace(cfg.AutoLabMCPMountPath), "/")
 }
 
 func buildCriticBootstrap(cfg config.Config, fallback providers.AnalysisProvider) criticBootstrap {

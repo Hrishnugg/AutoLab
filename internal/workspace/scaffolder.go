@@ -25,6 +25,7 @@ type Scaffolder struct {
 }
 
 type MaterializeRequest struct {
+	ProposalID             string
 	ThreadID               string
 	ExperimentID           string
 	AgentsFile             []byte

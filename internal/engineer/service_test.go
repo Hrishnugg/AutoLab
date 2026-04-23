@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -347,6 +349,120 @@ func TestDispatchCountsSuccessfulModalFallbackLaunch(t *testing.T) {
 	}
 }
 
+func TestLaunchReviewedWorkspaceUsesReviewedRootAndPersistsGitArtifacts(t *testing.T) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skipf("git unavailable: %v", err)
+	}
+
+	ctx := context.Background()
+	workspaceRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workspaceRoot, "run_reproduction.py"), []byte("print('ok')\n"), 0o644); err != nil {
+		t.Fatalf("write reproduction script: %v", err)
+	}
+	gitCmd := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, git, args...)
+		cmd.Dir = workspaceRoot
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, strings.TrimSpace(string(out)))
+		}
+		return strings.TrimSpace(string(out))
+	}
+	gitCmd("init", "-q")
+	gitCmd("checkout", "-q", "-B", "main")
+	gitCmd("config", "user.name", "AutoLab Test")
+	gitCmd("config", "user.email", "test@autolab.local")
+	gitCmd("add", "-A")
+	gitCmd("commit", "-q", "-m", "ready")
+	sha := gitCmd("rev-parse", "HEAD")
+
+	compute := map[string]any{
+		"execution_mode": "local_python",
+		"cpu":            2,
+		"memory_mib":     4096,
+		"budget_cents":   1200,
+		"command":        []string{"python", "run_reproduction.py"},
+	}
+	candidate := testDispatchCandidate("proposal-reviewed", "thread-reviewed", "Reviewed proposal", compute)
+	specJSON, _ := json.Marshal(map[string]any{
+		"proposal_id":       candidate.ProposalID,
+		"thread_id":         candidate.ThreadID,
+		"title":             candidate.ProposalTitle,
+		"summary":           candidate.ProposalSummary,
+		"hypothesis":        candidate.Hypothesis,
+		"execution_plan":    rawJSONToAny(candidate.ExecutionPlanJSON),
+		"evaluation_plan":   rawJSONToAny(candidate.EvaluationPlanJSON),
+		"compute_estimate":  rawJSONToAny(candidate.ComputeEstimateJSON),
+		"risk_assessment":   rawJSONToAny(candidate.RiskAssessmentJSON),
+		"approved_by":       candidate.ApprovedBy,
+		"backlog_kind":      "primary",
+		"backlog_item_id":   "",
+		"backlog_title":     "",
+		"backlog_objective": "",
+	})
+	store := newFakeEngineerStore(nil)
+	store.experiments["experiment-reviewed"] = research.Experiment{
+		ID:           "experiment-reviewed",
+		ProposalID:   candidate.ProposalID,
+		ThreadID:     candidate.ThreadID,
+		Name:         candidate.ProposalTitle,
+		Objective:    candidate.Hypothesis,
+		TemplateName: reviewedWorkspaceTemplateName,
+		SpecJSON:     specJSON,
+	}
+
+	var launched providers.MaterializedRunSpec
+	service := newTestEngineerService(t, store, testLocalCapabilityOverride(nil), providers.NewRegistry(scriptedProvider{
+		name: "local_python",
+		launch: func(spec providers.MaterializedRunSpec) (providers.ProviderRun, error) {
+			launched = spec
+			return providers.ProviderRun{
+				ProviderRunID: "local-reviewed",
+				Status:        "running",
+				Metadata:      map[string]any{"provider": "local_python"},
+			}, nil
+		},
+	}))
+
+	result, err := service.LaunchReviewedWorkspace(ctx, ReviewedWorkspaceLaunchInput{
+		ExperimentID:    "experiment-reviewed",
+		ProposalID:      candidate.ProposalID,
+		ThreadID:        candidate.ThreadID,
+		AuthoringRunID:  "authoring-run-1",
+		SessionID:       "session-1",
+		WorkspaceRoot:   workspaceRoot,
+		ReviewedGitSHA:  sha,
+		IterationNumber: 1,
+		ReviewID:        "review-1",
+		Verdict:         "launch_full",
+		Summary:         "ready",
+	})
+	if err != nil {
+		t.Fatalf("LaunchReviewedWorkspace returned error: %v", err)
+	}
+	if result.Run.ProviderRunID != "local-reviewed" || result.Run.ParentRunID == nil || *result.Run.ParentRunID != "authoring-run-1" {
+		t.Fatalf("unexpected launched run: %+v", result.Run)
+	}
+	if launched.WorkspacePath != workspaceRoot || strings.Join(launched.Command, " ") != "python run_reproduction.py" {
+		t.Fatalf("unexpected provider spec: %+v", launched)
+	}
+	if launched.Spec["reviewed_git_sha"] != sha || launched.Spec["reviewed_workspace"] != true {
+		t.Fatalf("provider spec missing reviewed metadata: %+v", launched.Spec)
+	}
+
+	seen := make(map[string]bool)
+	for _, artifact := range store.artifacts {
+		seen[artifact.ArtifactKind] = true
+	}
+	for _, kind := range []string{"workspace_manifest", "git_log", "git_format_patch"} {
+		if !seen[kind] {
+			t.Fatalf("expected artifact kind %q, got %+v", kind, store.artifacts)
+		}
+	}
+}
+
 func testLocalValidationConfig(gpuClasses []string) (ServiceConfig, LocalCapabilityProfile) {
 	maxCPU := 16.0
 	maxMemory := 65536
@@ -473,6 +589,7 @@ type fakeEngineerStore struct {
 	experimentByKey    map[string]string
 	runsByExperiment   map[string][]research.ExperimentRun
 	applySyncCalls     []research.ApplyExperimentRunSyncParams
+	artifacts          []research.UpsertArtifactParams
 	nextExperimentID   int
 	nextRunID          int
 }
@@ -594,7 +711,22 @@ func (s *fakeEngineerStore) UpdateExperimentRunLaunch(_ context.Context, params 
 	return nil
 }
 
-func (s *fakeEngineerStore) UpsertArtifact(context.Context, research.UpsertArtifactParams) error {
+func (s *fakeEngineerStore) SetExperimentRunGitMetadata(_ context.Context, runID, gitSHA string, iteration int) error {
+	for experimentID, runs := range s.runsByExperiment {
+		for i := range runs {
+			if runs[i].ID != runID {
+				continue
+			}
+			runs[i].GitSHA = &gitSHA
+			runs[i].Iteration = &iteration
+		}
+		s.runsByExperiment[experimentID] = runs
+	}
+	return nil
+}
+
+func (s *fakeEngineerStore) UpsertArtifact(_ context.Context, params research.UpsertArtifactParams) error {
+	s.artifacts = append(s.artifacts, params)
 	return nil
 }
 

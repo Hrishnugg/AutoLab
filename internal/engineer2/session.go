@@ -35,6 +35,7 @@ type Store interface {
 	EnsurePromptVersion(ctx context.Context, params research.EnsurePromptVersionParams) (research.PromptVersion, error)
 	SetExperimentWorkspace(ctx context.Context, experimentID, workspacePath, workspaceGitRoot string) error
 	SetExperimentRunGitMetadata(ctx context.Context, runID, gitSHA string, iteration int) error
+	ApplyExperimentRunSync(ctx context.Context, params research.ApplyExperimentRunSyncParams) error
 }
 
 type AuditRecorder interface {
@@ -176,6 +177,7 @@ func Start(ctx context.Context, deps Dependencies, in StartInput) (*Session, err
 	}
 
 	ws, err := deps.Workspace.Materialize(ctx, workspace.MaterializeRequest{
+		ProposalID:             strings.TrimSpace(in.ProposalID),
 		ThreadID:               strings.TrimSpace(in.ThreadID),
 		ExperimentID:           strings.TrimSpace(in.ExperimentID),
 		AgentsFile:             append([]byte(nil), in.AgentsFile...),
@@ -452,6 +454,11 @@ func (s *Session) Kill(ctx context.Context, reason string) error {
 	}); err != nil && firstErr == nil {
 		firstErr = err
 	}
+	if s.ExperimentRunID != "" {
+		if err := s.store.ApplyExperimentRunSync(ctx, engineerAuthoringRunSyncParams(s.ExperimentID, s.ExperimentRunID, reason, sessionStatus)); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
 
 	s.recordAudit(ctx, "engineer_session_terminated", map[string]any{
 		"engineer_session_id": s.ID,
@@ -460,6 +467,47 @@ func (s *Session) Kill(ctx context.Context, reason string) error {
 	})
 
 	return firstErr
+}
+
+func engineerAuthoringRunSyncParams(experimentID, runID, reason, sessionStatus string) research.ApplyExperimentRunSyncParams {
+	now := time.Now().UTC()
+	status := "failed"
+	if sessionStatus == "completed" {
+		status = "succeeded"
+	} else if sessionStatus == "timeout" {
+		status = "timed_out"
+	}
+	failureSummary := strings.TrimSpace(reason)
+	failureClass := ""
+	failureStage := ""
+	retryable := false
+	recommendedAction := ""
+	if status == "succeeded" {
+		failureSummary = ""
+	} else {
+		failureClass = "engineer_session"
+		failureStage = "engineer_authoring"
+		retryable = true
+		recommendedAction = "inspect_engineer_session"
+	}
+	metadata, _ := json.Marshal(map[string]any{
+		"engineer_session_terminal_reason": strings.TrimSpace(reason),
+		"engineer_session_status":          strings.TrimSpace(sessionStatus),
+		"authoring_run":                    true,
+	})
+	return research.ApplyExperimentRunSyncParams{
+		ExperimentID:              strings.TrimSpace(experimentID),
+		RunID:                     strings.TrimSpace(runID),
+		Status:                    status,
+		MetricsJSON:               json.RawMessage(`{}`),
+		FailureSummary:            failureSummary,
+		FailureClass:              failureClass,
+		FailureStage:              failureStage,
+		Retryable:                 retryable,
+		RecommendedOperatorAction: recommendedAction,
+		ProviderMetadataJSON:      metadata,
+		FinishedAt:                &now,
+	}
 }
 
 func (s *Session) Signals() <-chan mcpserver.Signal {
