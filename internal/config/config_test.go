@@ -184,8 +184,8 @@ func TestLoadEngineerHarnessDefaults(t *testing.T) {
 	if cfg.OpencodeServerHost != "127.0.0.1" || cfg.OpencodeServerPort != 4096 || cfg.OpencodeServerUsername != "autolab" {
 		t.Fatalf("unexpected OpenCode server defaults: host=%q port=%d user=%q", cfg.OpencodeServerHost, cfg.OpencodeServerPort, cfg.OpencodeServerUsername)
 	}
-	if cfg.EngineerSessionsEnabled {
-		t.Fatal("expected engineer sessions disabled by default")
+	if !cfg.EngineerSessionsEnabled {
+		t.Fatal("expected engineer sessions enabled by default")
 	}
 	if cfg.EngineerSessionTimeout != 2*time.Hour {
 		t.Fatalf("expected engineer session timeout 2h, got %v", cfg.EngineerSessionTimeout)
@@ -262,6 +262,18 @@ func TestLoadEngineerHarnessOverrides(t *testing.T) {
 	}
 	if cfg.CriticProvider != "openai" || cfg.CriticModel != "gpt-5.4" || cfg.CriticReviseRateAlert != 0.45 {
 		t.Fatalf("unexpected critic overrides: %+v", cfg)
+	}
+}
+
+func TestLoadEngineerHarnessCanDisableSessions(t *testing.T) {
+	t.Setenv("ENGINEER_SESSIONS_ENABLED", "false")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load returned error: %v", err)
+	}
+	if cfg.EngineerSessionsEnabled {
+		t.Fatal("expected engineer sessions disabled by explicit override")
 	}
 }
 

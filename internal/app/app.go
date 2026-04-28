@@ -162,6 +162,8 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	var tasteRollupRefresher taste.RollupRefresher
 	var jobManager *jobs.Manager
 	var artifactStore *storage.LocalStore
+	var engineerSignals *mcpserver.SignalBus
+	var engineerRuntime *engineerRuntime
 	liveBroker := live.NewBroker()
 	liveBroker.SetDropHandler(func(subscriberID uint64, dropped uint64) {
 		logger.Debug("live broker dropped event",
@@ -550,8 +552,18 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 				return tasteRollupRefresher.RefreshRollups(ctx, request)
 			})
 		}
+		engineerSignals = buildSignalBus(cfg, researchStore)
+		var runtimeErr error
+		engineerRuntime, runtimeErr = buildEngineerRuntime(ctx, logger, cfg, researchStore, criticService, engineerSignals, engineerService, artifactStore)
+		if runtimeErr != nil {
+			return nil, runtimeErr
+		}
 		backgroundJobs = append(backgroundJobs, jobManager.Run)
 		if cfg.EnableBackgroundJobs {
+			var engineer2Dispatcher engineer.Dispatcher
+			if engineerRuntime != nil {
+				engineer2Dispatcher = engineerRuntime.dispatcher
+			}
 			discoveryLoop := automation.NewDiscoveryLoop(
 				logger,
 				arxivSyncer,
@@ -562,6 +574,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 				reviewerRunner,
 				councilRunner,
 				engineerDispatcher,
+				engineer2Dispatcher,
 				engineerSyncer,
 				chroniclerRunner,
 				manifestRebuilder,
@@ -646,12 +659,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 	// cache via the live WebSocket.
 	handler.StartOverviewCacheInvalidator(ctx, liveBroker)
 
-	engineerSignals := buildSignalBus(cfg, researchStore)
 	mcpHandler := buildMCPHandler(logger, cfg, researchStore, memorySearcher, artifactStore, engineerSignals)
-	engineerRuntime, err := buildEngineerRuntime(ctx, logger, cfg, researchStore, criticService, engineerSignals, engineerService, artifactStore)
-	if err != nil {
-		return nil, err
-	}
 
 	server := &http.Server{
 		Addr: cfg.HTTPAddr,

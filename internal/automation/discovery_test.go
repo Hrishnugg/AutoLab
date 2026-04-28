@@ -1,10 +1,14 @@
 package automation
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/Hrishnugg/AutoLab/internal/architect"
 	"github.com/Hrishnugg/AutoLab/internal/chronicler"
@@ -40,6 +44,7 @@ func TestDiscoveryLoopRunCycle(t *testing.T) {
 		reviewerRunner,
 		councilRunner,
 		engineerDispatcher,
+		nil,
 		engineerSyncer,
 		chroniclerRunner,
 		manifestRebuilder,
@@ -92,6 +97,132 @@ func TestDiscoveryLoopRunCycle(t *testing.T) {
 	}
 }
 
+func TestDiscoveryLoopRunCycleUsesEngineer2DispatcherWhenPresent(t *testing.T) {
+	arxiv := &fakeArxivSyncer{}
+	scoutRunner := &fakeScoutRunner{}
+	architectRunner := &fakeArchitectRunner{}
+	reviewerRunner := &fakeReviewerRunner{}
+	councilRunner := &fakeCouncilRunner{}
+	legacyEngineerDispatcher := &fakeEngineerDispatcher{}
+	engineer2Dispatcher := &fakeEngineerDispatcher{}
+	engineerSyncer := &fakeEngineerSyncer{}
+	chroniclerRunner := &fakeChroniclerRunner{}
+	manifestRebuilder := &fakeManifestRebuilder{}
+	memoryEmbedder := &fakeMemoryEmbedder{}
+
+	loop := NewDiscoveryLoop(
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		arxiv,
+		nil,
+		nil,
+		scoutRunner,
+		architectRunner,
+		reviewerRunner,
+		councilRunner,
+		legacyEngineerDispatcher,
+		engineer2Dispatcher,
+		engineerSyncer,
+		chroniclerRunner,
+		manifestRebuilder,
+		memoryEmbedder,
+		0,
+		0,
+		false,
+		10,
+		5,
+		4,
+		3,
+		3,
+		7,
+		11,
+	)
+
+	if err := loop.RunCycle(context.Background()); err != nil {
+		t.Fatalf("RunCycle returned error: %v", err)
+	}
+	if legacyEngineerDispatcher.calls != 0 {
+		t.Fatalf("expected legacy engineer dispatcher to be skipped, got %d calls", legacyEngineerDispatcher.calls)
+	}
+	if engineer2Dispatcher.calls != 1 {
+		t.Fatalf("expected engineer2 dispatcher to be called once, got %d", engineer2Dispatcher.calls)
+	}
+	if engineerSyncer.calls != 1 {
+		t.Fatalf("expected engineer syncer to still run, got %d", engineerSyncer.calls)
+	}
+}
+
+func TestDiscoveryLoopRunAcceptsEngineer2DispatcherWithoutLegacyDispatcher(t *testing.T) {
+	var logs bytes.Buffer
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	loop := NewDiscoveryLoop(
+		slog.New(slog.NewTextHandler(&logs, nil)),
+		&fakeArxivSyncer{},
+		nil,
+		nil,
+		&fakeScoutRunner{},
+		&fakeArchitectRunner{},
+		&fakeReviewerRunner{},
+		&fakeCouncilRunner{},
+		nil,
+		&fakeEngineerDispatcher{},
+		&fakeEngineerSyncer{},
+		&fakeChroniclerRunner{},
+		&fakeManifestRebuilder{},
+		&fakeMemoryEmbedder{},
+		time.Hour,
+		0,
+		false,
+		10,
+		5,
+		4,
+		3,
+		3,
+		7,
+		11,
+	)
+
+	loop.Run(ctx)
+	if strings.Contains(logs.String(), "background discovery loop disabled") {
+		t.Fatalf("expected discovery loop to accept engineer2 dispatcher without legacy dispatcher, logs:\n%s", logs.String())
+	}
+}
+
+func TestDiscoveryLoopRunCycleReturnsEngineer2DispatchError(t *testing.T) {
+	loop := NewDiscoveryLoop(
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		&fakeArxivSyncer{},
+		nil,
+		nil,
+		&fakeScoutRunner{},
+		&fakeArchitectRunner{},
+		&fakeReviewerRunner{},
+		&fakeCouncilRunner{},
+		&fakeEngineerDispatcher{},
+		&fakeEngineerDispatcher{err: errors.New("boom")},
+		&fakeEngineerSyncer{},
+		&fakeChroniclerRunner{},
+		&fakeManifestRebuilder{},
+		&fakeMemoryEmbedder{},
+		0,
+		0,
+		false,
+		10,
+		5,
+		4,
+		3,
+		3,
+		7,
+		11,
+	)
+
+	err := loop.RunCycle(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "engineer2 dispatch") {
+		t.Fatalf("expected engineer2 dispatch error, got %v", err)
+	}
+}
+
 func TestDiscoveryLoopRunCycleIgnoresTypedNilSourceSyncer(t *testing.T) {
 	arxiv := &fakeArxivSyncer{}
 	var sourceSyncer discoverysources.DefaultSyncer = (*discoverysources.Service)(nil)
@@ -115,6 +246,7 @@ func TestDiscoveryLoopRunCycleIgnoresTypedNilSourceSyncer(t *testing.T) {
 		reviewerRunner,
 		councilRunner,
 		engineerDispatcher,
+		nil,
 		engineerSyncer,
 		chroniclerRunner,
 		manifestRebuilder,
@@ -190,10 +322,14 @@ func (f *fakeCouncilRunner) Run(context.Context, council.RunRequest) (council.Ru
 
 type fakeEngineerDispatcher struct {
 	calls int
+	err   error
 }
 
 func (f *fakeEngineerDispatcher) Dispatch(context.Context, engineer.DispatchRequest) (engineer.DispatchResult, error) {
 	f.calls++
+	if f.err != nil {
+		return engineer.DispatchResult{}, f.err
+	}
 	return engineer.DispatchResult{Processed: 1, Dispatched: 1}, nil
 }
 
