@@ -558,6 +558,9 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		if runtimeErr != nil {
 			return nil, runtimeErr
 		}
+		if engineerRuntime != nil && engineerRuntime.dispatcher != nil {
+			engineerService.WithPostRunCritic(engineerRuntime.dispatcher.HandlePostRun)
+		}
 		backgroundJobs = append(backgroundJobs, jobManager.Run)
 		if cfg.EnableBackgroundJobs {
 			var engineer2Dispatcher engineer.Dispatcher

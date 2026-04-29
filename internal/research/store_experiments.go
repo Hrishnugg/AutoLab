@@ -105,10 +105,13 @@ type EngineerSyncCandidate struct {
 	ProposalID           string
 	ThreadID             string
 	RunID                string
+	ParentRunID          *string
 	ProviderName         string
 	ProviderRunID        string
 	Status               string
 	WorkspaceURI         string
+	GitSHA               *string
+	Iteration            *int
 	ProviderMetadataJSON json.RawMessage
 }
 
@@ -468,10 +471,13 @@ func (s *Store) ListEngineerSyncCandidates(ctx context.Context, limit int) ([]En
 			e.proposal_id::text,
 			e.thread_id::text,
 			er.id::text,
+			CASE WHEN er.parent_run_id IS NULL THEN NULL ELSE er.parent_run_id::text END,
 			er.provider_name,
 			COALESCE(er.provider_run_id, ''),
 			er.status,
 			er.workspace_uri,
+			CASE WHEN er.git_sha IS NULL THEN NULL ELSE er.git_sha END,
+			er.iteration,
 			er.provider_metadata
 		FROM experiment_runs er
 		JOIN experiments e ON e.id = er.experiment_id
@@ -495,10 +501,13 @@ func (s *Store) ListEngineerSyncCandidates(ctx context.Context, limit int) ([]En
 			&candidate.ProposalID,
 			&candidate.ThreadID,
 			&candidate.RunID,
+			&candidate.ParentRunID,
 			&candidate.ProviderName,
 			&candidate.ProviderRunID,
 			&candidate.Status,
 			&candidate.WorkspaceURI,
+			&candidate.GitSHA,
+			&candidate.Iteration,
 			&candidate.ProviderMetadataJSON,
 		); err != nil {
 			return nil, fmt.Errorf("scan engineer sync candidate: %w", err)

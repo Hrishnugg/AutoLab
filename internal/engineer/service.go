@@ -69,6 +69,32 @@ type SyncResult struct {
 	RunIDs        []string `json:"run_ids"`
 }
 
+type PostRunCriticInput struct {
+	ExperimentID         string
+	ProposalID           string
+	ThreadID             string
+	RunID                string
+	ParentRunID          string
+	ProviderName         string
+	ProviderRunID        string
+	Status               string
+	WorkspaceURI         string
+	GitSHA               string
+	IterationNumber      int
+	MetricsJSON          json.RawMessage
+	CostCents            int64
+	StartedAt            *time.Time
+	FinishedAt           *time.Time
+	Summary              string
+	FailureSummary       string
+	FailureClass         string
+	FailureStage         string
+	ProviderMetadataJSON json.RawMessage
+	LogPayloadJSON       json.RawMessage
+}
+
+type PostRunCriticCallback func(context.Context, PostRunCriticInput) error
+
 type researchStore interface {
 	ListEngineerDispatchCandidates(context.Context, int) ([]research.EngineerDispatchCandidate, error)
 	ListEngineerSyncCandidates(context.Context, int) ([]research.EngineerSyncCandidate, error)
@@ -93,6 +119,7 @@ type Service struct {
 	strategic       strategic.Scheduler
 	scheduler       architect.Scheduler
 	taste           taste.Scheduler
+	postRunCritic   PostRunCriticCallback
 }
 
 type providerLaunchError struct {
@@ -134,7 +161,7 @@ type dispatchCandidateResult struct {
 
 func NewService(
 	logger *slog.Logger,
-	researchStore *research.Store,
+	researchStore researchStore,
 	providerRegistry *providers.Registry,
 	artifactStore *storage.LocalStore,
 	config ServiceConfig,
@@ -183,6 +210,11 @@ func (s *Service) WithArchitectScheduler(scheduler architect.Scheduler) *Service
 
 func (s *Service) WithTasteScheduler(scheduler taste.Scheduler) *Service {
 	s.taste = scheduler
+	return s
+}
+
+func (s *Service) WithPostRunCritic(callback PostRunCriticCallback) *Service {
+	s.postRunCritic = callback
 	return s
 }
 
@@ -290,20 +322,29 @@ func (s *Service) Sync(ctx context.Context, req SyncRequest) (SyncResult, error)
 						slog.String("provider", candidate.ProviderName),
 						slog.String("provider_run_id", candidate.ProviderRunID))
 				}
+				failureSummary := fmt.Sprintf("provider %q lost sandbox %q", candidate.ProviderName, candidate.ProviderRunID)
+				providerMetadataJSON := providerMetadataOrEmpty(candidate.ProviderMetadataJSON)
 				if applyErr := s.research.ApplyExperimentRunSync(ctx, research.ApplyExperimentRunSyncParams{
 					ExperimentID:              candidate.ExperimentID,
 					RunID:                     candidate.RunID,
 					Status:                    "failed",
 					MetricsJSON:               json.RawMessage(`{}`),
-					FailureSummary:            fmt.Sprintf("provider %q lost sandbox %q", candidate.ProviderName, candidate.ProviderRunID),
+					FailureSummary:            failureSummary,
 					FailureClass:              "provider_run_expired",
 					FailureStage:              "sync",
 					Retryable:                 true,
 					RecommendedOperatorAction: "rerun_or_verify",
-					ProviderMetadataJSON:      providerMetadataOrEmpty(candidate.ProviderMetadataJSON),
+					ProviderMetadataJSON:      providerMetadataJSON,
 				}); applyErr != nil {
 					return SyncResult{}, applyErr
 				}
+				s.enqueuePostRunCritic(ctx, candidate, providers.ProviderRunStatus{
+					ProviderRunID:    candidate.ProviderRunID,
+					Status:           "failed",
+					Metrics:          map[string]any{},
+					FailureSummary:   failureSummary,
+					ProviderMetadata: rawJSONToMap(candidate.ProviderMetadataJSON),
+				}, json.RawMessage(`{}`), providerMetadataJSON, "provider_run_expired", "sync")
 				result.Failed++
 				continue
 			}
@@ -342,6 +383,7 @@ func (s *Service) Sync(ctx context.Context, req SyncRequest) (SyncResult, error)
 			if err := s.persistRunOutputs(ctx, candidate, status, metricsJSON); err != nil {
 				return SyncResult{}, err
 			}
+			s.enqueuePostRunCritic(ctx, candidate, status, metricsJSON, providerMetadataJSON, failureClass, failureStage)
 		}
 
 		result.ExperimentIDs = append(result.ExperimentIDs, candidate.ExperimentID)
@@ -1141,6 +1183,83 @@ func (s *Service) persistRunOutputs(ctx context.Context, candidate research.Engi
 	}
 
 	return nil
+}
+
+func isEngineer2ReviewedWorkspaceRun(candidate research.EngineerSyncCandidate) bool {
+	if candidate.Iteration == nil || *candidate.Iteration <= 0 {
+		return false
+	}
+	if candidate.ParentRunID == nil || strings.TrimSpace(*candidate.ParentRunID) == "" {
+		return false
+	}
+	metadata := rawJSONToMap(candidate.ProviderMetadataJSON)
+	return boolFromMetadata(metadata["reviewed_workspace"])
+}
+
+func (s *Service) enqueuePostRunCritic(ctx context.Context, candidate research.EngineerSyncCandidate, status providers.ProviderRunStatus, metricsJSON, providerMetadataJSON json.RawMessage, failureClass, failureStage string) {
+	if s.postRunCritic == nil || !isEngineer2ReviewedWorkspaceRun(candidate) {
+		return
+	}
+	input := buildPostRunCriticInput(candidate, status, metricsJSON, providerMetadataJSON, failureClass, failureStage)
+	if err := s.postRunCritic(ctx, input); err != nil && s.logger != nil {
+		s.logger.Warn("post-run critic callback",
+			slog.String("run_id", candidate.RunID),
+			slog.String("experiment_id", candidate.ExperimentID),
+			slog.String("error", err.Error()))
+	}
+}
+
+func buildPostRunCriticInput(candidate research.EngineerSyncCandidate, status providers.ProviderRunStatus, metricsJSON, providerMetadataJSON json.RawMessage, failureClass, failureStage string) PostRunCriticInput {
+	logPayloadJSON, err := json.Marshal(status.LogPayload)
+	if err != nil {
+		logPayloadJSON = json.RawMessage(`{}`)
+	}
+	parentRunID := ""
+	if candidate.ParentRunID != nil {
+		parentRunID = strings.TrimSpace(*candidate.ParentRunID)
+	}
+	gitSHA := ""
+	if candidate.GitSHA != nil {
+		gitSHA = strings.TrimSpace(*candidate.GitSHA)
+	}
+	iterationNumber := 0
+	if candidate.Iteration != nil {
+		iterationNumber = *candidate.Iteration
+	}
+	return PostRunCriticInput{
+		ExperimentID:         strings.TrimSpace(candidate.ExperimentID),
+		ProposalID:           strings.TrimSpace(candidate.ProposalID),
+		ThreadID:             strings.TrimSpace(candidate.ThreadID),
+		RunID:                strings.TrimSpace(candidate.RunID),
+		ParentRunID:          parentRunID,
+		ProviderName:         strings.TrimSpace(candidate.ProviderName),
+		ProviderRunID:        strings.TrimSpace(candidate.ProviderRunID),
+		Status:               strings.TrimSpace(status.Status),
+		WorkspaceURI:         strings.TrimSpace(candidate.WorkspaceURI),
+		GitSHA:               gitSHA,
+		IterationNumber:      iterationNumber,
+		MetricsJSON:          append(json.RawMessage(nil), metricsJSON...),
+		CostCents:            status.CostCents,
+		StartedAt:            status.StartedAt,
+		FinishedAt:           status.FinishedAt,
+		Summary:              strings.TrimSpace(status.Summary),
+		FailureSummary:       strings.TrimSpace(status.FailureSummary),
+		FailureClass:         strings.TrimSpace(failureClass),
+		FailureStage:         strings.TrimSpace(failureStage),
+		ProviderMetadataJSON: append(json.RawMessage(nil), providerMetadataJSON...),
+		LogPayloadJSON:       logPayloadJSON,
+	}
+}
+
+func boolFromMetadata(value any) bool {
+	switch typed := value.(type) {
+	case bool:
+		return typed
+	case string:
+		return strings.EqualFold(strings.TrimSpace(typed), "true")
+	default:
+		return false
+	}
 }
 
 func (s *Service) persistWorkspaceFileArtifact(ctx context.Context, runID, artifactKind, path, contentType, targetName string) error {

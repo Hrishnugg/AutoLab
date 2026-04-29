@@ -107,6 +107,7 @@ func (s *Supervisor) Run(ctx context.Context, session *Session) error {
 	if err := s.validateDependencies(); err != nil {
 		return err
 	}
+	session.attachPostRunChannel(4)
 
 	stream, err := s.deps.Subscriber.Subscribe(ctx, session.Workspace.Layout.Root)
 	if err != nil {
@@ -148,6 +149,7 @@ func (s *Supervisor) Run(ctx context.Context, session *Session) error {
 	defer diskTicker.Stop()
 
 	signalCh := session.Signals()
+	postRunCh := session.postRuns()
 	for {
 		select {
 		case <-ctx.Done():
@@ -188,6 +190,18 @@ func (s *Supervisor) Run(ctx context.Context, session *Session) error {
 				return s.failSession(fmt.Errorf("engineer signal channel closed unexpectedly"), session)
 			}
 			terminal, err := s.handleSignal(ctx, session, sig)
+			if err != nil {
+				return s.failSession(err, session)
+			}
+			if terminal {
+				return nil
+			}
+		case postRun, ok := <-postRunCh:
+			if !ok {
+				postRunCh = nil
+				continue
+			}
+			terminal, err := s.handlePostRun(ctx, session, postRun)
 			if err != nil {
 				return s.failSession(err, session)
 			}
@@ -387,7 +401,15 @@ func (s *Supervisor) routeCriticVerdict(ctx context.Context, session *Session, s
 				return false, fmt.Errorf("launch_full handoff: %w", err)
 			}
 		}
-		return true, s.killSession(session, "completed:launch_full_handoff")
+		session.setAwaitingFullRun(true)
+		session.recordAudit(ctx, "engineer_launch_full_handoff", map[string]any{
+			"engineer_session_id": session.ID,
+			"iteration_id":        snapshot.IterationID,
+			"iteration_number":    snapshot.IterationNumber,
+			"review_id":           review.ReviewID,
+			"reviewed_git_sha":    snapshot.GitSHA,
+		})
+		return false, nil
 	default:
 		return false, fmt.Errorf("unsupported critic verdict %q", review.Verdict)
 	}
@@ -405,7 +427,11 @@ func (s *Supervisor) sampleDiskAndCheckBudget(ctx context.Context, session *Sess
 }
 
 func (s *Supervisor) checkBudget(ctx context.Context, session *Session) (bool, error) {
-	if breach := Check(session.Budget, session.BudgetSnapshot()); breach != nil {
+	budget := session.Budget
+	if session.AwaitingFullRun() {
+		budget.WallClock = 0
+	}
+	if breach := Check(budget, session.BudgetSnapshot()); breach != nil {
 		session.recordAudit(ctx, "engineer_budget_breached", map[string]any{
 			"engineer_session_id": session.ID,
 			"reason":              breach.Reason,

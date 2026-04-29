@@ -130,10 +130,12 @@ type Session struct {
 	pendingPrompt        string
 	pendingMode          string
 	pendingModel         *opencode.ModelRef
+	postRunCh            chan PostRunInput
 
-	mu     sync.Mutex
-	closed bool
-	state  BudgetState
+	mu              sync.Mutex
+	closed          bool
+	awaitingFullRun bool
+	state           BudgetState
 }
 
 func Start(ctx context.Context, deps Dependencies, in StartInput) (*Session, error) {
@@ -515,6 +517,64 @@ func (s *Session) Signals() <-chan mcpserver.Signal {
 		return nil
 	}
 	return s.signalCh
+}
+
+func (s *Session) postRuns() <-chan PostRunInput {
+	if s == nil {
+		return nil
+	}
+	return s.postRunCh
+}
+
+func (s *Session) attachPostRunChannel(buffer int) {
+	if s == nil {
+		return
+	}
+	if buffer <= 0 {
+		buffer = 4
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.postRunCh == nil {
+		s.postRunCh = make(chan PostRunInput, buffer)
+	}
+}
+
+func (s *Session) submitPostRun(input PostRunInput) error {
+	if s == nil {
+		return ErrSessionNotSupervised
+	}
+	s.mu.Lock()
+	ch := s.postRunCh
+	closed := s.closed
+	s.mu.Unlock()
+	if closed || ch == nil {
+		return ErrSessionNotSupervised
+	}
+	select {
+	case ch <- input:
+		return nil
+	default:
+		return ErrPostRunBacklogged
+	}
+}
+
+func (s *Session) setAwaitingFullRun(awaiting bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.awaitingFullRun = awaiting
+	s.mu.Unlock()
+}
+
+func (s *Session) AwaitingFullRun() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.awaitingFullRun
 }
 
 func shouldAbortOpenCodeSession(reason string) bool {

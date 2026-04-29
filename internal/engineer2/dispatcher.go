@@ -74,8 +74,9 @@ type Dispatcher struct {
 }
 
 type dispatchedSession struct {
-	cancel context.CancelFunc
-	done   chan struct{}
+	cancel  context.CancelFunc
+	done    chan struct{}
+	session *Session
 }
 
 func NewDispatcher(deps DispatcherDependencies) *Dispatcher {
@@ -325,9 +326,10 @@ func (d *Dispatcher) releaseExperiment(experimentID string) {
 func (d *Dispatcher) runSupervisedSession(ctx context.Context, experimentID string, session *Session) {
 	runCtx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
+	session.attachPostRunChannel(4)
 
 	d.inFlightM.Lock()
-	d.inFlight[experimentID] = &dispatchedSession{cancel: cancel, done: done}
+	d.inFlight[experimentID] = &dispatchedSession{cancel: cancel, done: done, session: session}
 	d.inFlightM.Unlock()
 
 	go func() {
