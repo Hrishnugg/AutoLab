@@ -7,6 +7,8 @@
 bin/
 dist/
 coverage.out
+# Stray root binary from `go build .` at repo root (canonical output is ./bin/lab)
+/lab
 __pycache__/
 *.pyc
 
