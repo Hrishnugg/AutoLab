@@ -200,12 +200,19 @@ func (s *Service) buildReportArtifacts(candidate research.ChroniclerCandidate) (
 	)
 
 	conclusionsJSON, err := json.Marshal(map[string]any{
-		"provider":        candidate.ProviderName,
-		"provider_run_id": candidate.ProviderRunID,
-		"run_id":          candidate.RunID,
-		"cost_cents":      candidate.CostCents,
-		"metrics":         metrics,
-		"status":          "succeeded",
+		"provider":                candidate.ProviderName,
+		"provider_run_id":         candidate.ProviderRunID,
+		"run_id":                  candidate.RunID,
+		"source_run_id":           candidate.RunID,
+		"source_run_kind":         sourceRunKind(candidate),
+		"parent_authoring_run_id": candidate.ParentRunID,
+		"reviewed_git_sha":        reviewedGitSHA(candidate),
+		"iteration":               candidate.Iteration,
+		"workspace_uri":           strings.TrimSpace(candidate.WorkspaceURI),
+		"critic_review":           criticReviewPayload(candidate),
+		"cost_cents":              candidate.CostCents,
+		"metrics":                 metrics,
+		"status":                  "succeeded",
 	})
 	if err != nil {
 		return nil, "", "", nil, nil, nil, fmt.Errorf("marshal report conclusions: %w", err)
@@ -229,25 +236,35 @@ func (s *Service) buildReportArtifacts(candidate research.ChroniclerCandidate) (
 	}
 
 	reportPayload, err := json.MarshalIndent(map[string]any{
-		"experiment_id":    candidate.ExperimentID,
-		"proposal_id":      candidate.ProposalID,
-		"thread_id":        candidate.ThreadID,
-		"title":            reportTitle(candidate),
-		"summary":          summary,
-		"proposal_title":   candidate.ProposalTitle,
-		"proposal_summary": candidate.ProposalSummary,
-		"hypothesis":       candidate.Hypothesis,
-		"metrics":          metrics,
-		"cost_cents":       candidate.CostCents,
-		"provider_name":    candidate.ProviderName,
-		"provider_run_id":  candidate.ProviderRunID,
-		"generated_at":     time.Now().UTC().Format(time.RFC3339),
+		"experiment_id":           candidate.ExperimentID,
+		"proposal_id":             candidate.ProposalID,
+		"thread_id":               candidate.ThreadID,
+		"title":                   reportTitle(candidate),
+		"summary":                 summary,
+		"proposal_title":          candidate.ProposalTitle,
+		"proposal_summary":        candidate.ProposalSummary,
+		"hypothesis":              candidate.Hypothesis,
+		"metrics":                 metrics,
+		"cost_cents":              candidate.CostCents,
+		"provider_name":           candidate.ProviderName,
+		"provider_run_id":         candidate.ProviderRunID,
+		"source_run_id":           candidate.RunID,
+		"source_run_kind":         sourceRunKind(candidate),
+		"parent_authoring_run_id": candidate.ParentRunID,
+		"reviewed_git_sha":        reviewedGitSHA(candidate),
+		"iteration":               candidate.Iteration,
+		"workspace_uri":           strings.TrimSpace(candidate.WorkspaceURI),
+		"provider_metadata":       parseJSONAny(candidate.ProviderMetadataJSON, map[string]any{}),
+		"run_config":              parseJSONAny(candidate.RunConfigJSON, map[string]any{}),
+		"critic_review":           criticReviewPayload(candidate),
+		"generated_at":            time.Now().UTC().Format(time.RFC3339),
 	}, "", "  ")
 	if err != nil {
 		return nil, "", "", nil, nil, nil, fmt.Errorf("marshal report payload: %w", err)
 	}
 
-	markdown := fmt.Sprintf(`# %s
+	var markdown strings.Builder
+	markdown.WriteString(fmt.Sprintf(`# %s
 
 ## Summary
 
@@ -287,9 +304,10 @@ func (s *Service) buildReportArtifacts(candidate research.ChroniclerCandidate) (
 		candidate.Hypothesis,
 		openQuestions[0],
 		openQuestions[1],
-	)
+	))
+	markdown.WriteString(reviewedWorkspaceMarkdown(candidate))
 
-	return reportPayload, markdown, summary, conclusionsJSON, openQuestionsJSON, recommendedNextStepsJSON, nil
+	return reportPayload, markdown.String(), summary, conclusionsJSON, openQuestionsJSON, recommendedNextStepsJSON, nil
 }
 
 func (s *Service) saveArtifact(ctx context.Context, relativePath string, data []byte) (string, string, int64, error) {
@@ -395,4 +413,109 @@ func parseObject(data json.RawMessage) map[string]any {
 		return map[string]any{}
 	}
 	return out
+}
+
+func parseJSONAny(data json.RawMessage, fallback any) any {
+	if len(data) == 0 {
+		return fallback
+	}
+	var out any
+	if err := json.Unmarshal(data, &out); err != nil {
+		return fallback
+	}
+	return out
+}
+
+func sourceRunKind(candidate research.ChroniclerCandidate) string {
+	if strings.TrimSpace(candidate.SourceRunKind) != "" {
+		return strings.TrimSpace(candidate.SourceRunKind)
+	}
+	if isReviewedWorkspaceCandidate(candidate) {
+		return "engineer2_reviewed_full_run"
+	}
+	return "provider_run"
+}
+
+func isReviewedWorkspaceCandidate(candidate research.ChroniclerCandidate) bool {
+	if strings.TrimSpace(candidate.SourceRunKind) == "engineer2_reviewed_full_run" {
+		return true
+	}
+	return sourceRunKindFromMetadata(candidate) && candidate.ParentRunID != nil && candidate.Iteration != nil
+}
+
+func sourceRunKindFromMetadata(candidate research.ChroniclerCandidate) bool {
+	metadata := parseObject(candidate.ProviderMetadataJSON)
+	switch value := metadata["reviewed_workspace"].(type) {
+	case bool:
+		return value
+	case string:
+		return strings.EqualFold(strings.TrimSpace(value), "true")
+	default:
+		return false
+	}
+}
+
+func reviewedGitSHA(candidate research.ChroniclerCandidate) string {
+	if strings.TrimSpace(candidate.CriticReviewedGitSHA) != "" {
+		return strings.TrimSpace(candidate.CriticReviewedGitSHA)
+	}
+	if candidate.GitSHA != nil {
+		return strings.TrimSpace(*candidate.GitSHA)
+	}
+	return ""
+}
+
+func criticReviewPayload(candidate research.ChroniclerCandidate) any {
+	if candidate.CriticReviewID == nil || strings.TrimSpace(*candidate.CriticReviewID) == "" {
+		return nil
+	}
+	return map[string]any{
+		"id":               strings.TrimSpace(*candidate.CriticReviewID),
+		"verdict":          strings.TrimSpace(candidate.CriticVerdict),
+		"confidence":       candidate.CriticConfidence,
+		"reviewed_git_sha": strings.TrimSpace(candidate.CriticReviewedGitSHA),
+		"feedback":         parseJSONAny(candidate.CriticFeedbackJSON, map[string]any{}),
+		"flagged_issues":   parseJSONAny(candidate.CriticFlaggedIssuesJSON, []any{}),
+		"engineer_session_id": func() any {
+			if candidate.EngineerSessionID == nil {
+				return nil
+			}
+			return strings.TrimSpace(*candidate.EngineerSessionID)
+		}(),
+	}
+}
+
+func reviewedWorkspaceMarkdown(candidate research.ChroniclerCandidate) string {
+	if !isReviewedWorkspaceCandidate(candidate) {
+		return ""
+	}
+
+	var builder strings.Builder
+	builder.WriteString("\n## Engineer V2 Reviewed Workspace\n\n")
+	builder.WriteString(fmt.Sprintf("- Source Run ID: %s\n", candidate.RunID))
+	if candidate.ParentRunID != nil && strings.TrimSpace(*candidate.ParentRunID) != "" {
+		builder.WriteString(fmt.Sprintf("- Parent Authoring Run ID: %s\n", strings.TrimSpace(*candidate.ParentRunID)))
+	}
+	if candidate.Iteration != nil {
+		builder.WriteString(fmt.Sprintf("- Engineer Iteration: %d\n", *candidate.Iteration))
+	}
+	if sha := reviewedGitSHA(candidate); sha != "" {
+		builder.WriteString(fmt.Sprintf("- Reviewed Git SHA: %s\n", sha))
+	}
+	if strings.TrimSpace(candidate.WorkspaceURI) != "" {
+		builder.WriteString(fmt.Sprintf("- Workspace URI: %s\n", strings.TrimSpace(candidate.WorkspaceURI)))
+	}
+	if candidate.CriticReviewID != nil && strings.TrimSpace(*candidate.CriticReviewID) != "" {
+		builder.WriteString("\n## Final Critic Verdict\n\n")
+		builder.WriteString(fmt.Sprintf("- Review ID: %s\n", strings.TrimSpace(*candidate.CriticReviewID)))
+		builder.WriteString(fmt.Sprintf("- Verdict: %s\n", strings.TrimSpace(candidate.CriticVerdict)))
+		if candidate.CriticConfidence != nil {
+			builder.WriteString(fmt.Sprintf("- Confidence: %.2f\n", *candidate.CriticConfidence))
+		}
+		feedback := parseObject(candidate.CriticFeedbackJSON)
+		if summary, ok := feedback["summary"].(string); ok && strings.TrimSpace(summary) != "" {
+			builder.WriteString(fmt.Sprintf("- Summary: %s\n", strings.TrimSpace(summary)))
+		}
+	}
+	return builder.String()
 }

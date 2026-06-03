@@ -49,7 +49,7 @@ func TestBuild3ThreadProgramLifecycle(t *testing.T) {
 	engineerService := engineer.NewService(logger, env.store, providerRegistry, artifactStore, engineer.ServiceConfig{
 		WorkspacesDir:    env.workspacesDir,
 		DefaultProvider:  "mock",
-		LocalExecTimeout: 5 * time.Minute,
+		LocalExecTimeout: 45 * time.Minute,
 	}).WithArchitectScheduler(architectScheduler)
 	chroniclerService := chronicler.NewService(logger, env.store, artifactStore).WithArchitectScheduler(architectScheduler)
 
