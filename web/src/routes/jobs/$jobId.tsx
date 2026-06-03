@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { fetchApiParsed } from '@/lib/api-client';
 import { queryKeys } from '@/lib/query-keys';
 import { LiveBadge } from '@/components/ui/live-badge';
-import { formatDuration, truncateId } from '@/lib/format';
+import { formatDuration, formatFailureClass, truncateId } from '@/lib/format';
 import { useLiveSubscription } from '@/lib/live-updates';
 import { JobDetailSchema } from '@/lib/schemas/jobs';
 import { getWorkflowLabel, STATUS_BG } from './jobs-constants';
@@ -116,7 +116,7 @@ function buildWorkflowSteps(job: WorkflowRunOperatorRecord, failure: DerivedFail
       {
         label: 'failed',
         time: job.finished_at ?? null,
-        desc: humanizeToken(failure.failureClass),
+        desc: formatFailureClass(failure.failureClass),
         status: 'failed',
       },
     ];
@@ -206,7 +206,9 @@ export function JobDetailPage() {
           <SectionLabel>Operator Diagnostics</SectionLabel>
           <div className="mt-4 space-y-0">
             <DiagRow label="failure_class">
-              <span className="font-data text-sm text-coral">{failure.failureClass}</span>
+              <span className="font-body text-sm font-medium text-coral" title={failure.failureClass}>
+                {formatFailureClass(failure.failureClass)}
+              </span>
             </DiagRow>
             <DiagRow label="failure_stage">
               <span className="font-body text-sm text-text-primary font-medium">{failure.failureStage}</span>
@@ -376,7 +378,7 @@ function JobHeader({ job, failure }: { job: WorkflowRunOperatorRecord; failure: 
         {job.target_kind && job.target_kind !== 'system' && (
           <MetaPair label={job.target_kind.charAt(0).toUpperCase() + job.target_kind.slice(1)} value={job.target_label || truncateId(job.target_id ?? '')} bold />
         )}
-        <MetaPair label="Failure class" value={humanizeToken(failure.failureClass)} coral />
+        <MetaPair label="Failure class" value={formatFailureClass(failure.failureClass)} coral />
         <MetaPair label="Scheduled" value={formatDate(job.scheduled_for)} />
       </div>
     </div>

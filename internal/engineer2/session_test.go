@@ -123,6 +123,37 @@ func TestCheckBudget(t *testing.T) {
 	}
 }
 
+func TestEngineerSessionFailureMetadata(t *testing.T) {
+	tests := []struct {
+		name          string
+		reason        string
+		status        string
+		wantClass     string
+		wantStage     string
+		wantRetryable bool
+		wantAction    string
+	}{
+		{"completed", "completed:launch_full_handoff", "completed", "", "", false, ""},
+		{"iteration cap", "budget_iteration_cap", "budget_exceeded", "engineer_iteration_cap", "engineer_authoring", true, "review_iterations"},
+		{"turn budget", "budget_total_turns", "budget_exceeded", "engineer_budget_exceeded", "engineer_authoring", false, "raise_budget_or_review"},
+		{"cost budget", "budget_total_cost_cents", "budget_exceeded", "engineer_budget_exceeded", "engineer_authoring", false, "raise_budget_or_review"},
+		{"disk quota", "budget_disk_hard_quota", "budget_exceeded", "engineer_disk_exhausted", "engineer_authoring", true, "clear_workspaces_or_raise_quota"},
+		{"timeout", "timeout:wall_clock", "timeout", "engineer_timeout", "engineer_authoring", true, "rerun_or_extend_timeout"},
+		{"critic block", "blocked:critic_block", "blocked", "critic_block", "critic", false, "human_review"},
+		{"architect escalation", "architect_revision:critic_escalated", "blocked", "architect_escalation", "critic", false, "architect_revises_proposal"},
+		{"operator killed", "killed:operator_request", "killed", "operator_cancelled", "engineer_authoring", true, "rerun_after_review"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotClass, gotStage, gotRetryable, gotAction := engineerSessionFailureMetadata(tt.reason, tt.status)
+			if gotClass != tt.wantClass || gotStage != tt.wantStage || gotRetryable != tt.wantRetryable || gotAction != tt.wantAction {
+				t.Fatalf("unexpected metadata: class=%q stage=%q retryable=%v action=%q", gotClass, gotStage, gotRetryable, gotAction)
+			}
+		})
+	}
+}
+
 func TestSessionStartSnapshotResumeKill(t *testing.T) {
 	ctx := context.Background()
 	db := testdb.New(t)
@@ -304,6 +335,89 @@ func TestSessionStartSnapshotResumeKill(t *testing.T) {
 		if !seen[eventType] {
 			t.Fatalf("expected audit event %q, got %+v", eventType, events)
 		}
+	}
+}
+
+func TestSessionKillPersistsFailureMetadata(t *testing.T) {
+	ctx := context.Background()
+	db := testdb.New(t)
+	experiment := testdb.SeedExperiment(t, ctx, db.Store)
+
+	run, err := db.Store.CreateExperimentRun(ctx, research.CreateExperimentRunParams{
+		ExperimentID:    experiment.ID,
+		ProviderName:    "engineer2",
+		ProviderRunID:   "engineer2-run-budget",
+		RunStatus:       "queued",
+		CodeRef:         "refs/heads/main",
+		DatasetRefsJSON: []byte(`[]`),
+		EnvironmentRef:  "local",
+		Seed:            1,
+		RunConfigJSON:   []byte(`{"seed":"engineer2"}`),
+		WorkspaceURI:    "file:///tmp/autolab",
+	})
+	if err != nil {
+		t.Fatalf("create experiment run: %v", err)
+	}
+
+	client := &fakeClient{createSession: opencode.Session{ID: "oc-session-budget", Version: "v1.4.11"}}
+	session, err := Start(ctx, Dependencies{
+		Logger:    slog.Default(),
+		Store:     db.Store,
+		Audit:     db.Store,
+		Workspace: testScaffolder(t),
+		Client:    client,
+		Signals:   mcpserver.NewSignalBus(2),
+	}, StartInput{
+		ExperimentID:           experiment.ID,
+		ProposalID:             experiment.ProposalID,
+		ThreadID:               experiment.ThreadID,
+		ExperimentRunID:        run.ID,
+		Budget:                 Budget{IterationCap: 1},
+		AgentsFile:             []byte("# AGENTS\n"),
+		OpenCodeConfig:         []byte(`{"mcp_mount_path":"/api/v1/mcp/engineer"}`),
+		InitialContextManifest: []byte(`{"files":[]}`),
+		InitialPrompt:          "do the work",
+		PlanModel:              opencode.ModelRef{ProviderID: "anthropic", ModelID: "claude-haiku"},
+		BuildModel:             opencode.ModelRef{ProviderID: "anthropic", ModelID: "claude-sonnet"},
+		OpenCodeVersion:        "v1.4.11",
+	})
+	if err != nil {
+		t.Fatalf("Start returned error: %v", err)
+	}
+
+	if err := session.Kill(ctx, "budget_total_cost_cents"); err != nil {
+		t.Fatalf("Kill returned error: %v", err)
+	}
+
+	sessionRun, ok, err := db.Store.GetWorkflowRun(ctx, session.sessionWorkflowRunID)
+	if err != nil {
+		t.Fatalf("get session workflow run: %v", err)
+	}
+	if !ok || sessionRun.FailureClass != "engineer_budget_exceeded" || sessionRun.FailureStage != "engineer_authoring" || sessionRun.Retryable || sessionRun.RecommendedOperatorAction != "raise_budget_or_review" {
+		t.Fatalf("unexpected session workflow failure metadata: %+v ok=%v", sessionRun, ok)
+	}
+
+	iterations, err := db.Store.ListEngineerIterationsBySession(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("list iterations: %v", err)
+	}
+	if len(iterations) != 1 || iterations[0].WorkflowRunID == nil {
+		t.Fatalf("unexpected iterations: %+v", iterations)
+	}
+	iterationRun, ok, err := db.Store.GetWorkflowRun(ctx, *iterations[0].WorkflowRunID)
+	if err != nil {
+		t.Fatalf("get iteration workflow run: %v", err)
+	}
+	if !ok || iterationRun.FailureClass != "engineer_budget_exceeded" || iterationRun.RecommendedOperatorAction != "raise_budget_or_review" {
+		t.Fatalf("unexpected iteration workflow failure metadata: %+v ok=%v", iterationRun, ok)
+	}
+
+	detail, err := db.Store.GetExperimentDetail(ctx, experiment.ID)
+	if err != nil {
+		t.Fatalf("get experiment detail: %v", err)
+	}
+	if len(detail.Runs) != 1 || detail.Runs[0].FailureClass != "engineer_budget_exceeded" || detail.Runs[0].FailureStage != "engineer_authoring" || detail.Runs[0].Retryable || detail.Runs[0].RecommendedOperatorAction != "raise_budget_or_review" {
+		t.Fatalf("unexpected authoring run failure metadata: %+v", detail.Runs)
 	}
 }
 

@@ -1631,6 +1631,20 @@ func classifyExperimentFailure(status, failureSummary string) (string, string, b
 	switch {
 	case status == "cancelled" || strings.Contains(summary, "cancelled by operator"):
 		return "operator_cancelled", "execution", true, "rerun_after_review"
+	case strings.Contains(summary, "provider_run_expired"):
+		return "provider_run_expired", "sync", true, "rerun_or_verify"
+	case strings.HasPrefix(summary, "budget_iteration_cap"):
+		return "engineer_iteration_cap", "engineer_authoring", true, "review_iterations"
+	case strings.HasPrefix(summary, "budget_total_turns"), strings.HasPrefix(summary, "budget_total_cost_cents"):
+		return "engineer_budget_exceeded", "engineer_authoring", false, "raise_budget_or_review"
+	case strings.HasPrefix(summary, "budget_disk_hard_quota"):
+		return "engineer_disk_exhausted", "engineer_authoring", true, "clear_workspaces_or_raise_quota"
+	case strings.HasPrefix(summary, "timeout:wall_clock"):
+		return "engineer_timeout", "engineer_authoring", true, "rerun_or_extend_timeout"
+	case strings.HasPrefix(summary, "blocked:critic_block"):
+		return "critic_block", "critic", false, "human_review"
+	case strings.HasPrefix(summary, "architect_revision:"):
+		return "architect_escalation", "critic", false, "architect_revises_proposal"
 	case status == "timed_out" || strings.Contains(summary, "timed out") || strings.Contains(summary, "timeout"):
 		return "timeout", "execution", true, "inspect_logs_and_rerun"
 	case strings.Contains(summary, "local fallback unavailable"):

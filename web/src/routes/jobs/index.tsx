@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { fetchApi, postApi } from '@/lib/api-client';
 import { LiveBadge } from '@/components/ui/live-badge';
-import { formatApiError, formatDuration, formatRelativeTime, truncateId } from '@/lib/format';
+import { formatApiError, formatDuration, formatFailureClass, formatRelativeTime, truncateId } from '@/lib/format';
 import { useLiveSubscription } from '@/lib/live-updates';
 import { CursorPagination } from '@/components/ui/cursor-pagination';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -162,7 +162,7 @@ function getTargetDisplay(job: WorkflowRunOperatorRecord): string {
 }
 
 function getFailureDisplay(job: WorkflowRunOperatorRecord): string {
-  if (job.failure_class) return job.failure_class;
+  if (job.failure_class) return formatFailureClass(job.failure_class);
   return '—';
 }
 
@@ -491,4 +491,3 @@ function compactTargetLabel(value: string): string {
 
   return normalized.length > 24 ? `${normalized.slice(0, 21)}...` : normalized;
 }
-

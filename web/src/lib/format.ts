@@ -59,6 +59,28 @@ export function formatConfidence(value: number): string {
   return `${pct.toFixed(1)}%`;
 }
 
+const FAILURE_CLASS_LABELS: Record<string, string> = {
+  provider_run_expired: 'Provider run expired',
+  engineer_iteration_cap: 'Engineer hit iteration cap',
+  engineer_budget_exceeded: 'Engineer budget exceeded',
+  engineer_timeout: 'Engineer session timed out',
+  engineer_disk_exhausted: 'Workspace disk quota exceeded',
+  critic_block: 'Critic blocked experiment',
+  architect_escalation: 'Architect revision requested',
+  operator_cancelled: 'Operator cancelled',
+  engineer_session: 'Engineer session failed',
+};
+
+export function formatFailureClass(value: string | null | undefined): string {
+  const key = String(value ?? '').trim();
+  if (!key) return '—';
+  const mapped = FAILURE_CLASS_LABELS[key];
+  if (mapped) return mapped;
+  return key
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (char) => char.toUpperCase());
+}
+
 const API_ERROR_MESSAGES: Record<string, string> = {
   internal_error: "The server couldn't complete the request — check the job detail logs.",
   not_implemented: "This action isn't wired up yet.",

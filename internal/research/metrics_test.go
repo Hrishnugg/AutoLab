@@ -26,6 +26,8 @@ func TestControlPlaneMetricsShape(t *testing.T) {
 		},
 		ExperimentCost24hCent: 300,
 		ExperimentCost7dCent:  2_500,
+		CriticReviseRate24h:   0.25,
+		CriticReviewCount24h:  4,
 	}
 
 	raw, err := json.Marshal(snapshot)
@@ -48,6 +50,8 @@ func TestControlPlaneMetricsShape(t *testing.T) {
 		`"count"`,
 		`"experiment_cost_cents_last_24h"`,
 		`"experiment_cost_cents_last_7d"`,
+		`"critic_revise_rate_24h"`,
+		`"critic_review_count_24h"`,
 	} {
 		if !strings.Contains(s, key) {
 			t.Errorf("metrics JSON missing %s: %s", key, s)

@@ -408,6 +408,7 @@ func (s *Session) Kill(ctx context.Context, reason string) error {
 
 	sessionStatus := engineerSessionStatus(reason)
 	workflowStatus := workflowRunStatusForSession(sessionStatus)
+	failureClass, failureStage, retryable, recommendedAction := engineerSessionFailureMetadata(reason, sessionStatus)
 	var firstErr error
 
 	if s.client != nil && s.OpenCodeSessionID != "" && shouldAbortOpenCodeSession(reason) {
@@ -426,10 +427,13 @@ func (s *Session) Kill(ctx context.Context, reason string) error {
 			}
 			if iteration.WorkflowRunID != nil && strings.TrimSpace(*iteration.WorkflowRunID) != "" {
 				if completeErr := s.store.CompleteWorkflowRun(ctx, research.CompleteWorkflowRunParams{
-					ID:           strings.TrimSpace(*iteration.WorkflowRunID),
-					Status:       workflowStatus,
-					Error:        reason,
-					FailureStage: "engineer_iteration",
+					ID:                        strings.TrimSpace(*iteration.WorkflowRunID),
+					Status:                    workflowStatus,
+					Error:                     reason,
+					FailureClass:              failureClass,
+					FailureStage:              failureStage,
+					Retryable:                 retryable,
+					RecommendedOperatorAction: recommendedAction,
 				}); completeErr != nil && firstErr == nil {
 					firstErr = completeErr
 				}
@@ -441,10 +445,13 @@ func (s *Session) Kill(ctx context.Context, reason string) error {
 
 	if s.sessionWorkflowRunID != "" {
 		if err := s.store.CompleteWorkflowRun(ctx, research.CompleteWorkflowRunParams{
-			ID:           s.sessionWorkflowRunID,
-			Status:       workflowStatus,
-			Error:        reason,
-			FailureStage: "engineer_session",
+			ID:                        s.sessionWorkflowRunID,
+			Status:                    workflowStatus,
+			Error:                     reason,
+			FailureClass:              failureClass,
+			FailureStage:              failureStage,
+			Retryable:                 retryable,
+			RecommendedOperatorAction: recommendedAction,
 		}); err != nil && firstErr == nil {
 			firstErr = err
 		}
@@ -487,10 +494,7 @@ func engineerAuthoringRunSyncParams(experimentID, runID, reason, sessionStatus s
 	if status == "succeeded" {
 		failureSummary = ""
 	} else {
-		failureClass = "engineer_session"
-		failureStage = "engineer_authoring"
-		retryable = true
-		recommendedAction = "inspect_engineer_session"
+		failureClass, failureStage, retryable, recommendedAction = engineerSessionFailureMetadata(reason, sessionStatus)
 	}
 	metadata, _ := json.Marshal(map[string]any{
 		"engineer_session_terminal_reason": strings.TrimSpace(reason),
@@ -509,6 +513,33 @@ func engineerAuthoringRunSyncParams(experimentID, runID, reason, sessionStatus s
 		RecommendedOperatorAction: recommendedAction,
 		ProviderMetadataJSON:      metadata,
 		FinishedAt:                &now,
+	}
+}
+
+func engineerSessionFailureMetadata(reason, sessionStatus string) (string, string, bool, string) {
+	sessionStatus = strings.ToLower(strings.TrimSpace(sessionStatus))
+	if sessionStatus == "completed" {
+		return "", "", false, ""
+	}
+	reason = strings.ToLower(strings.TrimSpace(reason))
+
+	switch {
+	case strings.HasPrefix(reason, "budget_iteration_cap"):
+		return "engineer_iteration_cap", "engineer_authoring", true, "review_iterations"
+	case strings.HasPrefix(reason, "budget_total_turns"), strings.HasPrefix(reason, "budget_total_cost_cents"):
+		return "engineer_budget_exceeded", "engineer_authoring", false, "raise_budget_or_review"
+	case strings.HasPrefix(reason, "budget_disk_hard_quota"):
+		return "engineer_disk_exhausted", "engineer_authoring", true, "clear_workspaces_or_raise_quota"
+	case strings.HasPrefix(reason, "timeout:wall_clock"), strings.HasPrefix(reason, "timeout"):
+		return "engineer_timeout", "engineer_authoring", true, "rerun_or_extend_timeout"
+	case strings.HasPrefix(reason, "blocked:critic_block"):
+		return "critic_block", "critic", false, "human_review"
+	case strings.HasPrefix(reason, "architect_revision:"):
+		return "architect_escalation", "critic", false, "architect_revises_proposal"
+	case strings.HasPrefix(reason, "killed:operator_request"):
+		return "operator_cancelled", "engineer_authoring", true, "rerun_after_review"
+	default:
+		return "engineer_session", "engineer_authoring", true, "inspect_engineer_session"
 	}
 }
 

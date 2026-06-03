@@ -20,6 +20,8 @@ export const ControlPlaneMetricsSchema = z.object({
   llm_latency_by_provider: z.record(z.string(), LLMLatencyStatsSchema),
   experiment_cost_cents_last_24h: z.number(),
   experiment_cost_cents_last_7d: z.number(),
+  critic_revise_rate_24h: z.number(),
+  critic_review_count_24h: z.number(),
 });
 
 export type LLMLatencyStats = z.infer<typeof LLMLatencyStatsSchema>;

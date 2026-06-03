@@ -39,6 +39,109 @@ func TestEstimateBudgetCents(t *testing.T) {
 	}
 }
 
+func TestClassifyExperimentFailureEngineerV2Reasons(t *testing.T) {
+	tests := []struct {
+		name          string
+		status        string
+		summary       string
+		wantClass     string
+		wantStage     string
+		wantRetryable bool
+		wantAction    string
+	}{
+		{
+			name:          "provider run expired",
+			status:        "failed",
+			summary:       "provider_run_expired",
+			wantClass:     "provider_run_expired",
+			wantStage:     "sync",
+			wantRetryable: true,
+			wantAction:    "rerun_or_verify",
+		},
+		{
+			name:          "iteration cap",
+			status:        "failed",
+			summary:       "budget_iteration_cap",
+			wantClass:     "engineer_iteration_cap",
+			wantStage:     "engineer_authoring",
+			wantRetryable: true,
+			wantAction:    "review_iterations",
+		},
+		{
+			name:          "turn budget",
+			status:        "failed",
+			summary:       "budget_total_turns",
+			wantClass:     "engineer_budget_exceeded",
+			wantStage:     "engineer_authoring",
+			wantRetryable: false,
+			wantAction:    "raise_budget_or_review",
+		},
+		{
+			name:          "cost budget",
+			status:        "failed",
+			summary:       "budget_total_cost_cents",
+			wantClass:     "engineer_budget_exceeded",
+			wantStage:     "engineer_authoring",
+			wantRetryable: false,
+			wantAction:    "raise_budget_or_review",
+		},
+		{
+			name:          "disk quota",
+			status:        "failed",
+			summary:       "budget_disk_hard_quota",
+			wantClass:     "engineer_disk_exhausted",
+			wantStage:     "engineer_authoring",
+			wantRetryable: true,
+			wantAction:    "clear_workspaces_or_raise_quota",
+		},
+		{
+			name:          "wall clock",
+			status:        "timed_out",
+			summary:       "timeout:wall_clock",
+			wantClass:     "engineer_timeout",
+			wantStage:     "engineer_authoring",
+			wantRetryable: true,
+			wantAction:    "rerun_or_extend_timeout",
+		},
+		{
+			name:          "critic block",
+			status:        "failed",
+			summary:       "blocked:critic_block",
+			wantClass:     "critic_block",
+			wantStage:     "critic",
+			wantRetryable: false,
+			wantAction:    "human_review",
+		},
+		{
+			name:          "architect escalation",
+			status:        "failed",
+			summary:       "architect_revision:critic_escalated",
+			wantClass:     "architect_escalation",
+			wantStage:     "critic",
+			wantRetryable: false,
+			wantAction:    "architect_revises_proposal",
+		},
+		{
+			name:          "legacy operator cancel",
+			status:        "cancelled",
+			summary:       "Run cancelled by operator.",
+			wantClass:     "operator_cancelled",
+			wantStage:     "execution",
+			wantRetryable: true,
+			wantAction:    "rerun_after_review",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotClass, gotStage, gotRetryable, gotAction := classifyExperimentFailure(tt.status, tt.summary)
+			if gotClass != tt.wantClass || gotStage != tt.wantStage || gotRetryable != tt.wantRetryable || gotAction != tt.wantAction {
+				t.Fatalf("unexpected classification: class=%q stage=%q retryable=%v action=%q", gotClass, gotStage, gotRetryable, gotAction)
+			}
+		})
+	}
+}
+
 func TestValidateRunSpecChoosesLocalForSmallRun(t *testing.T) {
 	config, capability := testLocalValidationConfig([]string{"T4_or_equivalent"})
 	result, err := validateRunSpec(RunSpec{
