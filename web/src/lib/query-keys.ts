@@ -9,6 +9,8 @@ export const queryKeys = {
   },
   engineerSessions: {
     all: ['engineer-sessions'] as const,
+    list: (filters: { status?: string; limit?: number }) => ['engineer-sessions', 'list', filters] as const,
+    detail: (sessionId: string) => ['engineer-sessions', 'detail', sessionId] as const,
     forExperiment: (experimentId: string) => ['engineer-sessions', 'for-experiment', experimentId] as const,
     iterations: (sessionId: string) => ['engineer-sessions', sessionId, 'iterations'] as const,
   },

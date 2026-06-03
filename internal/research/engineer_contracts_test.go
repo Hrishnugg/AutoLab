@@ -96,6 +96,119 @@ func TestEngineerSessionLifecycle(t *testing.T) {
 	}
 }
 
+func TestEngineerSessionOperatorSummaries(t *testing.T) {
+	ctx := context.Background()
+	db := testdb.New(t)
+	experiment := testdb.SeedExperiment(t, ctx, db.Store)
+	if err := db.Store.SetExperimentWorkspace(ctx, experiment.ID, "/tmp/autolab/thread/experiment", "/tmp/autolab/thread/experiment"); err != nil {
+		t.Fatalf("set experiment workspace: %v", err)
+	}
+
+	session, err := db.Store.CreateEngineerSession(ctx, research.CreateEngineerSessionParams{
+		ExperimentID:    experiment.ID,
+		OpencodeVersion: "v1.4.11",
+		Status:          "running",
+	})
+	if err != nil {
+		t.Fatalf("create engineer session: %v", err)
+	}
+	if _, err := db.Store.CreateEngineerIteration(ctx, research.CreateEngineerIterationParams{
+		SessionID:       session.ID,
+		IterationNumber: 1,
+		Status:          "reviewed",
+		Mode:            "plan",
+		CriticVerdict:   "revise",
+	}); err != nil {
+		t.Fatalf("create iteration 1: %v", err)
+	}
+	iteration, err := db.Store.CreateEngineerIteration(ctx, research.CreateEngineerIterationParams{
+		SessionID:       session.ID,
+		IterationNumber: 2,
+		Status:          "ready_for_review",
+		Mode:            "build",
+		CriticVerdict:   "launch_full",
+	})
+	if err != nil {
+		t.Fatalf("create iteration 2: %v", err)
+	}
+
+	summaries, err := db.Store.ListEngineerSessionSummaries(ctx, research.ListEngineerSessionSummariesParams{
+		Status: "running",
+		Limit:  200,
+	})
+	if err != nil {
+		t.Fatalf("list engineer session summaries: %v", err)
+	}
+	if len(summaries) != 1 {
+		t.Fatalf("expected 1 running summary, got %d", len(summaries))
+	}
+	got := summaries[0]
+	if got.ID != session.ID || got.ExperimentName != experiment.Name || got.ExperimentStatus != experiment.Status {
+		t.Fatalf("unexpected summary identity: %+v", got)
+	}
+	if got.WorkspacePath == nil || *got.WorkspacePath != "/tmp/autolab/thread/experiment" {
+		t.Fatalf("expected workspace path in summary, got %+v", got.WorkspacePath)
+	}
+	if got.LatestIterationID == nil || *got.LatestIterationID != iteration.ID {
+		t.Fatalf("expected latest iteration id %s, got %+v", iteration.ID, got.LatestIterationID)
+	}
+	if got.LatestIterationNumber == nil || *got.LatestIterationNumber != 2 || got.LatestIterationStatus == nil || *got.LatestIterationStatus != "ready_for_review" {
+		t.Fatalf("unexpected latest iteration fields: %+v", got)
+	}
+	if got.LatestCriticVerdict == nil || *got.LatestCriticVerdict != "launch_full" {
+		t.Fatalf("expected latest critic verdict, got %+v", got.LatestCriticVerdict)
+	}
+
+	detail, ok, err := db.Store.GetEngineerSessionSummary(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("get engineer session summary: %v", err)
+	}
+	if !ok || detail.ID != session.ID || detail.LatestIterationNumber == nil || *detail.LatestIterationNumber != 2 {
+		t.Fatalf("unexpected detail summary: %+v ok=%v", detail, ok)
+	}
+}
+
+func TestEngineerSessionOperatorSummariesFilter(t *testing.T) {
+	ctx := context.Background()
+	db := testdb.New(t)
+	runningExperiment := testdb.SeedExperiment(t, ctx, db.Store)
+	completedExperiment := testdb.SeedExperiment(t, ctx, db.Store)
+
+	if _, err := db.Store.CreateEngineerSession(ctx, research.CreateEngineerSessionParams{
+		ExperimentID:    runningExperiment.ID,
+		OpencodeVersion: "v1.4.11",
+		Status:          "running",
+	}); err != nil {
+		t.Fatalf("create running session: %v", err)
+	}
+	completed, err := db.Store.CreateEngineerSession(ctx, research.CreateEngineerSessionParams{
+		ExperimentID:    completedExperiment.ID,
+		OpencodeVersion: "v1.4.11",
+		Status:          "completed",
+	})
+	if err != nil {
+		t.Fatalf("create completed session: %v", err)
+	}
+
+	summaries, err := db.Store.ListEngineerSessionSummaries(ctx, research.ListEngineerSessionSummariesParams{
+		Status: "completed",
+	})
+	if err != nil {
+		t.Fatalf("list completed summaries: %v", err)
+	}
+	if len(summaries) != 1 || summaries[0].ID != completed.ID {
+		t.Fatalf("expected only completed session, got %+v", summaries)
+	}
+
+	_, ok, err := db.Store.GetEngineerSessionSummary(ctx, "00000000-0000-0000-0000-000000000000")
+	if err != nil {
+		t.Fatalf("get missing summary: %v", err)
+	}
+	if ok {
+		t.Fatal("expected missing summary to return ok=false")
+	}
+}
+
 func TestEngineerIterationLifecycle(t *testing.T) {
 	ctx := context.Background()
 	db := testdb.New(t)

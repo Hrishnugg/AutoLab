@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   CriticReviewsEnvelopeSchema,
   EngineerIterationsEnvelopeSchema,
+  EngineerSessionDetailEnvelopeSchema,
   EngineerSessionEnvelopeSchema,
+  EngineerSessionsEnvelopeSchema,
   EngineerToolCallsEnvelopeSchema,
 } from './engineer';
 
@@ -34,6 +36,36 @@ describe('engineer schemas', () => {
     });
     expect(parsed.session?.workspace_path).toBe('/tmp/autolab/thread/experiment');
     expect(parsed.session?.terminal_reason).toBe('');
+  });
+
+  it('parses engineer session list and detail envelopes', () => {
+    const session = {
+      id: 's1',
+      experiment_id: 'e1',
+      experiment_name: 'attention-routing-v2',
+      experiment_status: 'running',
+      opencode_version: 'v1.4.11',
+      opencode_session_id: 'oc1',
+      status: 'running',
+      iteration_count: 3,
+      total_tokens_in: 32000,
+      total_tokens_out: 16000,
+      total_cost_cents: 142,
+      disk_bytes_peak: 4096,
+      metadata: { created_by: 'test' },
+      workspace_path: '/tmp/autolab/thread/experiment',
+      workspace_git_root: '/tmp/autolab/thread/experiment',
+      latest_iteration_id: 'it3',
+      latest_iteration_number: 3,
+      latest_iteration_status: 'ready_for_review',
+      latest_critic_verdict: 'launch_full',
+      started_at: '2026-04-29T00:00:00Z',
+      created_at: '2026-04-29T00:00:00Z',
+      updated_at: '2026-04-29T00:00:00Z',
+    };
+
+    expect(EngineerSessionsEnvelopeSchema.parse({ sessions: [session] }).sessions[0].latest_iteration_number).toBe(3);
+    expect(EngineerSessionDetailEnvelopeSchema.parse({ session }).session.experiment_name).toBe('attention-routing-v2');
   });
 
   it('parses iterations, critic reviews, and tool calls', () => {

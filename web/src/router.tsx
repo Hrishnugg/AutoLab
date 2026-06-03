@@ -13,6 +13,8 @@ import { AuditPage } from '@/routes/audit/index';
 import { ResearchPage } from '@/routes/research/index';
 import { ExperimentsPage } from '@/routes/experiments/index';
 import { ExperimentDetailPage } from '@/routes/experiments/$experimentId';
+import { EngineerSessionsPage } from '@/routes/engineer-sessions/index';
+import { EngineerSessionDetailPage } from '@/routes/engineer-sessions/$sessionId';
 import { MemorySearchPage } from '@/routes/memory/index';
 import { LLMObservabilityPage } from '@/routes/llm/index';
 import { ManifestExplorerPage } from '@/routes/manifests/index';
@@ -104,6 +106,18 @@ const experimentDetailRoute = createRoute({
   component: ExperimentDetailPage,
 });
 
+const engineerSessionsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/engineer-sessions',
+  component: EngineerSessionsPage,
+});
+
+const engineerSessionDetailRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/engineer-sessions/$sessionId',
+  component: EngineerSessionDetailPage,
+});
+
 const memoryRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/memory',
@@ -181,6 +195,8 @@ const routeTree = rootRoute.addChildren([
   researchRoute,
   experimentsRoute,
   experimentDetailRoute,
+  engineerSessionsRoute,
+  engineerSessionDetailRoute,
   memoryRoute,
   llmRoute,
   manifestsRoute,

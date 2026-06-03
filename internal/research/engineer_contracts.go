@@ -2,6 +2,7 @@ package research
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -27,6 +28,23 @@ type EngineerSession struct {
 	EndedAt           *time.Time      `json:"ended_at,omitempty"`
 	CreatedAt         time.Time       `json:"created_at"`
 	UpdatedAt         time.Time       `json:"updated_at"`
+}
+
+type EngineerSessionOperatorSummary struct {
+	EngineerSession
+	ExperimentName        string  `json:"experiment_name"`
+	ExperimentStatus      string  `json:"experiment_status"`
+	WorkspacePath         *string `json:"workspace_path,omitempty"`
+	WorkspaceGitRoot      *string `json:"workspace_git_root,omitempty"`
+	LatestIterationID     *string `json:"latest_iteration_id,omitempty"`
+	LatestIterationNumber *int    `json:"latest_iteration_number,omitempty"`
+	LatestIterationStatus *string `json:"latest_iteration_status,omitempty"`
+	LatestCriticVerdict   *string `json:"latest_critic_verdict,omitempty"`
+}
+
+type ListEngineerSessionSummariesParams struct {
+	Status string
+	Limit  int
 }
 
 type CreateEngineerSessionParams struct {
@@ -129,6 +147,16 @@ func defaultEngineerSessionStatus(value string) string {
 	default:
 		return trimmed
 	}
+}
+
+func normalizeEngineerSessionListLimit(limit int) int {
+	if limit <= 0 {
+		return 50
+	}
+	if limit > 100 {
+		return 100
+	}
+	return limit
 }
 
 func defaultEngineerIterationStatus(value string) string {
@@ -397,6 +425,156 @@ func (s *Store) ListEngineerSessions(ctx context.Context, limit int) ([]Engineer
 	}
 
 	return out, nil
+}
+
+type engineerSessionSummaryScanner interface {
+	Scan(dest ...any) error
+}
+
+const engineerSessionSummarySelectSQL = `
+	SELECT
+		es.id::text,
+		es.experiment_id::text,
+		es.opencode_version,
+		es.opencode_session_id,
+		es.status,
+		es.terminal_reason,
+		es.iteration_count,
+		es.total_tokens_in,
+		es.total_tokens_out,
+		es.total_cost_cents,
+		es.disk_bytes_peak,
+		es.metadata,
+		es.started_at,
+		es.ended_at,
+		es.created_at,
+		es.updated_at,
+		e.name,
+		e.status,
+		e.workspace_path,
+		e.workspace_git_root,
+		latest.id::text,
+		latest.iteration_number,
+		latest.status,
+		NULLIF(latest.critic_verdict, '')
+	FROM engineer_sessions es
+	JOIN experiments e ON e.id = es.experiment_id
+	LEFT JOIN LATERAL (
+		SELECT
+			id,
+			iteration_number,
+			status,
+			critic_verdict
+		FROM engineer_iterations
+		WHERE session_id = es.id
+		ORDER BY iteration_number DESC, created_at DESC
+		LIMIT 1
+	) latest ON TRUE
+`
+
+func scanEngineerSessionOperatorSummary(row engineerSessionSummaryScanner) (EngineerSessionOperatorSummary, error) {
+	var summary EngineerSessionOperatorSummary
+	var latestIterationID sql.NullString
+	var latestIterationNumber sql.NullInt64
+	var latestIterationStatus sql.NullString
+	var latestCriticVerdict sql.NullString
+
+	if err := row.Scan(
+		&summary.ID,
+		&summary.ExperimentID,
+		&summary.OpencodeVersion,
+		&summary.OpencodeSessionID,
+		&summary.Status,
+		&summary.TerminalReason,
+		&summary.IterationCount,
+		&summary.TotalTokensIn,
+		&summary.TotalTokensOut,
+		&summary.TotalCostCents,
+		&summary.DiskBytesPeak,
+		&summary.MetadataJSON,
+		&summary.StartedAt,
+		&summary.EndedAt,
+		&summary.CreatedAt,
+		&summary.UpdatedAt,
+		&summary.ExperimentName,
+		&summary.ExperimentStatus,
+		&summary.WorkspacePath,
+		&summary.WorkspaceGitRoot,
+		&latestIterationID,
+		&latestIterationNumber,
+		&latestIterationStatus,
+		&latestCriticVerdict,
+	); err != nil {
+		return EngineerSessionOperatorSummary{}, err
+	}
+
+	if latestIterationID.Valid {
+		value := latestIterationID.String
+		summary.LatestIterationID = &value
+	}
+	if latestIterationNumber.Valid {
+		value := int(latestIterationNumber.Int64)
+		summary.LatestIterationNumber = &value
+	}
+	if latestIterationStatus.Valid {
+		value := latestIterationStatus.String
+		summary.LatestIterationStatus = &value
+	}
+	if latestCriticVerdict.Valid {
+		value := latestCriticVerdict.String
+		summary.LatestCriticVerdict = &value
+	}
+
+	return summary, nil
+}
+
+func (s *Store) ListEngineerSessionSummaries(ctx context.Context, params ListEngineerSessionSummariesParams) ([]EngineerSessionOperatorSummary, error) {
+	if s.db == nil {
+		return nil, fmt.Errorf("database not configured")
+	}
+
+	status := strings.TrimSpace(params.Status)
+	rows, err := s.db.Query(ctx, engineerSessionSummarySelectSQL+`
+		WHERE ($1 = '' OR es.status = $1)
+		ORDER BY es.created_at DESC
+		LIMIT $2
+	`, status, normalizeEngineerSessionListLimit(params.Limit))
+	if err != nil {
+		return nil, fmt.Errorf("list engineer session summaries: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]EngineerSessionOperatorSummary, 0)
+	for rows.Next() {
+		summary, err := scanEngineerSessionOperatorSummary(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan engineer session summary: %w", err)
+		}
+		out = append(out, summary)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate engineer session summaries: %w", err)
+	}
+
+	return out, nil
+}
+
+func (s *Store) GetEngineerSessionSummary(ctx context.Context, sessionID string) (EngineerSessionOperatorSummary, bool, error) {
+	if s.db == nil {
+		return EngineerSessionOperatorSummary{}, false, fmt.Errorf("database not configured")
+	}
+
+	summary, err := scanEngineerSessionOperatorSummary(s.db.QueryRow(ctx, engineerSessionSummarySelectSQL+`
+		WHERE es.id = $1::uuid
+	`, sessionID))
+	if err != nil {
+		if err == pgx.ErrNoRows {
+			return EngineerSessionOperatorSummary{}, false, nil
+		}
+		return EngineerSessionOperatorSummary{}, false, fmt.Errorf("get engineer session summary: %w", err)
+	}
+
+	return summary, true, nil
 }
 
 func (s *Store) SetEngineerSessionOpenCodeSessionID(ctx context.Context, sessionID, opencodeSessionID string) error {

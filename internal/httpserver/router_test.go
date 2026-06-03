@@ -30,6 +30,8 @@ func TestNewRouterRegistersEngineerReadRoutes(t *testing.T) {
 		name string
 		path string
 	}{
+		{name: "sessions index", path: "/api/v1/engineer-sessions"},
+		{name: "session detail", path: "/api/v1/engineer-sessions/00000000-0000-0000-0000-000000000002"},
 		{name: "session by experiment", path: "/api/v1/experiments/00000000-0000-0000-0000-000000000001/engineer-session"},
 		{name: "iterations by session", path: "/api/v1/engineer-sessions/00000000-0000-0000-0000-000000000002/iterations"},
 		{name: "tool calls by iteration", path: "/api/v1/engineer-iterations/00000000-0000-0000-0000-000000000003/tool-calls"},

@@ -69,6 +69,161 @@ func TestGetEngineerSessionForExperimentRequiresDatabase(t *testing.T) {
 	}
 }
 
+func TestListEngineerSessionsRequiresDatabase(t *testing.T) {
+	handler := NewHandler(
+		testLogger(),
+		nil,
+		nil, nil, nil, nil, nil, research.NewStore(nil),
+		nil, nil, nil, nil,
+		nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil,
+		nil,
+	)
+
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/engineer-sessions", nil)
+	recorder := httptest.NewRecorder()
+
+	handler.ListEngineerSessions(recorder, request)
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected status 503, got %d", recorder.Code)
+	}
+}
+
+func TestGetEngineerSessionRequiresDatabase(t *testing.T) {
+	handler := NewHandler(
+		testLogger(),
+		nil,
+		nil, nil, nil, nil, nil, research.NewStore(nil),
+		nil, nil, nil, nil,
+		nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil,
+		nil,
+	)
+
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/engineer-sessions/session-1", nil)
+	request = request.WithContext(context.WithValue(request.Context(), chi.RouteCtxKey, routeContext("sessionId", "session-1")))
+	recorder := httptest.NewRecorder()
+
+	handler.GetEngineerSession(recorder, request)
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected status 503, got %d", recorder.Code)
+	}
+}
+
+func TestParseEngineerSessionsLimitDefaultsAndCaps(t *testing.T) {
+	tests := []struct {
+		target string
+		want   int
+	}{
+		{target: "/api/v1/engineer-sessions", want: 50},
+		{target: "/api/v1/engineer-sessions?limit=-1", want: 50},
+		{target: "/api/v1/engineer-sessions?limit=bad", want: 50},
+		{target: "/api/v1/engineer-sessions?limit=12", want: 12},
+		{target: "/api/v1/engineer-sessions?limit=500", want: 100},
+	}
+	for _, tt := range tests {
+		request := httptest.NewRequest(http.MethodGet, tt.target, nil)
+		if got := parseEngineerSessionsLimit(request); got != tt.want {
+			t.Fatalf("parseEngineerSessionsLimit(%q) = %d, want %d", tt.target, got, tt.want)
+		}
+	}
+}
+
+func TestListEngineerSessionsReturnsFilteredEnvelope(t *testing.T) {
+	ctx := context.Background()
+	db := testdb.New(t)
+	runningExperiment := testdb.SeedExperiment(t, ctx, db.Store)
+	completedExperiment := testdb.SeedExperiment(t, ctx, db.Store)
+	if err := db.Store.SetExperimentWorkspace(ctx, completedExperiment.ID, "/tmp/autolab/completed", "/tmp/autolab/completed"); err != nil {
+		t.Fatalf("set completed workspace: %v", err)
+	}
+	if _, err := db.Store.CreateEngineerSession(ctx, research.CreateEngineerSessionParams{
+		ExperimentID:    runningExperiment.ID,
+		OpencodeVersion: "v1.4.11",
+		Status:          "running",
+	}); err != nil {
+		t.Fatalf("create running session: %v", err)
+	}
+	completed, err := db.Store.CreateEngineerSession(ctx, research.CreateEngineerSessionParams{
+		ExperimentID:    completedExperiment.ID,
+		OpencodeVersion: "v1.4.11",
+		Status:          "completed",
+	})
+	if err != nil {
+		t.Fatalf("create completed session: %v", err)
+	}
+	if _, err := db.Store.CreateEngineerIteration(ctx, research.CreateEngineerIterationParams{
+		SessionID:       completed.ID,
+		IterationNumber: 3,
+		Status:          "reviewed",
+		Mode:            "build",
+		CriticVerdict:   "launch_full",
+	}); err != nil {
+		t.Fatalf("create completed iteration: %v", err)
+	}
+	handler := newEngineerTestHandler(db)
+
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/engineer-sessions?status=completed&limit=500", nil)
+	recorder := httptest.NewRecorder()
+
+	handler.ListEngineerSessions(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d", recorder.Code)
+	}
+	var envelope struct {
+		Sessions []research.EngineerSessionOperatorSummary `json:"sessions"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(envelope.Sessions) != 1 || envelope.Sessions[0].ID != completed.ID {
+		t.Fatalf("unexpected sessions envelope: %+v", envelope.Sessions)
+	}
+	if envelope.Sessions[0].WorkspacePath == nil || *envelope.Sessions[0].WorkspacePath != "/tmp/autolab/completed" {
+		t.Fatalf("expected workspace path in list envelope, got %+v", envelope.Sessions[0].WorkspacePath)
+	}
+	if envelope.Sessions[0].LatestCriticVerdict == nil || *envelope.Sessions[0].LatestCriticVerdict != "launch_full" {
+		t.Fatalf("expected latest verdict in list envelope, got %+v", envelope.Sessions[0].LatestCriticVerdict)
+	}
+}
+
+func TestGetEngineerSessionReturnsDetailOr404(t *testing.T) {
+	ctx := context.Background()
+	db := testdb.New(t)
+	experiment := testdb.SeedExperiment(t, ctx, db.Store)
+	session, err := db.Store.CreateEngineerSession(ctx, research.CreateEngineerSessionParams{
+		ExperimentID:    experiment.ID,
+		OpencodeVersion: "v1.4.11",
+		Status:          "running",
+	})
+	if err != nil {
+		t.Fatalf("create engineer session: %v", err)
+	}
+	handler := newEngineerTestHandler(db)
+
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/engineer-sessions/"+session.ID, nil)
+	request = request.WithContext(context.WithValue(request.Context(), chi.RouteCtxKey, routeContext("sessionId", session.ID)))
+	recorder := httptest.NewRecorder()
+
+	handler.GetEngineerSession(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d", recorder.Code)
+	}
+	if body := recorder.Body.String(); !strings.Contains(body, session.ID) || !strings.Contains(body, `"experiment_name":"Seed Experiment"`) {
+		t.Fatalf("unexpected detail body %q", body)
+	}
+
+	missing := "00000000-0000-0000-0000-000000000000"
+	request = httptest.NewRequest(http.MethodGet, "/api/v1/engineer-sessions/"+missing, nil)
+	request = request.WithContext(context.WithValue(request.Context(), chi.RouteCtxKey, routeContext("sessionId", missing)))
+	recorder = httptest.NewRecorder()
+
+	handler.GetEngineerSession(recorder, request)
+	if recorder.Code != http.StatusNotFound {
+		t.Fatalf("expected status 404, got %d", recorder.Code)
+	}
+}
+
 func TestGetEngineerSessionForExperimentReturnsNullWhenAbsent(t *testing.T) {
 	ctx := context.Background()
 	db := testdb.New(t)

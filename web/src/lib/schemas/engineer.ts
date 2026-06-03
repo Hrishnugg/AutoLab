@@ -27,6 +27,23 @@ export const EngineerSessionEnvelopeSchema = z.object({
   session: EngineerSessionSchema.nullable(),
 });
 
+export const EngineerSessionSummarySchema = EngineerSessionSchema.extend({
+  experiment_name: z.string(),
+  experiment_status: z.string(),
+  latest_iteration_id: z.string().nullable().optional(),
+  latest_iteration_number: z.number().nullable().optional(),
+  latest_iteration_status: z.string().nullable().optional(),
+  latest_critic_verdict: z.string().nullable().optional(),
+});
+
+export const EngineerSessionsEnvelopeSchema = z.object({
+  sessions: z.array(EngineerSessionSummarySchema),
+});
+
+export const EngineerSessionDetailEnvelopeSchema = z.object({
+  session: EngineerSessionSummarySchema,
+});
+
 export const EngineerIterationSchema = z.object({
   id: z.string(),
   session_id: z.string(),
@@ -103,6 +120,7 @@ export const EngineerToolCallsEnvelopeSchema = z.object({
 });
 
 export type EngineerSession = z.infer<typeof EngineerSessionSchema>;
+export type EngineerSessionSummary = z.infer<typeof EngineerSessionSummarySchema>;
 export type EngineerIteration = z.infer<typeof EngineerIterationSchema>;
 export type CriticReview = z.infer<typeof CriticReviewSchema>;
 export type CriticIssue = z.infer<typeof CriticIssueSchema>;
