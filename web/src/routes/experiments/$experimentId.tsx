@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { fetchApi, fetchApiParsed, postApi } from '@/lib/api-client';
 import { LiveBadge } from '@/components/ui/live-badge';
+import { EngineerSessionPanel } from '@/components/panels/engineer-session-panel';
 import { formatApiError, truncateId } from '@/lib/format';
 import { useLiveSubscription } from '@/lib/live-updates';
 import { ExperimentDetailSchema } from '@/lib/schemas/experiments';
@@ -310,6 +311,8 @@ export function ExperimentDetailPage() {
               {costCaption}
             </p>
           </div>
+
+          <EngineerSessionPanel experimentId={experimentId} />
 
           <div className="glass-panel p-6">
             <h2 className="font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary mb-4">
