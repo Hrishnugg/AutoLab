@@ -10,6 +10,8 @@ import { defineConfig, devices } from '@playwright/test';
 //
 // Pass --ui to open the interactive runner.
 
+const useSystemChrome = process.env.PLAYWRIGHT_USE_SYSTEM_CHROME === '1';
+
 export default defineConfig({
   testDir: './e2e',
   fullyParallel: false,
@@ -26,6 +28,12 @@ export default defineConfig({
     video: 'retain-on-failure',
   },
   projects: [
-    { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
+    {
+      name: 'chromium',
+      use: {
+        ...devices['Desktop Chrome'],
+        ...(useSystemChrome ? { channel: 'chrome' } : {}),
+      },
+    },
   ],
 });
