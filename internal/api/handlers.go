@@ -38,36 +38,37 @@ import (
 type ReadyChecker func(context.Context) error
 
 type Handler struct {
-	logger           *slog.Logger
-	readyCheck       ReadyChecker
-	db               *pgxpool.Pool
-	arxivSync        ingest.ArxivSyncer
-	discoverySync    discoverysources.DefaultSyncer
-	discoveryMesh    discoverymesh.Planner
-	fullText         fulltext.Hydrator
-	research         *research.Store
-	scout            scout.Runner
-	architect        architect.Runner
-	reviewer         reviewer.Runner
-	council          council.Runner
-	strategic        strategic.Runner
-	engineerDispatch engineer.Dispatcher
-	engineerSync     engineer.Syncer
-	engineerRead     engineer.Reader
-	engineerControl  engineer.Controller
-	chronicler       chronicler.Runner
-	manifestRebuild  manifests.Rebuilder
-	memoryEmbed      memory.Embedder
-	memorySearch     memory.Searcher
-	tasteBacktest    taste.Backtester
-	tasteCompare     taste.Comparator
-	tasteConvergence taste.ConvergenceRunner
-	tasteInternal    taste.InternalConsistencyRunner
-	tasteOutcomes    taste.OutcomeBackfiller
-	jobs             *jobs.Manager
-	artifactStore    *storage.LocalStore
-	live             *live.Broker
-	overviewCache    *cache.SingleValue[research.ControlPlaneOverview]
+	logger                *slog.Logger
+	readyCheck            ReadyChecker
+	db                    *pgxpool.Pool
+	arxivSync             ingest.ArxivSyncer
+	discoverySync         discoverysources.DefaultSyncer
+	discoveryMesh         discoverymesh.Planner
+	fullText              fulltext.Hydrator
+	research              *research.Store
+	scout                 scout.Runner
+	architect             architect.Runner
+	reviewer              reviewer.Runner
+	council               council.Runner
+	strategic             strategic.Runner
+	engineerDispatch      engineer.Dispatcher
+	engineerSync          engineer.Syncer
+	engineerRead          engineer.Reader
+	engineerControl       engineer.Controller
+	chronicler            chronicler.Runner
+	manifestRebuild       manifests.Rebuilder
+	memoryEmbed           memory.Embedder
+	memorySearch          memory.Searcher
+	tasteBacktest         taste.Backtester
+	tasteCompare          taste.Comparator
+	tasteConvergence      taste.ConvergenceRunner
+	tasteInternal         taste.InternalConsistencyRunner
+	tasteOutcomes         taste.OutcomeBackfiller
+	jobs                  *jobs.Manager
+	artifactStore         *storage.LocalStore
+	live                  *live.Broker
+	overviewCache         *cache.SingleValue[research.ControlPlaneOverview]
+	criticReviseRateAlert float64
 }
 
 func NewHandler(
@@ -146,6 +147,11 @@ func (h *Handler) WithArtifactStore(store *storage.LocalStore) *Handler {
 
 func (h *Handler) WithLiveBroker(broker *live.Broker) *Handler {
 	h.live = broker
+	return h
+}
+
+func (h *Handler) WithCriticReviseRateAlert(threshold float64) *Handler {
+	h.criticReviseRateAlert = threshold
 	return h
 }
 

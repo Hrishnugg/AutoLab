@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Hrishnugg/AutoLab/internal/live"
+	"github.com/Hrishnugg/AutoLab/internal/research"
 )
 
 func (h *Handler) Index(w http.ResponseWriter, r *http.Request) {
@@ -150,8 +151,9 @@ func (h *Handler) LiveStats(w http.ResponseWriter, r *http.Request) {
 
 // AdminMetrics exposes a point-in-time operator diagnostic snapshot:
 // queue depth by workflow_kind, LLM token windows (1h/24h/7d), latency
-// percentiles per provider over the last 24h, and experiment cost windows
-// (24h/7d). No admin-token gate — diagnostic surface, mirrors LiveStats.
+// percentiles per provider over the last 24h, experiment cost windows
+// (24h/7d), and Critic revise-rate health. No admin-token gate: diagnostic
+// surface, mirrors LiveStats.
 func (h *Handler) AdminMetrics(w http.ResponseWriter, r *http.Request) {
 	if !h.requireDB(w) {
 		return
@@ -161,7 +163,22 @@ func (h *Handler) AdminMetrics(w http.ResponseWriter, r *http.Request) {
 		h.serverError(w, err)
 		return
 	}
+	h.logCriticReviseRateAlert(metrics)
 	writeJSON(w, http.StatusOK, metrics)
+}
+
+func (h *Handler) logCriticReviseRateAlert(metrics research.ControlPlaneMetrics) {
+	if h == nil || h.logger == nil || h.criticReviseRateAlert <= 0 || metrics.CriticReviewCount24h < 10 {
+		return
+	}
+	if metrics.CriticReviseRate24h >= h.criticReviseRateAlert {
+		return
+	}
+	h.logger.Warn("critic revise-rate below threshold",
+		"rate", metrics.CriticReviseRate24h,
+		"count", metrics.CriticReviewCount24h,
+		"threshold", h.criticReviseRateAlert,
+	)
 }
 
 func (h *Handler) Healthz(w http.ResponseWriter, r *http.Request) {

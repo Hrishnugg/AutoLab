@@ -1,6 +1,6 @@
 APP_NAME=lab
 
-.PHONY: run run-backend build fmt lint test ci tidy db-up db-down migrate migrate-audit seed setup-dev smoke-live-planning test-db-integration web-install web-dev web-build web-test web-lint web-e2e
+.PHONY: run run-backend build fmt lint test ci tidy db-up db-down migrate migrate-audit seed setup-dev smoke-live-planning smoke-engineer2 engineer2-workspaces-size engineer2-workspaces-clean test-db-integration web-install web-dev web-build web-test web-lint web-e2e
 
 run: run-backend
 
@@ -57,6 +57,25 @@ seed:
 
 smoke-live-planning:
 	python3 scripts/live_planning_smoke.py --base-url "$${AUTOLAB_BASE_URL:-http://localhost:8080}" $${SMOKE_ARGS}
+
+smoke-engineer2:
+	./scripts/smoke-engineer2.sh
+
+engineer2-workspaces-size:
+	@root="$${AUTOLAB_RESEARCH_ROOT:-$$HOME/research/autolab}"; \
+	if [ ! -d "$$root" ]; then \
+		echo "research root not found: $$root"; \
+		exit 0; \
+	fi; \
+	find "$$root" -mindepth 2 -maxdepth 2 -type d -exec du -sh {} + 2>/dev/null | sort -h || true
+
+engineer2-workspaces-clean:
+	@root="$${AUTOLAB_RESEARCH_ROOT:-$$HOME/research/autolab}"; \
+	if [ ! -d "$$root" ]; then \
+		echo "research root not found: $$root"; \
+		exit 0; \
+	fi; \
+	find "$$root" -type d -name '.venv' -mtime +30 -prune -exec rm -rf {} + || true
 
 test-db-integration:
 	AUTOLAB_RUN_DB_INTEGRATION=1 go test ./internal/integration -v $${TEST_ARGS}
