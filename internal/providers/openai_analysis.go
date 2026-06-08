@@ -297,6 +297,28 @@ func (p *OpenAIAnalysisProvider) ReviewProposal(ctx context.Context, req Proposa
 	}, nil
 }
 
+func (p *OpenAIAnalysisProvider) ReviewCritique(ctx context.Context, req CritiqueRequest) (CritiqueResult, error) {
+	var output critiqueRawOutput
+	maxOutputTokens := p.policy.ReviewerMaxOutputTokens
+	if maxOutputTokens <= 0 {
+		maxOutputTokens = 2048
+	}
+
+	call, err := p.runStructuredJSON(ctx, openAIAnalysisRequest{
+		Instructions:    criticPromptInstructions(),
+		UserText:        buildCritiqueInput(req),
+		SchemaName:      "critic_verdict",
+		Schema:          critiqueStructuredSchema(),
+		ReasoningEffort: p.policy.ReviewerReasoningEffort,
+		MaxOutputTokens: maxOutputTokens,
+	}, &output)
+	if err != nil {
+		return CritiqueResult{}, err
+	}
+
+	return critiqueResultFromOutput(output, call), nil
+}
+
 func (p *OpenAIAnalysisProvider) ComposeManifest(ctx context.Context, req ManifestComposeRequest) (ManifestComposition, error) {
 	var output struct {
 		Summary         string   `json:"summary"`

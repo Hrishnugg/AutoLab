@@ -115,6 +115,34 @@ func TestMockAnalysisProviderPlanDiscoveryAgenda(t *testing.T) {
 	}
 }
 
+func TestMockAnalysisProviderReviewCritique(t *testing.T) {
+	provider := NewMockAnalysisProvider()
+	provider.SetCriticVerdict("revise")
+
+	result, err := provider.ReviewCritique(context.Background(), CritiqueRequest{
+		ReviewStage:     "pre_launch",
+		ProposalTitle:   "Engineer v2",
+		Hypothesis:      "A persisted critic should catch iteration issues.",
+		SuccessCriteria: []byte(`{"human_readable":["ship a clean critic service"],"criteria":[]}`),
+		AGENTSMDBody:    "# AGENTS",
+		GitDiff:         "diff --git a/service.go b/service.go",
+		OutputsSummary:  "targeted tests pending",
+		WorkingContext:  "review the slice 3 backend contract",
+	})
+	if err != nil {
+		t.Fatalf("ReviewCritique returned error: %v", err)
+	}
+	if result.Verdict != "revise" {
+		t.Fatalf("expected revise verdict, got %q", result.Verdict)
+	}
+	if result.Summary == "" {
+		t.Fatal("expected summary")
+	}
+	if result.Call == nil {
+		t.Fatal("expected call metadata")
+	}
+}
+
 func TestBuildDiscoveryAgendaInputCompactsPromptContext(t *testing.T) {
 	longText := strings.Repeat("signal ", 80)
 	req := DiscoveryAgendaRequest{

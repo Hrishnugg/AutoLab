@@ -544,7 +544,7 @@ func Load() (Config, error) {
 	opencodeServerHost := envOrDefault("OPENCODE_SERVER_HOST", "127.0.0.1")
 	opencodeServerUsername := envOrDefault("OPENCODE_SERVER_USERNAME", "autolab")
 	opencodeServerPassword := strings.TrimSpace(os.Getenv("OPENCODE_SERVER_PASSWORD"))
-	engineerSessionsEnabled := parseBool("ENGINEER_SESSIONS_ENABLED", false)
+	engineerSessionsEnabled := parseBool("ENGINEER_SESSIONS_ENABLED", true)
 	engineerPlanProvider := envOrDefault("ENGINEER_PLAN_PROVIDER", "anthropic")
 	engineerPlanModel := envOrDefault("ENGINEER_PLAN_MODEL", "claude-haiku-4-5-20251001")
 	engineerBuildProvider := envOrDefault("ENGINEER_BUILD_PROVIDER", "anthropic")

@@ -43,6 +43,10 @@ func (p councilTestProvider) ReviewProposal(ctx context.Context, req providers.P
 	return p.reviewProposalFn(ctx, req)
 }
 
+func (p councilTestProvider) ReviewCritique(context.Context, providers.CritiqueRequest) (providers.CritiqueResult, error) {
+	return providers.CritiqueResult{}, nil
+}
+
 func (p councilTestProvider) ComposeManifest(context.Context, providers.ManifestComposeRequest) (providers.ManifestComposition, error) {
 	return providers.ManifestComposition{}, nil
 }

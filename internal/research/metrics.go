@@ -28,6 +28,8 @@ type ControlPlaneMetrics struct {
 	LLMLatencyByProvider  map[string]LLMLatencyStats `json:"llm_latency_by_provider"`
 	ExperimentCost24hCent int64                      `json:"experiment_cost_cents_last_24h"`
 	ExperimentCost7dCent  int64                      `json:"experiment_cost_cents_last_7d"`
+	CriticReviseRate24h   float64                    `json:"critic_revise_rate_24h"`
+	CriticReviewCount24h  int                        `json:"critic_review_count_24h"`
 }
 
 // GetControlPlaneMetrics aggregates four diagnostic windows with four
@@ -122,5 +124,33 @@ func (s *Store) GetControlPlaneMetrics(ctx context.Context) (ControlPlaneMetrics
 		return metrics, fmt.Errorf("experiment cost: %w", err)
 	}
 
+	rate, count, err := s.GetCriticReviseRate(ctx, time.Now().UTC().Add(-24*time.Hour))
+	if err != nil {
+		return metrics, fmt.Errorf("critic revise rate: %w", err)
+	}
+	metrics.CriticReviseRate24h = rate
+	metrics.CriticReviewCount24h = count
+
 	return metrics, nil
+}
+
+func (s *Store) GetCriticReviseRate(ctx context.Context, since time.Time) (float64, int, error) {
+	if s.db == nil {
+		return 0, 0, fmt.Errorf("database not configured")
+	}
+
+	var total, revises int
+	if err := s.db.QueryRow(ctx, `
+		SELECT
+			COUNT(*) FILTER (WHERE review_stage = 'pre_launch'),
+			COUNT(*) FILTER (WHERE review_stage = 'pre_launch' AND verdict = 'revise')
+		FROM critic_reviews
+		WHERE created_at >= $1
+	`, since).Scan(&total, &revises); err != nil {
+		return 0, 0, fmt.Errorf("query critic revise rate: %w", err)
+	}
+	if total == 0 {
+		return 0, 0, nil
+	}
+	return float64(revises) / float64(total), total, nil
 }

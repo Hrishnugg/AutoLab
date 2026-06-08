@@ -12,18 +12,32 @@ import (
 )
 
 type ChroniclerCandidate struct {
-	ExperimentID    string
-	ThreadID        string
-	ProposalID      string
-	ExperimentName  string
-	ProposalTitle   string
-	ProposalSummary string
-	Hypothesis      string
-	RunID           string
-	ProviderName    string
-	ProviderRunID   string
-	MetricsJSON     json.RawMessage
-	CostCents       int64
+	ExperimentID            string
+	ThreadID                string
+	ProposalID              string
+	ExperimentName          string
+	ProposalTitle           string
+	ProposalSummary         string
+	Hypothesis              string
+	RunID                   string
+	ParentRunID             *string
+	ProviderName            string
+	ProviderRunID           string
+	MetricsJSON             json.RawMessage
+	CostCents               int64
+	GitSHA                  *string
+	Iteration               *int
+	WorkspaceURI            string
+	ProviderMetadataJSON    json.RawMessage
+	RunConfigJSON           json.RawMessage
+	SourceRunKind           string
+	CriticReviewID          *string
+	CriticVerdict           string
+	CriticConfidence        *float64
+	CriticReviewedGitSHA    string
+	CriticFeedbackJSON      json.RawMessage
+	CriticFlaggedIssuesJSON json.RawMessage
+	EngineerSessionID       *string
 }
 
 type Report struct {
@@ -76,19 +90,79 @@ func (s *Store) ListChroniclerCandidates(ctx context.Context, limit int) ([]Chro
 			COALESCE(p.summary, '') AS proposal_summary,
 			COALESCE(p.hypothesis, '') AS hypothesis,
 			er.id::text,
+			CASE WHEN er.parent_run_id IS NULL THEN NULL ELSE er.parent_run_id::text END,
 			er.provider_name,
 			COALESCE(er.provider_run_id, ''),
 			er.metrics,
-			er.cost_cents
+			er.cost_cents,
+			CASE WHEN er.git_sha IS NULL THEN NULL ELSE er.git_sha END,
+			er.iteration,
+			er.workspace_uri,
+			er.provider_metadata,
+			er.config,
+			CASE
+				WHEN lower(COALESCE(er.provider_metadata->>'reviewed_workspace', 'false')) = 'true'
+					AND er.parent_run_id IS NOT NULL
+					AND er.iteration IS NOT NULL
+					THEN 'engineer2_reviewed_full_run'
+				ELSE 'provider_run'
+			END AS source_run_kind,
+			final_review.id,
+			COALESCE(final_review.verdict, ''),
+			final_review.confidence,
+			COALESCE(final_review.reviewed_git_sha, ''),
+			COALESCE(final_review.feedback_json, '{}'::jsonb),
+			COALESCE(final_review.flagged_issues, '[]'::jsonb),
+			final_review.engineer_session_id
 		FROM experiments e
 		JOIN LATERAL (
-			SELECT id, provider_name, provider_run_id, metrics, cost_cents
+			SELECT
+				id,
+				parent_run_id,
+				provider_name,
+				provider_run_id,
+				metrics,
+				cost_cents,
+				git_sha,
+				iteration,
+				workspace_uri,
+				provider_metadata,
+				config,
+				updated_at
 			FROM experiment_runs er
 			WHERE er.experiment_id = e.id
 			  AND er.status = 'succeeded'
-			ORDER BY er.updated_at DESC
+			  AND er.provider_name <> 'engineer2'
+			ORDER BY
+				CASE
+					WHEN lower(COALESCE(er.provider_metadata->>'reviewed_workspace', 'false')) = 'true'
+						AND er.parent_run_id IS NOT NULL
+						AND er.iteration IS NOT NULL
+						THEN 0
+					ELSE 1
+				END,
+				er.updated_at DESC
 			LIMIT 1
 		) er ON TRUE
+		LEFT JOIN LATERAL (
+			SELECT
+				cr.id::text AS id,
+				cr.verdict,
+				cr.confidence,
+				cr.reviewed_git_sha,
+				cr.feedback_json,
+				cr.flagged_issues,
+				ei.session_id::text AS engineer_session_id
+			FROM workflow_runs wr
+			JOIN critic_reviews cr ON cr.workflow_run_id = wr.id
+			JOIN engineer_iterations ei ON ei.id = cr.iteration_id
+			WHERE wr.workflow_kind = 'critic_review'
+			  AND wr.target_kind = 'experiment_run'
+			  AND wr.target_id = er.id
+			  AND cr.review_stage = 'post_run'
+			ORDER BY cr.created_at DESC
+			LIMIT 1
+		) final_review ON TRUE
 		LEFT JOIN proposals p ON p.id = e.proposal_id
 		WHERE e.status = 'succeeded'
 		  AND NOT EXISTS (
@@ -117,10 +191,24 @@ func (s *Store) ListChroniclerCandidates(ctx context.Context, limit int) ([]Chro
 			&candidate.ProposalSummary,
 			&candidate.Hypothesis,
 			&candidate.RunID,
+			&candidate.ParentRunID,
 			&candidate.ProviderName,
 			&candidate.ProviderRunID,
 			&candidate.MetricsJSON,
 			&candidate.CostCents,
+			&candidate.GitSHA,
+			&candidate.Iteration,
+			&candidate.WorkspaceURI,
+			&candidate.ProviderMetadataJSON,
+			&candidate.RunConfigJSON,
+			&candidate.SourceRunKind,
+			&candidate.CriticReviewID,
+			&candidate.CriticVerdict,
+			&candidate.CriticConfidence,
+			&candidate.CriticReviewedGitSHA,
+			&candidate.CriticFeedbackJSON,
+			&candidate.CriticFlaggedIssuesJSON,
+			&candidate.EngineerSessionID,
 		); err != nil {
 			return nil, fmt.Errorf("scan chronicler candidate: %w", err)
 		}

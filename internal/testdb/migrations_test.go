@@ -13,6 +13,8 @@ func TestEngineerSliceMigrationsReverseAndReapply(t *testing.T) {
 	db := New(t)
 
 	for _, filename := range []string{
+		"000038_git_artifact_kinds.down.sql",
+		"000037_engineer_tool_calls.down.sql",
 		"000036_proposals_success_criteria.down.sql",
 		"000035_experiment_runs_git_iteration.down.sql",
 		"000034_experiments_workspace.down.sql",
@@ -31,6 +33,8 @@ func TestEngineerSliceMigrationsReverseAndReapply(t *testing.T) {
 		"000034_experiments_workspace.up.sql",
 		"000035_experiment_runs_git_iteration.up.sql",
 		"000036_proposals_success_criteria.up.sql",
+		"000037_engineer_tool_calls.up.sql",
+		"000038_git_artifact_kinds.up.sql",
 	} {
 		execMigrationFile(t, ctx, db, filename)
 	}
@@ -52,7 +56,7 @@ func execMigrationFile(t *testing.T, ctx context.Context, db *DB, filename strin
 func assertEngineerSliceSchemaAbsent(t *testing.T, ctx context.Context, db *DB) {
 	t.Helper()
 
-	for _, tableName := range []string{"engineer_sessions", "engineer_iterations", "critic_reviews"} {
+	for _, tableName := range []string{"engineer_sessions", "engineer_iterations", "critic_reviews", "engineer_tool_calls"} {
 		var exists bool
 		if err := db.Pool.QueryRow(ctx, `SELECT to_regclass('public.' || $1) IS NOT NULL`, tableName).Scan(&exists); err != nil {
 			t.Fatalf("check table %s absence: %v", tableName, err)
@@ -68,12 +72,13 @@ func assertEngineerSliceSchemaAbsent(t *testing.T, ctx context.Context, db *DB) 
 
 	assertConstraintContains(t, ctx, db, "workflow_runs_workflow_kind_check", []string{"engineer_session", "engineer_iteration", "critic_review"}, false)
 	assertConstraintContains(t, ctx, db, "prompt_versions_role_check", []string{"engineer", "critic"}, false)
+	assertConstraintContains(t, ctx, db, "artifacts_artifact_kind_check", []string{"git_log", "git_format_patch"}, false)
 }
 
 func assertEngineerSliceSchemaPresent(t *testing.T, ctx context.Context, db *DB) {
 	t.Helper()
 
-	for _, tableName := range []string{"engineer_sessions", "engineer_iterations", "critic_reviews"} {
+	for _, tableName := range []string{"engineer_sessions", "engineer_iterations", "critic_reviews", "engineer_tool_calls"} {
 		var exists bool
 		if err := db.Pool.QueryRow(ctx, `SELECT to_regclass('public.' || $1) IS NOT NULL`, tableName).Scan(&exists); err != nil {
 			t.Fatalf("check table %s presence: %v", tableName, err)
@@ -89,6 +94,7 @@ func assertEngineerSliceSchemaPresent(t *testing.T, ctx context.Context, db *DB)
 
 	assertConstraintContains(t, ctx, db, "workflow_runs_workflow_kind_check", []string{"engineer_session", "engineer_iteration", "critic_review"}, true)
 	assertConstraintContains(t, ctx, db, "prompt_versions_role_check", []string{"engineer", "critic"}, true)
+	assertConstraintContains(t, ctx, db, "artifacts_artifact_kind_check", []string{"git_log", "git_format_patch"}, true)
 }
 
 func assertColumnCount(t *testing.T, ctx context.Context, db *DB, tableName string, columnNames []string, want int) {

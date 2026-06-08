@@ -508,6 +508,28 @@ func (s *Store) CompleteWorkflowRun(ctx context.Context, params CompleteWorkflow
 	return nil
 }
 
+func (s *Store) StartWorkflowRun(ctx context.Context, id string) error {
+	if s.db == nil {
+		return fmt.Errorf("database not configured")
+	}
+
+	_, err := s.db.Exec(ctx, `
+		UPDATE workflow_runs
+		SET status = 'running',
+			attempt = attempt + 1,
+			started_at = COALESCE(started_at, NOW())
+		WHERE id = $1::uuid
+	`, id)
+	if err != nil {
+		return fmt.Errorf("start workflow run: %w", err)
+	}
+
+	if run, ok, getErr := s.GetWorkflowRun(ctx, id); getErr == nil && ok {
+		s.publishLiveUpdate("job_status_changed", workflowLiveTopics(run), workflowLiveRefs(run)...)
+	}
+	return nil
+}
+
 func (s *Store) RequeueWorkflowRun(ctx context.Context, id string) error {
 	if s.db == nil {
 		return fmt.Errorf("database not configured")

@@ -29,6 +29,7 @@ type DiscoveryLoop struct {
 	reviewer              reviewer.Runner
 	council               council.Runner
 	engineerDispatch      engineer.Dispatcher
+	engineer2Dispatch     engineer.Dispatcher
 	engineerSync          engineer.Syncer
 	chronicler            chronicler.Runner
 	manifestRebuild       manifests.Rebuilder
@@ -56,6 +57,7 @@ func NewDiscoveryLoop(
 	reviewerRunner reviewer.Runner,
 	councilRunner council.Runner,
 	engineerDispatcher engineer.Dispatcher,
+	engineer2Dispatcher engineer.Dispatcher,
 	engineerSyncer engineer.Syncer,
 	chroniclerRunner chronicler.Runner,
 	manifestRebuilder manifests.Rebuilder,
@@ -81,6 +83,7 @@ func NewDiscoveryLoop(
 		reviewer:              reviewerRunner,
 		council:               councilRunner,
 		engineerDispatch:      engineerDispatcher,
+		engineer2Dispatch:     engineer2Dispatcher,
 		engineerSync:          engineerSyncer,
 		chronicler:            chroniclerRunner,
 		manifestRebuild:       manifestRebuilder,
@@ -100,7 +103,8 @@ func NewDiscoveryLoop(
 
 func (d *DiscoveryLoop) Run(ctx context.Context) {
 	useMesh := d.mesh != nil
-	if d.arxivSyncer == nil || (!useMesh && d.scoutRunner == nil) || d.architect == nil || d.reviewer == nil || d.council == nil || d.engineerDispatch == nil || d.engineerSync == nil || d.chronicler == nil || d.manifestRebuild == nil || d.memoryEmbed == nil || d.interval <= 0 {
+	hasEngineerDispatch := d.engineerDispatch != nil || d.engineer2Dispatch != nil
+	if d.arxivSyncer == nil || (!useMesh && d.scoutRunner == nil) || d.architect == nil || d.reviewer == nil || d.council == nil || !hasEngineerDispatch || d.engineerSync == nil || d.chronicler == nil || d.manifestRebuild == nil || d.memoryEmbed == nil || d.interval <= 0 {
 		d.logger.Warn(
 			"background discovery loop disabled",
 			"has_arxiv_syncer", d.arxivSyncer != nil,
@@ -110,6 +114,7 @@ func (d *DiscoveryLoop) Run(ctx context.Context) {
 			"has_reviewer_runner", d.reviewer != nil,
 			"has_council_runner", d.council != nil,
 			"has_engineer_dispatcher", d.engineerDispatch != nil,
+			"has_engineer2_dispatcher", d.engineer2Dispatch != nil,
 			"has_engineer_syncer", d.engineerSync != nil,
 			"has_chronicler_runner", d.chronicler != nil,
 			"has_manifest_rebuilder", d.manifestRebuild != nil,
@@ -231,10 +236,22 @@ func (d *DiscoveryLoop) runCycle(ctx context.Context) error {
 		return fmt.Errorf("council run: %w", err)
 	}
 
-	engineerDispatchResult, err := d.engineerDispatch.Dispatch(ctx, engineer.DispatchRequest{Limit: d.engineerDispatchLimit})
-	if err != nil {
-		d.logger.Error("discovery cycle engineer dispatch failed", "error", err)
-		return fmt.Errorf("engineer dispatch: %w", err)
+	engineerDispatchResult := engineer.DispatchResult{}
+	engineer2DispatchResult := engineer.DispatchResult{}
+	if d.engineer2Dispatch != nil {
+		engineer2DispatchResult, err = d.engineer2Dispatch.Dispatch(ctx, engineer.DispatchRequest{Limit: d.engineerDispatchLimit})
+		if err != nil {
+			d.logger.Error("discovery cycle engineer2 dispatch failed", "error", err)
+			return fmt.Errorf("engineer2 dispatch: %w", err)
+		}
+	} else if d.engineerDispatch != nil {
+		engineerDispatchResult, err = d.engineerDispatch.Dispatch(ctx, engineer.DispatchRequest{Limit: d.engineerDispatchLimit})
+		if err != nil {
+			d.logger.Error("discovery cycle engineer dispatch failed", "error", err)
+			return fmt.Errorf("engineer dispatch: %w", err)
+		}
+	} else {
+		return fmt.Errorf("engineer dispatch: dispatcher not configured")
 	}
 
 	engineerSyncResult, err := d.engineerSync.Sync(ctx, engineer.SyncRequest{Limit: d.engineerSyncLimit})
@@ -276,6 +293,7 @@ func (d *DiscoveryLoop) runCycle(ctx context.Context) error {
 		"council_processed", councilResult.Processed,
 		"council_resolved", councilResult.Resolved,
 		"engineer_dispatched", engineerDispatchResult.Dispatched,
+		"engineer2_dispatched", engineer2DispatchResult.Dispatched,
 		"engineer_synced", engineerSyncResult.Processed,
 		"reports_published", chroniclerResult.Published,
 		"manifest_published", manifestPublished,

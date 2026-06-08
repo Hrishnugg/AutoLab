@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -34,6 +36,109 @@ func TestEstimateBudgetCents(t *testing.T) {
 	}
 	if got := estimateBudgetCents(explicitJSON); got != 9876 {
 		t.Fatalf("expected explicit budget, got %d", got)
+	}
+}
+
+func TestClassifyExperimentFailureEngineerV2Reasons(t *testing.T) {
+	tests := []struct {
+		name          string
+		status        string
+		summary       string
+		wantClass     string
+		wantStage     string
+		wantRetryable bool
+		wantAction    string
+	}{
+		{
+			name:          "provider run expired",
+			status:        "failed",
+			summary:       "provider_run_expired",
+			wantClass:     "provider_run_expired",
+			wantStage:     "sync",
+			wantRetryable: true,
+			wantAction:    "rerun_or_verify",
+		},
+		{
+			name:          "iteration cap",
+			status:        "failed",
+			summary:       "budget_iteration_cap",
+			wantClass:     "engineer_iteration_cap",
+			wantStage:     "engineer_authoring",
+			wantRetryable: true,
+			wantAction:    "review_iterations",
+		},
+		{
+			name:          "turn budget",
+			status:        "failed",
+			summary:       "budget_total_turns",
+			wantClass:     "engineer_budget_exceeded",
+			wantStage:     "engineer_authoring",
+			wantRetryable: false,
+			wantAction:    "raise_budget_or_review",
+		},
+		{
+			name:          "cost budget",
+			status:        "failed",
+			summary:       "budget_total_cost_cents",
+			wantClass:     "engineer_budget_exceeded",
+			wantStage:     "engineer_authoring",
+			wantRetryable: false,
+			wantAction:    "raise_budget_or_review",
+		},
+		{
+			name:          "disk quota",
+			status:        "failed",
+			summary:       "budget_disk_hard_quota",
+			wantClass:     "engineer_disk_exhausted",
+			wantStage:     "engineer_authoring",
+			wantRetryable: true,
+			wantAction:    "clear_workspaces_or_raise_quota",
+		},
+		{
+			name:          "wall clock",
+			status:        "timed_out",
+			summary:       "timeout:wall_clock",
+			wantClass:     "engineer_timeout",
+			wantStage:     "engineer_authoring",
+			wantRetryable: true,
+			wantAction:    "rerun_or_extend_timeout",
+		},
+		{
+			name:          "critic block",
+			status:        "failed",
+			summary:       "blocked:critic_block",
+			wantClass:     "critic_block",
+			wantStage:     "critic",
+			wantRetryable: false,
+			wantAction:    "human_review",
+		},
+		{
+			name:          "architect escalation",
+			status:        "failed",
+			summary:       "architect_revision:critic_escalated",
+			wantClass:     "architect_escalation",
+			wantStage:     "critic",
+			wantRetryable: false,
+			wantAction:    "architect_revises_proposal",
+		},
+		{
+			name:          "legacy operator cancel",
+			status:        "cancelled",
+			summary:       "Run cancelled by operator.",
+			wantClass:     "operator_cancelled",
+			wantStage:     "execution",
+			wantRetryable: true,
+			wantAction:    "rerun_after_review",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotClass, gotStage, gotRetryable, gotAction := classifyExperimentFailure(tt.status, tt.summary)
+			if gotClass != tt.wantClass || gotStage != tt.wantStage || gotRetryable != tt.wantRetryable || gotAction != tt.wantAction {
+				t.Fatalf("unexpected classification: class=%q stage=%q retryable=%v action=%q", gotClass, gotStage, gotRetryable, gotAction)
+			}
+		})
 	}
 }
 
@@ -347,6 +452,271 @@ func TestDispatchCountsSuccessfulModalFallbackLaunch(t *testing.T) {
 	}
 }
 
+func TestLaunchReviewedWorkspaceUsesReviewedRootAndPersistsGitArtifacts(t *testing.T) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skipf("git unavailable: %v", err)
+	}
+
+	ctx := context.Background()
+	workspaceRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workspaceRoot, "run_reproduction.py"), []byte("print('ok')\n"), 0o644); err != nil {
+		t.Fatalf("write reproduction script: %v", err)
+	}
+	gitCmd := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, git, args...)
+		cmd.Dir = workspaceRoot
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, strings.TrimSpace(string(out)))
+		}
+		return strings.TrimSpace(string(out))
+	}
+	gitCmd("init", "-q")
+	gitCmd("checkout", "-q", "-B", "main")
+	gitCmd("config", "user.name", "AutoLab Test")
+	gitCmd("config", "user.email", "test@autolab.local")
+	gitCmd("add", "-A")
+	gitCmd("commit", "-q", "-m", "ready")
+	sha := gitCmd("rev-parse", "HEAD")
+
+	compute := map[string]any{
+		"execution_mode": "local_python",
+		"cpu":            2,
+		"memory_mib":     4096,
+		"budget_cents":   1200,
+		"command":        []string{"python", "run_reproduction.py"},
+	}
+	candidate := testDispatchCandidate("proposal-reviewed", "thread-reviewed", "Reviewed proposal", compute)
+	specJSON, _ := json.Marshal(map[string]any{
+		"proposal_id":       candidate.ProposalID,
+		"thread_id":         candidate.ThreadID,
+		"title":             candidate.ProposalTitle,
+		"summary":           candidate.ProposalSummary,
+		"hypothesis":        candidate.Hypothesis,
+		"execution_plan":    rawJSONToAny(candidate.ExecutionPlanJSON),
+		"evaluation_plan":   rawJSONToAny(candidate.EvaluationPlanJSON),
+		"compute_estimate":  rawJSONToAny(candidate.ComputeEstimateJSON),
+		"risk_assessment":   rawJSONToAny(candidate.RiskAssessmentJSON),
+		"approved_by":       candidate.ApprovedBy,
+		"backlog_kind":      "primary",
+		"backlog_item_id":   "",
+		"backlog_title":     "",
+		"backlog_objective": "",
+	})
+	store := newFakeEngineerStore(nil)
+	store.experiments["experiment-reviewed"] = research.Experiment{
+		ID:           "experiment-reviewed",
+		ProposalID:   candidate.ProposalID,
+		ThreadID:     candidate.ThreadID,
+		Name:         candidate.ProposalTitle,
+		Objective:    candidate.Hypothesis,
+		TemplateName: reviewedWorkspaceTemplateName,
+		SpecJSON:     specJSON,
+	}
+
+	var launched providers.MaterializedRunSpec
+	service := newTestEngineerService(t, store, testLocalCapabilityOverride(nil), providers.NewRegistry(scriptedProvider{
+		name: "local_python",
+		launch: func(spec providers.MaterializedRunSpec) (providers.ProviderRun, error) {
+			launched = spec
+			return providers.ProviderRun{
+				ProviderRunID: "local-reviewed",
+				Status:        "running",
+				Metadata:      map[string]any{"provider": "local_python"},
+			}, nil
+		},
+	}))
+
+	result, err := service.LaunchReviewedWorkspace(ctx, ReviewedWorkspaceLaunchInput{
+		ExperimentID:    "experiment-reviewed",
+		ProposalID:      candidate.ProposalID,
+		ThreadID:        candidate.ThreadID,
+		AuthoringRunID:  "authoring-run-1",
+		SessionID:       "session-1",
+		WorkspaceRoot:   workspaceRoot,
+		ReviewedGitSHA:  sha,
+		IterationNumber: 1,
+		ReviewID:        "review-1",
+		Verdict:         "launch_full",
+		Summary:         "ready",
+	})
+	if err != nil {
+		t.Fatalf("LaunchReviewedWorkspace returned error: %v", err)
+	}
+	if result.Run.ProviderRunID != "local-reviewed" || result.Run.ParentRunID == nil || *result.Run.ParentRunID != "authoring-run-1" {
+		t.Fatalf("unexpected launched run: %+v", result.Run)
+	}
+	if launched.WorkspacePath != workspaceRoot || strings.Join(launched.Command, " ") != "python run_reproduction.py" {
+		t.Fatalf("unexpected provider spec: %+v", launched)
+	}
+	if launched.Spec["reviewed_git_sha"] != sha || launched.Spec["reviewed_workspace"] != true {
+		t.Fatalf("provider spec missing reviewed metadata: %+v", launched.Spec)
+	}
+
+	seen := make(map[string]bool)
+	for _, artifact := range store.artifacts {
+		seen[artifact.ArtifactKind] = true
+	}
+	for _, kind := range []string{"workspace_manifest", "git_log", "git_format_patch"} {
+		if !seen[kind] {
+			t.Fatalf("expected artifact kind %q, got %+v", kind, store.artifacts)
+		}
+	}
+}
+
+func TestSyncInvokesPostRunCriticForReviewedWorkspaceRun(t *testing.T) {
+	parentRunID := "authoring-run-1"
+	gitSHA := "abc1234"
+	iteration := 2
+	store := newFakeEngineerStore(nil)
+	store.syncCandidates = []research.EngineerSyncCandidate{{
+		ExperimentID:         "experiment-1",
+		ExperimentName:       "Reviewed experiment",
+		ProposalID:           "proposal-1",
+		ThreadID:             "thread-1",
+		RunID:                "full-run-1",
+		ParentRunID:          &parentRunID,
+		ProviderName:         "modal",
+		ProviderRunID:        "provider-run-1",
+		Status:               "running",
+		WorkspaceURI:         "file:///tmp/reviewed-workspace",
+		GitSHA:               &gitSHA,
+		Iteration:            &iteration,
+		ProviderMetadataJSON: json.RawMessage(`{"reviewed_workspace":true}`),
+	}}
+
+	provider := scriptedProvider{
+		name: "modal",
+		getRun: func(string) (providers.ProviderRunStatus, error) {
+			return providers.ProviderRunStatus{
+				ProviderRunID:  "provider-run-1",
+				Status:         "succeeded",
+				Metrics:        map[string]any{"accuracy": 0.91},
+				CostCents:      123,
+				Summary:        "full run completed",
+				LogPayload:     map[string]any{"stdout_tail": "ok"},
+				FailureSummary: "",
+				ProviderMetadata: map[string]any{
+					"provider_status": "done",
+				},
+			}, nil
+		},
+	}
+	var callbackInput PostRunCriticInput
+	callbacks := 0
+	service := NewService(nil, store, providers.NewRegistry(provider), nil, ServiceConfig{DefaultProvider: "modal"}).
+		WithPostRunCritic(func(_ context.Context, input PostRunCriticInput) error {
+			callbacks++
+			callbackInput = input
+			return nil
+		})
+
+	result, err := service.Sync(context.Background(), SyncRequest{Limit: 1})
+	if err != nil {
+		t.Fatalf("Sync returned error: %v", err)
+	}
+	if result.Succeeded != 1 || len(store.applySyncCalls) != 1 {
+		t.Fatalf("unexpected sync result=%+v apply=%+v", result, store.applySyncCalls)
+	}
+	if callbacks != 1 {
+		t.Fatalf("expected one post-run callback, got %d", callbacks)
+	}
+	if callbackInput.RunID != "full-run-1" || callbackInput.ParentRunID != parentRunID || callbackInput.GitSHA != gitSHA || callbackInput.IterationNumber != iteration {
+		t.Fatalf("unexpected callback input: %+v", callbackInput)
+	}
+	if !strings.Contains(string(callbackInput.MetricsJSON), "accuracy") || !strings.Contains(string(callbackInput.ProviderMetadataJSON), "reviewed_workspace") {
+		t.Fatalf("callback input missing metrics/metadata: %+v", callbackInput)
+	}
+}
+
+func TestSyncSkipsPostRunCriticForNonReviewedRuns(t *testing.T) {
+	iteration := 1
+	store := newFakeEngineerStore(nil)
+	store.syncCandidates = []research.EngineerSyncCandidate{{
+		ExperimentID:         "experiment-1",
+		ExperimentName:       "Regular experiment",
+		ProposalID:           "proposal-1",
+		ThreadID:             "thread-1",
+		RunID:                "run-1",
+		ProviderName:         "modal",
+		ProviderRunID:        "provider-run-1",
+		Status:               "running",
+		Iteration:            &iteration,
+		ProviderMetadataJSON: json.RawMessage(`{"reviewed_workspace":false}`),
+	}}
+	provider := scriptedProvider{
+		name: "modal",
+		getRun: func(string) (providers.ProviderRunStatus, error) {
+			return providers.ProviderRunStatus{ProviderRunID: "provider-run-1", Status: "succeeded", Metrics: map[string]any{}}, nil
+		},
+	}
+	callbacks := 0
+	service := NewService(nil, store, providers.NewRegistry(provider), nil, ServiceConfig{DefaultProvider: "modal"}).
+		WithPostRunCritic(func(context.Context, PostRunCriticInput) error {
+			callbacks++
+			return nil
+		})
+
+	if _, err := service.Sync(context.Background(), SyncRequest{Limit: 1}); err != nil {
+		t.Fatalf("Sync returned error: %v", err)
+	}
+	if callbacks != 0 {
+		t.Fatalf("expected no post-run callback, got %d", callbacks)
+	}
+}
+
+func TestSyncInvokesPostRunCriticForExpiredReviewedWorkspaceRun(t *testing.T) {
+	parentRunID := "authoring-run-1"
+	gitSHA := "abc1234"
+	iteration := 1
+	store := newFakeEngineerStore(nil)
+	store.syncCandidates = []research.EngineerSyncCandidate{{
+		ExperimentID:         "experiment-1",
+		ExperimentName:       "Reviewed experiment",
+		ProposalID:           "proposal-1",
+		ThreadID:             "thread-1",
+		RunID:                "full-run-1",
+		ParentRunID:          &parentRunID,
+		ProviderName:         "modal",
+		ProviderRunID:        "provider-run-1",
+		Status:               "running",
+		WorkspaceURI:         "file:///tmp/reviewed-workspace",
+		GitSHA:               &gitSHA,
+		Iteration:            &iteration,
+		ProviderMetadataJSON: json.RawMessage(`{"reviewed_workspace":true}`),
+	}}
+	provider := scriptedProvider{
+		name: "modal",
+		getRun: func(string) (providers.ProviderRunStatus, error) {
+			return providers.ProviderRunStatus{}, providers.ErrProviderRunNotFound
+		},
+	}
+	var callbackInput PostRunCriticInput
+	callbacks := 0
+	service := NewService(nil, store, providers.NewRegistry(provider), nil, ServiceConfig{DefaultProvider: "modal"}).
+		WithPostRunCritic(func(_ context.Context, input PostRunCriticInput) error {
+			callbacks++
+			callbackInput = input
+			return nil
+		})
+
+	result, err := service.Sync(context.Background(), SyncRequest{Limit: 1})
+	if err != nil {
+		t.Fatalf("Sync returned error: %v", err)
+	}
+	if result.Failed != 1 || len(store.applySyncCalls) != 1 {
+		t.Fatalf("unexpected sync result=%+v apply=%+v", result, store.applySyncCalls)
+	}
+	if callbacks != 1 {
+		t.Fatalf("expected one post-run callback, got %d", callbacks)
+	}
+	if callbackInput.Status != "failed" || callbackInput.FailureClass != "provider_run_expired" || callbackInput.FailureStage != "sync" {
+		t.Fatalf("unexpected expired-run callback input: %+v", callbackInput)
+	}
+}
+
 func testLocalValidationConfig(gpuClasses []string) (ServiceConfig, LocalCapabilityProfile) {
 	maxCPU := 16.0
 	maxMemory := 65536
@@ -438,6 +808,7 @@ func testDispatchCandidate(proposalID, threadID, title string, compute map[strin
 type scriptedProvider struct {
 	name   string
 	launch func(providers.MaterializedRunSpec) (providers.ProviderRun, error)
+	getRun func(string) (providers.ProviderRunStatus, error)
 }
 
 func (p scriptedProvider) Name() string {
@@ -452,10 +823,16 @@ func (p scriptedProvider) Capabilities() providers.ProviderCapabilities {
 }
 
 func (p scriptedProvider) LaunchRun(_ context.Context, spec providers.MaterializedRunSpec) (providers.ProviderRun, error) {
+	if p.launch == nil {
+		return providers.ProviderRun{}, fmt.Errorf("launch not configured")
+	}
 	return p.launch(spec)
 }
 
-func (p scriptedProvider) GetRun(_ context.Context, _ string) (providers.ProviderRunStatus, error) {
+func (p scriptedProvider) GetRun(_ context.Context, providerRunID string) (providers.ProviderRunStatus, error) {
+	if p.getRun != nil {
+		return p.getRun(providerRunID)
+	}
 	return providers.ProviderRunStatus{}, nil
 }
 
@@ -469,10 +846,12 @@ func (p scriptedProvider) PauseRun(_ context.Context, _ string) error {
 
 type fakeEngineerStore struct {
 	dispatchCandidates []research.EngineerDispatchCandidate
+	syncCandidates     []research.EngineerSyncCandidate
 	experiments        map[string]research.Experiment
 	experimentByKey    map[string]string
 	runsByExperiment   map[string][]research.ExperimentRun
 	applySyncCalls     []research.ApplyExperimentRunSyncParams
+	artifacts          []research.UpsertArtifactParams
 	nextExperimentID   int
 	nextRunID          int
 }
@@ -490,8 +869,8 @@ func (s *fakeEngineerStore) ListEngineerDispatchCandidates(_ context.Context, _ 
 	return append([]research.EngineerDispatchCandidate(nil), s.dispatchCandidates...), nil
 }
 
-func (s *fakeEngineerStore) ListEngineerSyncCandidates(context.Context, int) ([]research.EngineerSyncCandidate, error) {
-	return nil, nil
+func (s *fakeEngineerStore) ListEngineerSyncCandidates(_ context.Context, _ int) ([]research.EngineerSyncCandidate, error) {
+	return append([]research.EngineerSyncCandidate(nil), s.syncCandidates...), nil
 }
 
 func (s *fakeEngineerStore) ApplyExperimentRunSync(_ context.Context, params research.ApplyExperimentRunSyncParams) error {
@@ -594,7 +973,22 @@ func (s *fakeEngineerStore) UpdateExperimentRunLaunch(_ context.Context, params 
 	return nil
 }
 
-func (s *fakeEngineerStore) UpsertArtifact(context.Context, research.UpsertArtifactParams) error {
+func (s *fakeEngineerStore) SetExperimentRunGitMetadata(_ context.Context, runID, gitSHA string, iteration int) error {
+	for experimentID, runs := range s.runsByExperiment {
+		for i := range runs {
+			if runs[i].ID != runID {
+				continue
+			}
+			runs[i].GitSHA = &gitSHA
+			runs[i].Iteration = &iteration
+		}
+		s.runsByExperiment[experimentID] = runs
+	}
+	return nil
+}
+
+func (s *fakeEngineerStore) UpsertArtifact(_ context.Context, params research.UpsertArtifactParams) error {
+	s.artifacts = append(s.artifacts, params)
 	return nil
 }
 

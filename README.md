@@ -6,7 +6,7 @@ The current state of the repo:
 
 - Go backend in [cmd/lab/](cmd/lab/) + [internal/](internal/) — discovery mesh, scout/architect/reviewer/council/strategic-council/engineer/chronicler services, Postgres+pgvector store, live WebSocket broker, admin-token-gated control plane API.
 - React operator UI in [web/](web/) — Vite + TanStack Router/Query, zod validation at the fetch boundary, route-level error boundary, live updates over WebSocket.
-- 29 numbered SQL migrations in [migrations/](migrations/), applied in order by `make migrate`.
+- 38 numbered SQL migrations in [migrations/](migrations/), applied in order by `make migrate`.
 - Dev fixtures via `make seed` (23 operator-visible tables populated for QA).
 - Pinned design docs under [docs/archive/](docs/archive/); historical QA reports in the same folder.
 
@@ -73,6 +73,8 @@ See `.env.example` for the full, authoritative list. The ones you'll touch first
 | `SCOUT_RUN_LIMIT`, `ARCHITECT_RUN_LIMIT`, `COUNCIL_RUN_LIMIT`, `ENGINEER_DISPATCH_LIMIT`, `ENGINEER_SYNC_LIMIT` | Per-cycle ceilings for each pipeline stage. |
 | `STRATEGIC_COUNCIL_INTERVAL`, `STRATEGIC_PRIMARY_AXIS_WEIGHT`, `STRATEGIC_MOONSHOT_TARGET_PCT`, `STRATEGIC_CORE_TARGET_PCT`, `STRATEGIC_MICRO_TARGET_PCT` | Strategic-council scheduling and portfolio targets. |
 | `WORKSPACES_DIR`, `ARTIFACTS_DIR` | Local paths for run workspaces and archived artifacts. |
+| `ENGINEER_SESSIONS_ENABLED`, `AUTOLAB_RESEARCH_ROOT`, `OPENCODE_*`, `AUTOLAB_MCP_*` | Engineer v2 authoring runtime, workspace root, OpenCode server, and MCP mount configuration. |
+| `CRITIC_PROVIDER`, `CRITIC_MODEL`, `CRITIC_REVISE_RATE_ALERT` | Critic model selection and revise-rate health warning threshold. |
 
 Provider-specific tuning vars (scout reasoning effort, thinking budgets, discovery source toggles, Browser Use worker config, etc.) live in `.env.example` with inline comments.
 
@@ -107,7 +109,14 @@ The local Compose stack includes Adminer for database inspection.
 - [Product spec](./automated-research-lab-spec.md)
 - [Implementation plan](./automated-research-lab-implementation-plan.md)
 - [Technical design](./automated-research-lab-technical-design.md)
+- [Engineer v2 operator runbook](./docs/operators/engineer-v2-runbook.md)
 - Historical design docs, QA reports, and per-build handoffs live under [docs/archive/](docs/archive/).
+
+## Engineer v2 / Critic
+
+Engineer v2 is the default approved-proposal authoring path. It uses OpenCode to author code in a per-experiment workspace under `AUTOLAB_RESEARCH_ROOT`, exposes session-scoped MCP tools, asks the Critic to review ready snapshots, and launches reviewed workspaces through the existing compute-provider registry. Disable with `ENGINEER_SESSIONS_ENABLED=false` for legacy v1 fallback.
+
+See [docs/operators/engineer-v2-runbook.md](./docs/operators/engineer-v2-runbook.md) for enablement, debugging, smoke tests, and workspace-retention policy. The full design lives in [engineer-critic-harness-design.md](./engineer-critic-harness-design.md).
 
 ## Current API
 
@@ -140,6 +149,12 @@ The local Compose stack includes Adminer for database inspection.
 - `GET /api/v1/jobs/{id}`
 - `GET /api/v1/experiments`
 - `GET /api/v1/experiments/{id}`
+- `GET /api/v1/experiments/{id}/engineer-session`
+- `GET /api/v1/engineer-sessions`
+- `GET /api/v1/engineer-sessions/{sessionId}`
+- `GET /api/v1/engineer-sessions/{sessionId}/iterations`
+- `GET /api/v1/engineer-iterations/{iterationId}/critic-reviews`
+- `GET /api/v1/engineer-iterations/{iterationId}/tool-calls`
 - `GET /api/v1/discovery`
 - `GET /api/v1/memory/search`
 - `GET /api/v1/manifests/{id}`

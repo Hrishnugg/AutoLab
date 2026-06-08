@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -37,6 +38,44 @@ func TestHealthz(t *testing.T) {
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("expected status %d, got %d", http.StatusOK, recorder.Code)
+	}
+}
+
+func TestLogCriticReviseRateAlertWarnsBelowThreshold(t *testing.T) {
+	var logs bytes.Buffer
+	handler := &Handler{
+		logger:                slog.New(slog.NewTextHandler(&logs, nil)),
+		criticReviseRateAlert: 0.3,
+	}
+
+	handler.logCriticReviseRateAlert(research.ControlPlaneMetrics{
+		CriticReviseRate24h:  0.2,
+		CriticReviewCount24h: 10,
+	})
+
+	output := logs.String()
+	if !strings.Contains(output, "critic revise-rate below threshold") || !strings.Contains(output, "rate=0.2") || !strings.Contains(output, "threshold=0.3") {
+		t.Fatalf("expected critic revise-rate warning, got %q", output)
+	}
+}
+
+func TestLogCriticReviseRateAlertSuppressesHealthyOrLowSample(t *testing.T) {
+	tests := []research.ControlPlaneMetrics{
+		{CriticReviseRate24h: 0.3, CriticReviewCount24h: 10},
+		{CriticReviseRate24h: 0.1, CriticReviewCount24h: 9},
+	}
+
+	for _, metrics := range tests {
+		var logs bytes.Buffer
+		handler := &Handler{
+			logger:                slog.New(slog.NewTextHandler(&logs, nil)),
+			criticReviseRateAlert: 0.3,
+		}
+
+		handler.logCriticReviseRateAlert(metrics)
+		if logs.Len() != 0 {
+			t.Fatalf("expected no warning for metrics %+v, got %q", metrics, logs.String())
+		}
 	}
 }
 

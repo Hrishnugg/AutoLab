@@ -11,7 +11,8 @@ import (
 )
 
 type MockAnalysisProvider struct {
-	name string
+	name                  string
+	criticVerdictOverride string
 }
 
 type analysisProfile struct {
@@ -42,6 +43,10 @@ func NewNamedMockAnalysisProvider(name string) *MockAnalysisProvider {
 
 func (p *MockAnalysisProvider) Name() string {
 	return p.name
+}
+
+func (p *MockAnalysisProvider) SetCriticVerdict(verdict string) {
+	p.criticVerdictOverride = strings.TrimSpace(verdict)
 }
 
 func (p *MockAnalysisProvider) AnalyzeResearchItem(_ context.Context, req ScoutAnalysisRequest) (ScoutAssessment, error) {
@@ -629,6 +634,36 @@ func (p *MockAnalysisProvider) ReviewProposal(_ context.Context, req ProposalRev
 			Status:           "succeeded",
 		},
 	}, nil
+}
+
+func (p *MockAnalysisProvider) ReviewCritique(_ context.Context, req CritiqueRequest) (CritiqueResult, error) {
+	summary := "mock critic: looks fine"
+	if strings.TrimSpace(req.ProposalTitle) != "" {
+		summary = fmt.Sprintf("mock critic reviewed %q and found no blocking issues", strings.TrimSpace(req.ProposalTitle))
+	}
+
+	return CritiqueResult{
+		Verdict:            p.criticDefaultVerdict(),
+		Confidence:         0.8,
+		Summary:            summary,
+		FlaggedIssues:      []CritiqueIssue{},
+		SuggestedNextSteps: []string{"proceed with the next scheduled step"},
+		Call: &AnalysisCall{
+			ModelProvider: "mock",
+			ModelName:     "mock-critic",
+			Status:        "succeeded",
+			StructuredOutput: map[string]any{
+				"verdict": p.criticDefaultVerdict(),
+			},
+		},
+	}, nil
+}
+
+func (p *MockAnalysisProvider) criticDefaultVerdict() string {
+	if strings.TrimSpace(p.criticVerdictOverride) != "" {
+		return strings.TrimSpace(p.criticVerdictOverride)
+	}
+	return "launch_full"
 }
 
 func (p *MockAnalysisProvider) ComposeManifest(_ context.Context, req ManifestComposeRequest) (ManifestComposition, error) {

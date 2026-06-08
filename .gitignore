@@ -13,6 +13,7 @@ __pycache__/
 # Agent/preview artifacts
 .claude/
 .playwright-mcp/
+/tmp/
 
 # Stray root install (repo root has no package.json)
 /node_modules/

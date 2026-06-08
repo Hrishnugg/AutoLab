@@ -8,6 +8,7 @@ import (
 
 type OpenCodeConfigInput struct {
 	MCPBaseURL       string
+	MCPAuthToken     string
 	MCPAuthTokenEnv  string
 	PlanProvider     string
 	PlanModel        string
@@ -50,7 +51,11 @@ func GenerateOpenCodeConfig(in OpenCodeConfigInput) ([]byte, error) {
 		"url":     mcpBaseURL,
 		"enabled": true,
 	}
-	if tokenEnv := strings.TrimSpace(in.MCPAuthTokenEnv); tokenEnv != "" {
+	if token := strings.TrimSpace(in.MCPAuthToken); token != "" {
+		autolabMCP["headers"] = map[string]any{
+			"Authorization": "Bearer " + token,
+		}
+	} else if tokenEnv := strings.TrimSpace(in.MCPAuthTokenEnv); tokenEnv != "" {
 		autolabMCP["headers"] = map[string]any{
 			"Authorization": "Bearer {env:" + tokenEnv + "}",
 		}

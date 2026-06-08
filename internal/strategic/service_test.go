@@ -40,6 +40,10 @@ func (p strategicTestProvider) ReviewProposal(context.Context, providers.Proposa
 	return providers.ProposalReviewResult{}, nil
 }
 
+func (p strategicTestProvider) ReviewCritique(context.Context, providers.CritiqueRequest) (providers.CritiqueResult, error) {
+	return providers.CritiqueResult{}, nil
+}
+
 func (p strategicTestProvider) ComposeManifest(context.Context, providers.ManifestComposeRequest) (providers.ManifestComposition, error) {
 	return providers.ManifestComposition{}, nil
 }

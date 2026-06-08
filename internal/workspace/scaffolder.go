@@ -25,6 +25,7 @@ type Scaffolder struct {
 }
 
 type MaterializeRequest struct {
+	ProposalID             string
 	ThreadID               string
 	ExperimentID           string
 	AgentsFile             []byte
@@ -135,6 +136,23 @@ func (s *Scaffolder) HeadSHA(ctx context.Context, dir string) (string, error) {
 	return strings.TrimSpace(out), nil
 }
 
+func (s *Scaffolder) HasChanges(ctx context.Context, dir string) (bool, error) {
+	out, err := s.gitOutput(ctx, dir, "status", "--porcelain")
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(out) != "", nil
+}
+
+func (s *Scaffolder) Tag(ctx context.Context, dir, tag string) (string, error) {
+	if strings.TrimSpace(tag) != "" {
+		if _, err := s.gitOutput(ctx, dir, "tag", "-f", strings.TrimSpace(tag)); err != nil {
+			return "", err
+		}
+	}
+	return s.HeadSHA(ctx, dir)
+}
+
 func (s *Scaffolder) CommitAndTag(ctx context.Context, dir, msg, tag string) (string, error) {
 	if _, err := s.gitOutput(ctx, dir, "add", "-A"); err != nil {
 		return "", err
@@ -142,12 +160,7 @@ func (s *Scaffolder) CommitAndTag(ctx context.Context, dir, msg, tag string) (st
 	if _, err := s.gitOutput(ctx, dir, "commit", "-q", "--allow-empty", "-m", strings.TrimSpace(msg)); err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(tag) != "" {
-		if _, err := s.gitOutput(ctx, dir, "tag", "-f", strings.TrimSpace(tag)); err != nil {
-			return "", err
-		}
-	}
-	return s.HeadSHA(ctx, dir)
+	return s.Tag(ctx, dir, tag)
 }
 
 func (s *Scaffolder) gitInit(ctx context.Context, dir string) error {

@@ -74,6 +74,32 @@ func TestGenerateOpenCodeConfig(t *testing.T) {
 	}
 }
 
+func TestGenerateOpenCodeConfigLiteralMCPTokenTakesPrecedence(t *testing.T) {
+	body, err := GenerateOpenCodeConfig(OpenCodeConfigInput{
+		MCPBaseURL:      "http://127.0.0.1:8080/api/v1/mcp/engineer",
+		MCPAuthToken:    "session:abc:opaque",
+		MCPAuthTokenEnv: "AUTOLAB_MCP_TOKEN",
+		PlanProvider:    "anthropic",
+		PlanModel:       "claude-haiku-4-5-20251001",
+		BuildProvider:   "anthropic",
+		BuildModel:      "claude-sonnet-4-6",
+	})
+	if err != nil {
+		t.Fatalf("GenerateOpenCodeConfig returned error: %v", err)
+	}
+
+	var parsed map[string]any
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		t.Fatalf("output is not valid JSON: %v", err)
+	}
+	mcp := parsed["mcp"].(map[string]any)
+	autolab := mcp["autolab"].(map[string]any)
+	headers := autolab["headers"].(map[string]any)
+	if headers["Authorization"] != "Bearer session:abc:opaque" {
+		t.Fatalf("expected literal token header, got %+v", headers)
+	}
+}
+
 func TestGenerateOpenCodeConfigRejectsMissingMCPURL(t *testing.T) {
 	_, err := GenerateOpenCodeConfig(OpenCodeConfigInput{
 		PlanProvider:  "anthropic",

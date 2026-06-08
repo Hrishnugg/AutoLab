@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatApiError, formatConfidence, truncate } from './format';
+import { formatApiError, formatConfidence, formatFailureClass, truncate } from './format';
 import { ApiError } from './api-client';
 
 describe('truncate', () => {
@@ -51,5 +51,22 @@ describe('formatApiError', () => {
   it('uses fallback for nullish input', () => {
     expect(formatApiError(null, 'default')).toBe('default');
     expect(formatApiError(undefined, 'default')).toBe('default');
+  });
+});
+
+describe('formatFailureClass', () => {
+  it('maps Engineer v2 failure classes to operator labels', () => {
+    expect(formatFailureClass('engineer_iteration_cap')).toBe('Engineer hit iteration cap');
+    expect(formatFailureClass('engineer_budget_exceeded')).toBe('Engineer budget exceeded');
+    expect(formatFailureClass('engineer_timeout')).toBe('Engineer session timed out');
+    expect(formatFailureClass('engineer_disk_exhausted')).toBe('Workspace disk quota exceeded');
+    expect(formatFailureClass('critic_block')).toBe('Critic blocked experiment');
+    expect(formatFailureClass('architect_escalation')).toBe('Architect revision requested');
+  });
+
+  it('falls back cleanly for unknown or empty values', () => {
+    expect(formatFailureClass('custom_failure_class')).toBe('Custom Failure Class');
+    expect(formatFailureClass('')).toBe('—');
+    expect(formatFailureClass(null)).toBe('—');
   });
 });

@@ -17,8 +17,10 @@ import (
 // RouterOptions configures NewRouter. A zero value is valid and means the
 // same as legacy behavior (no admin-token protection), used by tests.
 type RouterOptions struct {
-	Timeout    time.Duration
-	AdminToken string
+	Timeout      time.Duration
+	AdminToken   string
+	MCPHandler   http.Handler
+	MCPMountPath string
 }
 
 // requireAdminToken gates write requests to /admin/* by resolving the
@@ -104,6 +106,10 @@ func NewRouterWithOptions(handler *api.Handler, opts RouterOptions) http.Handler
 	router.Get("/healthz", handler.Healthz)
 	router.Get("/readyz", handler.Readyz)
 
+	if opts.MCPHandler != nil {
+		router.Mount(normalizeMountPath(opts.MCPMountPath), opts.MCPHandler)
+	}
+
 	router.Route("/api/v1", func(r chi.Router) {
 		r.Get("/ws", handler.LiveWebSocket)
 		r.Group(func(r chi.Router) {
@@ -157,6 +163,12 @@ func NewRouterWithOptions(handler *api.Handler, opts RouterOptions) http.Handler
 			r.Get("/audit-events", handler.ListAuditEvents)
 			r.Get("/experiments", handler.ListExperiments)
 			r.Get("/experiments/{id}", handler.GetExperiment)
+			r.Get("/experiments/{id}/engineer-session", handler.GetEngineerSessionForExperiment)
+			r.Get("/engineer-sessions", handler.ListEngineerSessions)
+			r.Get("/engineer-sessions/{sessionId}", handler.GetEngineerSession)
+			r.Get("/engineer-sessions/{sessionId}/iterations", handler.ListEngineerIterationsForSession)
+			r.Get("/engineer-iterations/{iterationId}/critic-reviews", handler.ListCriticReviewsForIteration)
+			r.Get("/engineer-iterations/{iterationId}/tool-calls", handler.ListEngineerToolCallsForIteration)
 			r.Get("/discovery", handler.ListDiscoveryEntries)
 			r.Get("/memory/search", handler.SearchMemory)
 			r.Get("/manifests", handler.ListManifests)
@@ -221,4 +233,15 @@ func NewRouterWithOptions(handler *api.Handler, opts RouterOptions) http.Handler
 	})
 
 	return router
+}
+
+func normalizeMountPath(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return "/api/v1/mcp/engineer"
+	}
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	return path
 }
