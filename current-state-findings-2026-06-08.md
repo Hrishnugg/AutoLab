@@ -184,7 +184,7 @@ The Proposal Review screen's write actions are not yet connected (see §3.2). Ex
 
 ## 2.8 Engineer agent isolation — *best-effort, hardening pending*
 
-By design (per the harness runbook), there is no container/VM boundary around the OpenCode agent, `opencode.json` is generated with `DenyNetworkTools: false`, and the spec's §13 network allowlist is not enforced in code. Mid-session human-feedback injection is also unimplemented (the runbook says cancel + re-dispatch). These are acknowledged deferrals for trusted internal use, pending before untrusted execution.
+By design (per the harness runbook), there is no container/VM boundary around the OpenCode agent, `opencode.json` is generated with `DenyNetworkTools: false`, and the spec's §13 network allowlist is not enforced in code. Mid-session human-feedback injection is also unimplemented (the runbook says cancel + re-dispatch). These are acknowledged deferrals for trusted internal use, pending before untrusted execution. (The §3.8 hardening pass closed the session-token validation and per-iteration budget-enforcement gaps; the container/network deferrals above are what remain.)
 
 ## 2.9 Deploy / release story — *absent*
 
@@ -304,48 +304,103 @@ Verification for this pass:
 - `cd web && npm run lint` (passes with the repo's existing 22 React hook warnings)
 - `git diff --check` (no whitespace errors; only CRLF conversion warnings on Windows)
 
-## 3.8 Engineer2 agent auth/isolation weaknesses — *medium*
+## 3.8 Engineer2 agent auth/isolation weaknesses — *largely addressed in current hardening pass; container isolation remains a deliberate deferral*
 
+Original findings:
 - The session MCP **bearer token's random suffix is generated but not persisted/validated** — session-bound tool auth effectively trusts only the `session:<id>:` prefix. This is a real weakness, but bounded: read tools still require an existing engineer session row, and signal delivery requires a live registered session listener.
 - No container/VM boundary + `DenyNetworkTools: false` means a confused agent retains full host blast radius (§2.8).
 - Per-turn token cap and per-iteration turn cap from the design are **not supervisor-enforced** — only aggregate caps (iteration count, total turns/cost, wall-clock, disk) are checked; turns-per-iteration lives only in the advisory `AGENTS.md`. Usage/budget rollups happen on OpenCode `session.idle`, so enforcement is not immediate per turn.
 
-## 3.9 Fail-fast loops with no per-stage isolation — *medium*
+Status: token auth and budget enforcement addressed in this worktree.
+- Migration `000041_engineer_session_mcp_token` adds `engineer_sessions.mcp_token_sha256`. The engineer2 dispatcher persists `sha256(full token)` right after generating it, and the MCP server now constant-time-compares the full presented bearer token against the stored hash for every read tool and signal (sessions created before the column existed have no hash and keep the legacy session-id-only check). The hash field carries `json:"-"` so it can never leak into MCP tool responses.
+- `ENGINEER_TURNS_PER_ITERATION` and `ENGINEER_TOKENS_PER_ITERATION` are now supervisor-enforced: `Budget`/`BudgetState`/`Check` gained `TurnsPerIteration`/`TokensPerIteration` and current-iteration usage (`iteration_turns`/`iteration_tokens` breach reasons), refreshed at the same `session.idle` + disk-tick checkpoints as the aggregate caps. The new reasons map to `engineer_budget_exceeded` in both the engineer2 session metadata and the v1 engineer classifier, guarded by a round-trip contract test. `ENGINEER_TOKENS_PER_TURN` remains advisory: usage rolls up on `session.idle`, so a per-turn check would fire at the same checkpoint the per-iteration token cap already covers.
+- Still deferred by design (per the harness runbook, for trusted internal use only): container/VM boundary, `DenyNetworkTools: false`, the spec §13 network allowlist, and mid-session human-feedback injection (cancel + re-dispatch is the documented workaround). These remain prerequisites before untrusted execution.
 
-Three loops abort the entire batch on the first error rather than isolating one bad item:
-- `DiscoveryLoop.runCycle` (`internal/automation/discovery.go`): any stage error (e.g. one architect LLM failure) aborts the whole cycle and skips all downstream stages until the next tick.
-- `architect.runSeedMode`: any per-candidate error (draft/marshal/ensure-thread/create-proposal) returns immediately, so one bad candidate blocks the rest.
-- `chronicler.Run`: every step returns `RunResult{}, err`, so one scheduler failure blocks all subsequent candidates and discards partial progress.
+Verification for this pass:
+- `go test ./internal/mcpserver ./internal/engineer2 ./internal/research ./internal/app -count=1`
+- DB-gated: `TestDispatcherStartsEngineerSessionWithLiteralMCPToken` now also asserts the stored hash matches the literal token written into `opencode.json` (see §3.13 verification run)
 
-(The persisted job queue mitigates this for admin-triggered work, but the automatic loops have no such isolation.)
+## 3.9 Fail-fast loops with no per-stage isolation — *addressed in current hardening pass*
 
-## 3.10 Brittle string-matching where sentinels belong — *low–medium*
+Original finding — three loops aborted the entire batch on the first error rather than isolating one bad item:
+- `DiscoveryLoop.runCycle` (`internal/automation/discovery.go`): any stage error (e.g. one architect LLM failure) aborted the whole cycle and skipped all downstream stages until the next tick.
+- `architect.runSeedMode`: any per-candidate error (draft/marshal/ensure-thread/create-proposal) returned immediately, so one bad candidate blocked the rest.
+- `chronicler.Run`: every step returned `RunResult{}, err`, so one scheduler failure blocked all subsequent candidates and discarded partial progress.
 
+(The persisted job queue mitigated this for admin-triggered work, but the automatic loops had no such isolation.)
+
+Status: addressed in this worktree.
+- `runCycle` now records each failed stage (`failStage` + `errors.Join`) and keeps executing downstream stages; only context cancellation aborts early. The joined error is still returned, so callers and the existing dispatch-error test see failures, and the cycle summary logs a `failed_stages` count. Source/web sync keep their pre-existing log-and-continue severity.
+- `architect.runSeedMode` and `chronicler.Run` extract the per-candidate body into `seedCandidate`/`draftCandidateReport`; a candidate failure increments `Failed`, appends to `Errors` on the `RunResult`, logs, and continues. Candidate-list (infrastructure) failures still abort.
+
+Verification for this pass:
+- `go test ./internal/automation ./internal/architect ./internal/chronicler ./internal/api -count=1` (includes the new `TestDiscoveryLoopRunCycleContinuesPastFailedStages`, asserting engineer sync / chronicler / memory embedding still run after an engineer2 dispatch failure while the error still surfaces)
+
+## 3.10 Brittle string-matching where sentinels belong — *addressed in current hardening pass*
+
+Original findings:
 - `engineer.classifyExperimentFailure` is a prioritized `Contains`/prefix cascade over free-text failure summaries; an upstream wording change silently reclassifies failures into the `execution` default.
 - `api.GetArtifactContent` classifies errors via `strings.Contains` on error text rather than sentinel errors.
 - `openai_compat_chat.go` extracts JSON via fence-stripping + first-`{`/last-`}` (`extractJSONObjectString`) and sends no `response_format` — structured correctness depends entirely on the model obeying a prose instruction.
 
-## 3.11 Schema redundancy & operational sharp edges — *low–medium*
+Status: addressed in this worktree.
+- `internal/storage` now exports `ErrUnsupportedScheme` / `ErrArtifactPathMissing` / `ErrArtifactEscapesRoot`; `api.GetArtifactContent` classifies via `errors.Is` against those plus `fs.ErrNotExist` (the old `"no such file or directory"` substring never matched on Windows, so missing artifacts misclassified as 500s there).
+- The engineer2→engineer reason-string contract is now guarded by `TestBudgetTerminationReasonsClassifyStructurally`: every budget/timeout reason the supervisor can produce must classify to a specific `engineer_*` class in **both** the engineer2 session metadata and the v1 engineer classifier — wording drift on either side fails the test instead of silently degrading diagnostics. The prose `Contains` matching for provider-emitted failure summaries (Modal/local_python text) remains, since that text is inherently free-form; it is now bounded to genuinely external strings.
+- `runOpenAICompatStructuredChat` (DeepSeek/Kimi) now sends `response_format: {"type": "json_object"}`, making JSON output a server-side guarantee; `extractJSONObjectString` is retained as a defensive fallback.
 
+Verification for this pass:
+- `go test ./internal/storage ./internal/api ./internal/engineer ./internal/engineer2 -count=1`
+
+## 3.11 Schema redundancy & operational sharp edges — *partially addressed in current hardening pass; rest are documented deferrals*
+
+Original findings:
 - **Overlapping score tables:** `taste_scores` and `scout_evidence` carry very similar novelty/bridging/tractability/impact-style dimensions, while `scout_findings` has a narrower relevance/novelty/urgency/confidence shape. This is accreted redundancy, not a clean model, but the three tables are not identical.
 - The `workflow_runs_workflow_kind` and `proposals_status` CHECK constraints are dropped-and-readded wholesale in nearly every migration (016/018/020/026/028/031…). Each down must reconstruct the exact prior enum set by hand; an omitted value silently narrows the constraint. No single source of truth for these enum lists.
 - `memory_chunks.embedding` uses ivfflat (not HNSW) with no `lists` tuning and no documented `ANALYZE`/reindex step — recall/perf will degrade as the table grows.
 - `effective_experimentStatus` derives experiment status from the latest run at read time *and* writes it back via `syncExperimentStatusToLatestRun`, so the stored `experiments.status` column can diverge from what `GetExperimentDetail` returns (two sources of truth).
 - The hand-written SQL + manual scan-ordering (no sqlc) is repetitive and brittle: the report list SELECT appears ~3× and a column added in one place must be matched by a `Scan` arg in lockstep.
 
-## 3.12 Windows-host portability gaps — *low (real, but Linux/Modal is the deploy target)*
+Status: two items fixed, three explicitly deferred.
+- Migration `000042_memory_hnsw_index` swaps the `memory_chunks.embedding` index from untuned ivfflat to HNSW (cosine); down restores ivfflat.
+- `internal/research/enums.go` is now the canonical source for `WorkflowRunKinds` and `ProposalStatuses`; the DB-gated `internal/testdb/constraint_enums_test.go` compares the live `pg_get_constraintdef` literal sets against those lists and fails on any divergence. With §3.13's CI step, a migration that narrows either constraint now fails the PR.
+- Deferred (each needs a product/architecture decision, not a mechanical fix): consolidating the three score tables (data-model decision with backfill implications), choosing a single owner for `experiments.status` vs derived status (read- vs write-side contract change), and sqlc adoption (tooling/codegen decision across 18.5K LOC of hand SQL).
 
-Surfaced by running the test suite locally on Windows; all pass on Linux CI:
+Verification for this pass:
+- `make migrate` against local Postgres (applies 000041–000042), then the §3.13 DB-gated suite including both constraint guard tests
+
+## 3.12 Windows-host portability gaps — *addressed in current hardening pass (python-dependent tests remain host-env)*
+
+Original findings, surfaced by running the test suite locally on Windows:
 - `internal/storage/local.go` constructs storage URIs via `"file://" + targetPath` and resolves them with `url.Parse`. On Windows the drive letter (`C:\…`) makes `url.Parse` fail with "invalid port." The same pattern is exercised by the anthropic/gemini/openai PDF-attachment paths. It works on Linux/Modal but is a genuine portability gap (not just a test-fixture issue).
 - `internal/workspace` tests pass hardcoded Unix paths (`/research/autolab`) that `filepath.IsAbs` rejects on Windows; one test creates a symlink (Windows privilege error).
 - `local_python`/`socialnews`/`websearch` need a Python interpreter not present on the box.
 - Anthropic/Gemini HTTP clients use a bare `http.Client{Timeout}` without the tuned transport (dialer/TLS-handshake timeouts) and retry logic that OpenAI gets via `newProviderHTTPClient` — less robust under flaky networks.
 
-## 3.13 CI coverage gaps — *low–medium*
+Status: addressed in this worktree.
+- New `internal/storage/uri.go` (`FileURIFromPath` / `PathFromFileURI`) renders and parses `file://` URIs without `url.Parse`, handling Windows drive letters and all legacy persisted forms (`file:///data/x`, `file://C:\x`, `file://C:/x`). On Linux the canonical output is byte-identical to the old format, so persisted URIs are unaffected. All producers (`LocalStore.Save`, engineer workspace materializer, engineer2 dispatcher, reviewed-workspace launch) and consumers (`resolveURI`, providers attachment `filePathFromURI`, both `workspacePathFromURI` copies) now go through the helpers.
+- `internal/workspace` tests derive absolute roots from `t.TempDir()` and the snapshot test skips (Windows-only) when symlink creation lacks privileges. The `internal/opencode` client tests (one of the original six failing packages, via hardcoded `/tmp/workspace` against the client's `filepath.Abs` normalization) now use `t.TempDir()` + `normalizeDirectory` and pass on Windows.
+- Anthropic and Gemini analysis providers now build their HTTP clients via `newProviderHTTPClient` (dialer + TLS-handshake timeouts, keep-alive), matching OpenAI.
+- Remaining, by design: `local_python`/`socialnews`/`websearch` tests still require a host Python interpreter — an environment prerequisite, not a code defect. Linux CI installs none of these either; those packages' python-dependent tests are the only remaining Windows-local failures.
 
+Verification for this pass:
+- `go test ./internal/storage ./internal/workspace ./internal/engineer ./internal/engineer2 -count=1` (all pass on this Windows host; `internal/workspace` and the storage URI tests failed before this pass)
+- `go test ./internal/providers -count=1` (only the three pre-existing `TestLocalPython*` python-missing failures remain; the PDF-attachment URI tests now pass on Windows)
+
+## 3.13 CI coverage gaps — *addressed for the database gap in current hardening pass*
+
+Original findings:
 - `make ci` / `test.yml` **never touch a database** — `internal/integration/*` tests are gated behind `AUTOLAB_RUN_DB_INTEGRATION=1` and only run via the manual `make test-db-integration`, so DB-backed store logic is not covered by the main PR unit workflow. The separate `e2e.yml` workflow does run Postgres, migrations, seed, a compiled backend, and Playwright smoke.
 - The engineer2/critic/opencode harness has **no CI coverage** — its smoke (`smoke-engineer2.sh`) needs a real `opencode` binary + OpenAI credentials and never runs in Actions.
 - The frontend e2e depends on system Chrome (`PLAYWRIGHT_USE_SYSTEM_CHROME=1`) after several CI commits fighting the browser/video setup, indicating the harness is still somewhat fragile.
+
+Status: the database gap is addressed in this worktree. The `test.yml` backend job now runs a `pgvector/pgvector:pg17` service container and an explicit step:
+`AUTOLAB_RUN_DB_INTEGRATION=1 AUTOLAB_TEST_ADMIN_DATABASE_URL=postgres://lab:lab@localhost:5432/postgres?sslmode=disable go test ./internal/integration ./internal/research ./internal/testdb ./internal/engineer2 -count=1`
+so the DB-backed store/contract/migration/constraint-guard tests run on every PR (the engineer2 OpenCode e2e remains double-gated and skips without an `opencode` binary). Still manual/fragile, unchanged: the opencode live smoke (`make smoke-engineer2`, needs binary + credentials) and the system-Chrome Playwright dependency.
+
+Running the suite immediately paid for itself: it surfaced two integration tests silently broken by earlier hardening passes (never run since) — `TestBuild5OperatorControlPlane` assumed pre-§3.3 open-by-default admin routes (fixed: the test router now configures an env-fallback operator token and sends `X-Operator-Token`), and `TestBuild3ThreadProgramLifecycle` / `TestEngineer2ChroniclerHandoffReportsReviewedFullRun` assumed pre-§3.7 auto-published reports (fixed: assert drafted, then `PublishReport`). A related Windows-only artifact-content 500 (when `filepath.Rel` cannot relate an escaping path across drive roots) now maps to `ErrArtifactEscapesRoot` → 400.
+
+Verification for this pass:
+- YAML validated (`yaml.safe_load`); the exact step command run locally against Dockerized Postgres (see verification log at the end of §3.16) — all four packages pass
 
 ## 3.14 Documentation drift — *low (partly fixed in the current dirty tree)*
 
@@ -355,19 +410,30 @@ The original pass found `CLAUDE.md`, `AGENTS.md`, and `README.md` materially beh
 - The prior `AGENTS.md` bad find/replace (`Codex.ai/code`, `.Codex/launch.json`) is fixed in the dirty worktree.
 - The prior README macOS-path and broken `scout-mesh-vision.md` link claims are fixed in the dirty worktree.
 
-Remaining drift:
+Remaining drift (original):
 - README still references `.claude/launch.json`, but the repo only has `.claude/settings.local.json`.
 - The README/router admin-token mismatch is addressed by the §3.3 hardening pass.
 - `docs/archive/spec-feature-parity-audit.md` is internally inconsistent (line 55 says strategic governance is implemented; line 84 says it is still missing) and predates engineer2/critic entirely.
 
-## 3.15 Branch hygiene — *trivial*
+Status: addressed in this worktree. The README `.claude/launch.json` sentence is replaced with the real `docker compose up -d` + `make run`/`make web-dev` flow; `docs/archive/spec-feature-parity-audit.md` carries an explicit archive banner naming its inconsistency and pointing at this document; `CLAUDE.md`/`AGENTS.md` migration ranges updated to 000001–000042 (they had already drifted to "000038" once the §3.1/§3.6 migrations landed).
 
-Local remote-tracking refs show **43 stale `origin/claude/happy-franklin-*` agent branches** plus `origin/main`. The `codex/*` branches referenced in recent merge commits are not present locally. This was not refreshed from GitHub during verification, so treat it as a local-ref hygiene finding.
+## 3.15 Branch hygiene — *verified against GitHub; deletion left to the operator*
 
-## 3.16 Config/default mismatches — *low*
+Original finding: local remote-tracking refs show **43 stale `origin/claude/happy-franklin-*` agent branches** plus `origin/main`. The `codex/*` branches referenced in recent merge commits are not present locally. This was not refreshed from GitHub during verification, so treat it as a local-ref hygiene finding.
 
-- Code defaults both `DEFAULT_ANALYSIS_PROVIDER` and `DEFAULT_COMPUTE_PROVIDER` to `mock`, while `.env.example` sets `DEFAULT_COMPUTE_PROVIDER=modal`. That is fine as a sample production-ish env, but it is not the runtime default.
+Status: re-checked with `git fetch --prune origin` in this pass — nothing was pruned, so the **44 `claude/*` branches are live branches on GitHub**, not stale local refs. Deleting remote branches is an outward-facing destructive action and is deliberately not done by automation; recommended operator cleanup: `git push origin --delete claude/happy-franklin-…` (or GitHub's stale-branch UI) after confirming none hold unmerged work.
+
+## 3.16 Config/default mismatches — *addressed in current hardening pass*
+
+- Code defaults both `DEFAULT_ANALYSIS_PROVIDER` and `DEFAULT_COMPUTE_PROVIDER` to `mock`, while `.env.example` sets `DEFAULT_COMPUTE_PROVIDER=modal`. That is fine as a sample production-ish env, but it is not the runtime default. Status: `.env.example` now carries an explicit comment that the code default is `mock` and the sample opts into Modal.
 - CORS/header mismatch from §3.3 is addressed in this worktree by allowing `X-Operator-Token`.
+
+Verification log for the §3.8–§3.16 pass (commands run on this Windows host):
+- `go build ./...`, `go vet ./...`
+- `go test ./internal/mcpserver ./internal/engineer2 ./internal/engineer ./internal/research ./internal/app ./internal/automation ./internal/architect ./internal/chronicler ./internal/api ./internal/storage ./internal/workspace -count=1`
+- `go test ./internal/providers -count=1` (3 pre-existing python-missing `TestLocalPython*` failures only)
+- DB-gated (Dockerized Postgres): `AUTOLAB_RUN_DB_INTEGRATION=1 AUTOLAB_TEST_ADMIN_DATABASE_URL=postgres://lab:lab@localhost:5432/postgres?sslmode=disable go test ./internal/integration ./internal/research ./internal/testdb ./internal/engineer2 -count=1`
+- `git fetch --prune origin` (no refs pruned)
 
 ---
 
@@ -376,6 +442,6 @@ Local remote-tracking refs show **43 stale `origin/claude/happy-franklin-*` agen
 - **Go:** 1.25.5, module `github.com/Hrishnugg/AutoLab`. 246 Go files, ~71K physical Go LOC, 92 test files, 44 recursive Go packages / 35 top-level `internal/` directories.
 - **Largest packages:** `research` (18.5K), `providers` (7.7K), `api` (6.2K), `engineer2` (5.5K), `discoverysources` (4.8K), `engineer` (4.5K), `discoverymesh` (3.4K), `taste` (3.0K).
 - **Frontend:** ~110 TS/TSX files, 23 operator routes excluding redirect-only routes, 27 vitest files + 1 Playwright e2e.
-- **DB:** 38 migrations (000001–000038), PostgreSQL 17 + pgvector.
+- **DB:** 42 migrations (000001–000042 after the hardening passes), PostgreSQL 17 + pgvector.
 - **Git:** 102 commits, single author. Original snapshot was clean; follow-up verification saw a dirty worktree (`AGENTS.md`, `CLAUDE.md`, `README.md` modified; this report untracked). Open PR/issue counts were not reverified without network.
 - **No inline debt markers:** repo-wide grep for `TODO/FIXME/HACK/XXX` returns zero hits in Go/TS source — debt is tracked in design docs, not code comments.
