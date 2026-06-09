@@ -223,6 +223,53 @@ func TestDiscoveryLoopRunCycleReturnsEngineer2DispatchError(t *testing.T) {
 	}
 }
 
+func TestDiscoveryLoopRunCycleContinuesPastFailedStages(t *testing.T) {
+	engineerSyncer := &fakeEngineerSyncer{}
+	chroniclerRunner := &fakeChroniclerRunner{}
+	memoryEmbedder := &fakeMemoryEmbedder{}
+
+	loop := NewDiscoveryLoop(
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		&fakeArxivSyncer{},
+		nil,
+		nil,
+		&fakeScoutRunner{},
+		&fakeArchitectRunner{},
+		&fakeReviewerRunner{},
+		&fakeCouncilRunner{},
+		&fakeEngineerDispatcher{},
+		&fakeEngineerDispatcher{err: errors.New("boom")},
+		engineerSyncer,
+		chroniclerRunner,
+		&fakeManifestRebuilder{},
+		memoryEmbedder,
+		0,
+		0,
+		false,
+		10,
+		5,
+		4,
+		3,
+		3,
+		7,
+		11,
+	)
+
+	err := loop.RunCycle(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "engineer2 dispatch") {
+		t.Fatalf("expected engineer2 dispatch error to surface, got %v", err)
+	}
+	if engineerSyncer.calls != 1 {
+		t.Fatalf("expected engineer sync to run despite dispatch failure, got %d calls", engineerSyncer.calls)
+	}
+	if chroniclerRunner.calls != 1 {
+		t.Fatalf("expected chronicler to run despite dispatch failure, got %d calls", chroniclerRunner.calls)
+	}
+	if memoryEmbedder.calls != 1 {
+		t.Fatalf("expected memory embedding to run despite dispatch failure, got %d calls", memoryEmbedder.calls)
+	}
+}
+
 func TestDiscoveryLoopRunCycleIgnoresTypedNilSourceSyncer(t *testing.T) {
 	arxiv := &fakeArxivSyncer{}
 	var sourceSyncer discoverysources.DefaultSyncer = (*discoverysources.Service)(nil)

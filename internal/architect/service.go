@@ -45,6 +45,8 @@ type RunResult struct {
 	SkippedUnchanged  int      `json:"skipped_unchanged"`
 	ThreadIDs         []string `json:"thread_ids"`
 	ProposalIDs       []string `json:"proposal_ids"`
+	Failed            int      `json:"failed,omitempty"`
+	Errors            []string `json:"errors,omitempty"`
 }
 
 type Service struct {
@@ -130,89 +132,106 @@ func (s *Service) runSeedMode(ctx context.Context, req RunRequest) (RunResult, e
 		ProposalIDs:    make([]string, 0, len(candidates)),
 	}
 
+	// One bad candidate (LLM draft failure, persistence error) is recorded and
+	// skipped instead of aborting the whole batch.
 	for _, candidate := range candidates {
-		var threadParams research.EnsureThreadForResearchItemParams
-		var proposalParams research.CreateProposalParams
-		var draft *providers.ProposalDraft
-
-		if s.analyzer != nil {
-			draftValue, err := s.buildDraft(ctx, candidate)
-			if err != nil {
-				return RunResult{}, err
-			}
-			draft = &draftValue
-			threadParams, err = s.buildThreadFromDraft(candidate, draftValue)
-			if err != nil {
-				return RunResult{}, err
-			}
-			proposalParams, err = s.buildProposalFromDraft(candidate, draftValue, "")
-			if err != nil {
-				return RunResult{}, err
-			}
-		} else {
-			var err error
-			threadParams, err = s.buildThread(candidate)
-			if err != nil {
-				return RunResult{}, err
-			}
-
-			proposalParams, err = s.buildProposal(candidate, "")
-			if err != nil {
-				return RunResult{}, err
-			}
+		if err := ctx.Err(); err != nil {
+			return result, err
 		}
-
-		thread, createdThread, err := s.research.EnsureThreadForResearchItem(ctx, threadParams)
-		if err != nil {
-			return RunResult{}, fmt.Errorf("ensure thread for research item %s: %w", candidate.ResearchItemID, err)
-		}
-		if createdThread {
-			result.CreatedThreads++
-		} else {
-			result.ReusedThreads++
-		}
-		result.ThreadIDs = append(result.ThreadIDs, thread.ID)
-
-		proposalParams.ThreadID = thread.ID
-
-		proposal, createdProposal, err := s.research.CreateProposal(ctx, proposalParams)
-		if err != nil {
-			return RunResult{}, fmt.Errorf("create proposal for research item %s: %w", candidate.ResearchItemID, err)
-		}
-		if createdProposal {
-			var criteriaSpecs []providers.CriterionSpec
-			var criteriaHuman []string
-			if draft != nil {
-				criteriaHuman = draft.SuccessCriteria
-				criteriaSpecs = draft.SuccessCriteriaSpec
-			}
-			if err := s.persistProposalSuccessCriteria(ctx, proposal.ID, criteriaHuman, criteriaSpecs, proposalParams.EvaluationPlanJSON); err != nil {
-				return RunResult{}, fmt.Errorf("persist success criteria for proposal %s: %w", proposal.ID, err)
-			}
-			result.Proposed++
-			result.ProposalIDs = append(result.ProposalIDs, proposal.ID)
-		} else {
-			result.ExistingProposals++
-		}
-
-		if s.refresher != nil {
-			if err := s.refresher.ScheduleProposalAndThread(ctx, proposal.ID, thread.ID, "architect_created_or_updated_proposal"); err != nil {
-				return RunResult{}, fmt.Errorf("schedule manifest refresh from architect: %w", err)
-			}
-		}
-		if createdThread && s.strategic != nil {
-			if err := s.strategic.ScheduleThreadReview(ctx, thread.ID, "thread_created"); err != nil {
-				return RunResult{}, fmt.Errorf("schedule strategic thread review from architect: %w", err)
-			}
-		}
-		if createdThread && s.scheduler != nil {
-			if err := s.scheduler.ScheduleThreadPlan(ctx, thread.ID, "thread_created"); err != nil {
-				return RunResult{}, fmt.Errorf("schedule thread plan from architect seed path: %w", err)
+		if err := s.seedCandidate(ctx, candidate, &result); err != nil {
+			result.Failed++
+			result.Errors = append(result.Errors, fmt.Sprintf("candidate %s: %v", candidate.ResearchItemID, err))
+			if s.logger != nil {
+				s.logger.Error("architect seed candidate failed", "research_item_id", candidate.ResearchItemID, "error", err)
 			}
 		}
 	}
 
 	return result, nil
+}
+
+func (s *Service) seedCandidate(ctx context.Context, candidate research.ArchitectCandidate, result *RunResult) error {
+	var threadParams research.EnsureThreadForResearchItemParams
+	var proposalParams research.CreateProposalParams
+	var draft *providers.ProposalDraft
+
+	if s.analyzer != nil {
+		draftValue, err := s.buildDraft(ctx, candidate)
+		if err != nil {
+			return err
+		}
+		draft = &draftValue
+		threadParams, err = s.buildThreadFromDraft(candidate, draftValue)
+		if err != nil {
+			return err
+		}
+		proposalParams, err = s.buildProposalFromDraft(candidate, draftValue, "")
+		if err != nil {
+			return err
+		}
+	} else {
+		var err error
+		threadParams, err = s.buildThread(candidate)
+		if err != nil {
+			return err
+		}
+
+		proposalParams, err = s.buildProposal(candidate, "")
+		if err != nil {
+			return err
+		}
+	}
+
+	thread, createdThread, err := s.research.EnsureThreadForResearchItem(ctx, threadParams)
+	if err != nil {
+		return fmt.Errorf("ensure thread for research item %s: %w", candidate.ResearchItemID, err)
+	}
+	if createdThread {
+		result.CreatedThreads++
+	} else {
+		result.ReusedThreads++
+	}
+	result.ThreadIDs = append(result.ThreadIDs, thread.ID)
+
+	proposalParams.ThreadID = thread.ID
+
+	proposal, createdProposal, err := s.research.CreateProposal(ctx, proposalParams)
+	if err != nil {
+		return fmt.Errorf("create proposal for research item %s: %w", candidate.ResearchItemID, err)
+	}
+	if createdProposal {
+		var criteriaSpecs []providers.CriterionSpec
+		var criteriaHuman []string
+		if draft != nil {
+			criteriaHuman = draft.SuccessCriteria
+			criteriaSpecs = draft.SuccessCriteriaSpec
+		}
+		if err := s.persistProposalSuccessCriteria(ctx, proposal.ID, criteriaHuman, criteriaSpecs, proposalParams.EvaluationPlanJSON); err != nil {
+			return fmt.Errorf("persist success criteria for proposal %s: %w", proposal.ID, err)
+		}
+		result.Proposed++
+		result.ProposalIDs = append(result.ProposalIDs, proposal.ID)
+	} else {
+		result.ExistingProposals++
+	}
+
+	if s.refresher != nil {
+		if err := s.refresher.ScheduleProposalAndThread(ctx, proposal.ID, thread.ID, "architect_created_or_updated_proposal"); err != nil {
+			return fmt.Errorf("schedule manifest refresh from architect: %w", err)
+		}
+	}
+	if createdThread && s.strategic != nil {
+		if err := s.strategic.ScheduleThreadReview(ctx, thread.ID, "thread_created"); err != nil {
+			return fmt.Errorf("schedule strategic thread review from architect: %w", err)
+		}
+	}
+	if createdThread && s.scheduler != nil {
+		if err := s.scheduler.ScheduleThreadPlan(ctx, thread.ID, "thread_created"); err != nil {
+			return fmt.Errorf("schedule thread plan from architect seed path: %w", err)
+		}
+	}
+
+	return nil
 }
 
 func (s *Service) buildDraft(ctx context.Context, candidate research.ArchitectCandidate) (providers.ProposalDraft, error) {

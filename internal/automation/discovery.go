@@ -2,6 +2,7 @@ package automation
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -153,10 +154,23 @@ func (d *DiscoveryLoop) runCycle(ctx context.Context) error {
 
 	d.logger.Info("starting discovery cycle")
 
+	// Stage failures are isolated: a failing stage is recorded and the cycle
+	// keeps going, so one bad LLM call or provider hiccup no longer starves
+	// every downstream stage until the next tick. All stage errors are joined
+	// into the returned error; only context cancellation aborts early.
+	var stageErrs []error
+	failStage := func(stage string, err error) {
+		d.logger.Error("discovery cycle stage failed", "stage", stage, "error", err)
+		stageErrs = append(stageErrs, fmt.Errorf("%s: %w", stage, err))
+	}
+	cancelled := func() bool { return ctx.Err() != nil }
+
 	syncResult, err := d.arxivSyncer.SyncArxiv(ctx, ingest.SyncRequest{})
 	if err != nil {
-		d.logger.Error("discovery cycle arxiv sync failed", "error", err)
-		return fmt.Errorf("arxiv sync: %w", err)
+		failStage("arxiv sync", err)
+	}
+	if cancelled() {
+		return errors.Join(append(stageErrs, ctx.Err())...)
 	}
 
 	additionalFetched := 0
@@ -171,19 +185,19 @@ func (d *DiscoveryLoop) runCycle(ctx context.Context) error {
 			TriggerKind: "background",
 		})
 		if err != nil {
-			d.logger.Error("discovery cycle mesh batch failed", "error", err)
-			return fmt.Errorf("mesh discovery batch: %w", err)
+			failStage("mesh discovery batch", err)
+		} else {
+			meshBatchID = meshResult.BatchID
 		}
-		meshBatchID = meshResult.BatchID
 		arxivMergeResult, err := d.mesh.RunMerge(ctx, discoverymesh.MergeRequest{
 			Limit:  d.scoutLimit,
 			Source: "arxiv",
 		})
 		if err != nil {
-			d.logger.Error("discovery cycle arxiv merge batch failed", "error", err)
-			return fmt.Errorf("mesh arxiv merge batch: %w", err)
+			failStage("mesh arxiv merge batch", err)
+		} else {
+			meshMergeBatchID = arxivMergeResult.BatchID
 		}
-		meshMergeBatchID = arxivMergeResult.BatchID
 	} else if d.sourceSyncer != nil {
 		additionalResults, err := d.sourceSyncer.SyncDefaults(ctx)
 		if err != nil {
@@ -209,31 +223,43 @@ func (d *DiscoveryLoop) runCycle(ctx context.Context) error {
 		}
 	}
 
+	if cancelled() {
+		return errors.Join(append(stageErrs, ctx.Err())...)
+	}
+
 	if d.mesh == nil {
 		var err error
 		scoutResult, err = d.scoutRunner.Run(ctx, scout.RunRequest{Limit: d.scoutLimit})
 		if err != nil {
-			d.logger.Error("discovery cycle scout run failed", "error", err)
-			return fmt.Errorf("scout run: %w", err)
+			failStage("scout run", err)
 		}
+	}
+	if cancelled() {
+		return errors.Join(append(stageErrs, ctx.Err())...)
 	}
 
 	architectResult, err := d.architect.Run(ctx, architect.RunRequest{Limit: d.architectLimit})
 	if err != nil {
-		d.logger.Error("discovery cycle architect run failed", "error", err)
-		return fmt.Errorf("architect run: %w", err)
+		failStage("architect run", err)
+	}
+	if cancelled() {
+		return errors.Join(append(stageErrs, ctx.Err())...)
 	}
 
 	reviewResult, err := d.reviewer.Run(ctx, reviewer.RunRequest{Limit: d.reviewLimit})
 	if err != nil {
-		d.logger.Error("discovery cycle review run failed", "error", err)
-		return fmt.Errorf("review run: %w", err)
+		failStage("review run", err)
+	}
+	if cancelled() {
+		return errors.Join(append(stageErrs, ctx.Err())...)
 	}
 
 	councilResult, err := d.council.Run(ctx, council.RunRequest{Limit: d.councilLimit})
 	if err != nil {
-		d.logger.Error("discovery cycle council run failed", "error", err)
-		return fmt.Errorf("council run: %w", err)
+		failStage("council run", err)
+	}
+	if cancelled() {
+		return errors.Join(append(stageErrs, ctx.Err())...)
 	}
 
 	engineerDispatchResult := engineer.DispatchResult{}
@@ -241,37 +267,41 @@ func (d *DiscoveryLoop) runCycle(ctx context.Context) error {
 	if d.engineer2Dispatch != nil {
 		engineer2DispatchResult, err = d.engineer2Dispatch.Dispatch(ctx, engineer.DispatchRequest{Limit: d.engineerDispatchLimit})
 		if err != nil {
-			d.logger.Error("discovery cycle engineer2 dispatch failed", "error", err)
-			return fmt.Errorf("engineer2 dispatch: %w", err)
+			failStage("engineer2 dispatch", err)
 		}
 	} else if d.engineerDispatch != nil {
 		engineerDispatchResult, err = d.engineerDispatch.Dispatch(ctx, engineer.DispatchRequest{Limit: d.engineerDispatchLimit})
 		if err != nil {
-			d.logger.Error("discovery cycle engineer dispatch failed", "error", err)
-			return fmt.Errorf("engineer dispatch: %w", err)
+			failStage("engineer dispatch", err)
 		}
 	} else {
-		return fmt.Errorf("engineer dispatch: dispatcher not configured")
+		failStage("engineer dispatch", fmt.Errorf("dispatcher not configured"))
+	}
+	if cancelled() {
+		return errors.Join(append(stageErrs, ctx.Err())...)
 	}
 
 	engineerSyncResult, err := d.engineerSync.Sync(ctx, engineer.SyncRequest{Limit: d.engineerSyncLimit})
 	if err != nil {
-		d.logger.Error("discovery cycle engineer sync failed", "error", err)
-		return fmt.Errorf("engineer sync: %w", err)
+		failStage("engineer sync", err)
+	}
+	if cancelled() {
+		return errors.Join(append(stageErrs, ctx.Err())...)
 	}
 
 	chroniclerResult, err := d.chronicler.Run(ctx, chronicler.RunRequest{Limit: d.engineerSyncLimit})
 	if err != nil {
-		d.logger.Error("discovery cycle chronicler run failed", "error", err)
-		return fmt.Errorf("chronicler run: %w", err)
+		failStage("chronicler run", err)
 	}
 
 	manifestPublished := chroniclerResult.Published > 0
+	if cancelled() {
+		return errors.Join(append(stageErrs, ctx.Err())...)
+	}
 
 	memoryResult, err := d.memoryEmbed.Run(ctx, memory.RunRequest{Limit: d.memoryEmbedLimit})
 	if err != nil {
-		d.logger.Error("discovery cycle memory embedding failed", "error", err)
-		return fmt.Errorf("memory embedding: %w", err)
+		failStage("memory embedding", err)
 	}
 
 	d.logger.Info(
@@ -299,7 +329,8 @@ func (d *DiscoveryLoop) runCycle(ctx context.Context) error {
 		"reports_published", chroniclerResult.Published,
 		"manifest_published", manifestPublished,
 		"memory_embedded_documents", memoryResult.EmbeddedDocuments,
+		"failed_stages", len(stageErrs),
 	)
 
-	return nil
+	return errors.Join(stageErrs...)
 }

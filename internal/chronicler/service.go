@@ -39,6 +39,8 @@ type RunResult struct {
 	Published       int      `json:"published"`
 	ExistingReports int      `json:"existing_reports"`
 	ReportIDs       []string `json:"report_ids"`
+	Failed          int      `json:"failed,omitempty"`
+	Errors          []string `json:"errors,omitempty"`
 }
 
 type Service struct {
@@ -105,52 +107,68 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		ReportIDs: make([]string, 0, len(candidates)),
 	}
 
+	// One bad candidate (synthesis, artifact save, persistence) is recorded and
+	// skipped instead of discarding the whole batch's progress.
 	for _, candidate := range candidates {
-		reportJSON, markdown, summary, conclusionsJSON, openQuestionsJSON, recommendedNextStepsJSON, err := s.buildReportArtifacts(ctx, candidate)
-		if err != nil {
-			return RunResult{}, err
+		if err := ctx.Err(); err != nil {
+			return result, err
 		}
-
-		markdownURI, mdChecksum, mdSize, err := s.saveArtifact(ctx, fmt.Sprintf("reports/%s/report.md", candidate.ExperimentID), []byte(markdown))
-		if err != nil {
-			return RunResult{}, err
+		if err := s.draftCandidateReport(ctx, candidate, &result); err != nil {
+			result.Failed++
+			result.Errors = append(result.Errors, fmt.Sprintf("experiment %s: %v", candidate.ExperimentID, err))
+			if s.logger != nil {
+				s.logger.Error("chronicler candidate failed", "experiment_id", candidate.ExperimentID, "error", err)
+			}
 		}
-		reportJSONURI, jsonChecksum, jsonSize, err := s.saveArtifact(ctx, fmt.Sprintf("reports/%s/report.json", candidate.ExperimentID), reportJSON)
-		if err != nil {
-			return RunResult{}, err
-		}
-
-		proposalID := candidate.ProposalID
-		experimentID := candidate.ExperimentID
-		report, created, err := s.research.CreateReport(ctx, research.CreateReportParams{
-			ThreadID:                 candidate.ThreadID,
-			ProposalID:               &proposalID,
-			ExperimentID:             &experimentID,
-			Title:                    reportTitle(candidate),
-			Summary:                  summary,
-			ConclusionsJSON:          conclusionsJSON,
-			OpenQuestionsJSON:        openQuestionsJSON,
-			RecommendedNextStepsJSON: recommendedNextStepsJSON,
-			StorageURI:               markdownURI,
-			Status:                   "draft",
-		})
-		if err != nil {
-			return RunResult{}, err
-		}
-		if !created {
-			result.ExistingReports++
-			continue
-		}
-
-		if err := s.attachReportArtifacts(ctx, report.ID, candidate, markdownURI, mdChecksum, mdSize, reportJSONURI, jsonChecksum, jsonSize); err != nil {
-			return RunResult{}, err
-		}
-
-		result.Drafted++
-		result.ReportIDs = append(result.ReportIDs, report.ID)
 	}
 
 	return result, nil
+}
+
+func (s *Service) draftCandidateReport(ctx context.Context, candidate research.ChroniclerCandidate, result *RunResult) error {
+	reportJSON, markdown, summary, conclusionsJSON, openQuestionsJSON, recommendedNextStepsJSON, err := s.buildReportArtifacts(ctx, candidate)
+	if err != nil {
+		return err
+	}
+
+	markdownURI, mdChecksum, mdSize, err := s.saveArtifact(ctx, fmt.Sprintf("reports/%s/report.md", candidate.ExperimentID), []byte(markdown))
+	if err != nil {
+		return err
+	}
+	reportJSONURI, jsonChecksum, jsonSize, err := s.saveArtifact(ctx, fmt.Sprintf("reports/%s/report.json", candidate.ExperimentID), reportJSON)
+	if err != nil {
+		return err
+	}
+
+	proposalID := candidate.ProposalID
+	experimentID := candidate.ExperimentID
+	report, created, err := s.research.CreateReport(ctx, research.CreateReportParams{
+		ThreadID:                 candidate.ThreadID,
+		ProposalID:               &proposalID,
+		ExperimentID:             &experimentID,
+		Title:                    reportTitle(candidate),
+		Summary:                  summary,
+		ConclusionsJSON:          conclusionsJSON,
+		OpenQuestionsJSON:        openQuestionsJSON,
+		RecommendedNextStepsJSON: recommendedNextStepsJSON,
+		StorageURI:               markdownURI,
+		Status:                   "draft",
+	})
+	if err != nil {
+		return err
+	}
+	if !created {
+		result.ExistingReports++
+		return nil
+	}
+
+	if err := s.attachReportArtifacts(ctx, report.ID, candidate, markdownURI, mdChecksum, mdSize, reportJSONURI, jsonChecksum, jsonSize); err != nil {
+		return err
+	}
+
+	result.Drafted++
+	result.ReportIDs = append(result.ReportIDs, report.ID)
+	return nil
 }
 
 func (s *Service) PublishReport(ctx context.Context, reportID string) (research.Report, error) {
