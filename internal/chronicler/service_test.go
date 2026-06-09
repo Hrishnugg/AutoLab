@@ -1,33 +1,38 @@
 package chronicler
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
 
+	"github.com/Hrishnugg/AutoLab/internal/providers"
 	"github.com/Hrishnugg/AutoLab/internal/research"
 )
 
 func TestBuildReportArtifacts(t *testing.T) {
+	ctx := context.Background()
 	service := NewService(nil, nil, nil)
 	metricsJSON, _ := json.Marshal(map[string]any{
 		"primary_metric":  0.71,
 		"validation_loss": 0.44,
 	})
 
-	reportJSON, markdown, summary, conclusions, openQuestions, recommendedNextSteps, err := service.buildReportArtifacts(research.ChroniclerCandidate{
-		ExperimentID:    "experiment-1",
-		ProposalID:      "proposal-1",
-		ThreadID:        "thread-1",
-		ExperimentName:  "Experiment A",
-		ProposalTitle:   "Proposal A",
-		ProposalSummary: "Proposal summary",
-		Hypothesis:      "Test the core claim",
-		RunID:           "run-1",
-		ProviderName:    "mock",
-		ProviderRunID:   "mock-run-1",
-		MetricsJSON:     metricsJSON,
-		CostCents:       468,
+	reportJSON, markdown, summary, conclusions, openQuestions, recommendedNextSteps, err := service.buildReportArtifacts(ctx, research.ChroniclerCandidate{
+		ExperimentID:     "experiment-1",
+		ProposalID:       "proposal-1",
+		ThreadID:         "thread-1",
+		ExperimentName:   "Experiment A",
+		ExperimentStatus: "succeeded",
+		ProposalTitle:    "Proposal A",
+		ProposalSummary:  "Proposal summary",
+		Hypothesis:       "Test the core claim",
+		RunID:            "run-1",
+		ProviderName:     "mock",
+		ProviderRunID:    "mock-run-1",
+		RunStatus:        "succeeded",
+		MetricsJSON:      metricsJSON,
+		CostCents:        468,
 	})
 	if err != nil {
 		t.Fatalf("buildReportArtifacts returned error: %v", err)
@@ -47,6 +52,7 @@ func TestBuildReportArtifacts(t *testing.T) {
 }
 
 func TestBuildReportArtifactsIncludesEngineerV2ReviewedContext(t *testing.T) {
+	ctx := context.Background()
 	service := NewService(nil, nil, nil)
 	parentRunID := "authoring-run-1"
 	gitSHA := "abc123reviewed"
@@ -55,11 +61,12 @@ func TestBuildReportArtifactsIncludesEngineerV2ReviewedContext(t *testing.T) {
 	confidence := 0.91
 	sessionID := "engineer-session-1"
 
-	reportJSON, markdown, _, conclusions, _, _, err := service.buildReportArtifacts(research.ChroniclerCandidate{
+	reportJSON, markdown, _, conclusions, _, _, err := service.buildReportArtifacts(ctx, research.ChroniclerCandidate{
 		ExperimentID:            "experiment-1",
 		ProposalID:              "proposal-1",
 		ThreadID:                "thread-1",
 		ExperimentName:          "Reviewed Experiment",
+		ExperimentStatus:        "succeeded",
 		ProposalTitle:           "Proposal A",
 		ProposalSummary:         "Proposal summary",
 		Hypothesis:              "Test the core claim",
@@ -67,6 +74,7 @@ func TestBuildReportArtifactsIncludesEngineerV2ReviewedContext(t *testing.T) {
 		ParentRunID:             &parentRunID,
 		ProviderName:            "modal",
 		ProviderRunID:           "modal-run-1",
+		RunStatus:               "succeeded",
 		MetricsJSON:             []byte(`{"accuracy":0.94}`),
 		CostCents:               812,
 		GitSHA:                  &gitSHA,
@@ -127,4 +135,112 @@ func TestBuildReportArtifactsIncludesEngineerV2ReviewedContext(t *testing.T) {
 			t.Fatalf("expected markdown to contain %q, got:\n%s", expected, markdown)
 		}
 	}
+}
+
+func TestBuildReportArtifactsForFailedRunDoesNotClaimSuccess(t *testing.T) {
+	ctx := context.Background()
+	service := NewService(nil, nil, nil)
+
+	reportJSON, markdown, summary, conclusions, openQuestions, recommendedNextSteps, err := service.buildReportArtifacts(ctx, research.ChroniclerCandidate{
+		ExperimentID:      "experiment-failed",
+		ProposalID:        "proposal-1",
+		ThreadID:          "thread-1",
+		ExperimentName:    "Failed Experiment",
+		ExperimentStatus:  "failed",
+		ProposalTitle:     "Proposal A",
+		ProposalSummary:   "Proposal summary",
+		Hypothesis:        "Test the core claim",
+		RunID:             "run-failed",
+		ProviderName:      "modal",
+		ProviderRunID:     "modal-run-failed",
+		RunStatus:         "failed",
+		FailureSummary:    "modal process exited with code 2",
+		FailureClass:      "execution",
+		FailureStage:      "execution",
+		RecommendedAction: "inspect_logs",
+		MetricsJSON:       []byte(`{}`),
+		CostCents:         72,
+		CostSource:        "modal_resource_estimate",
+	})
+	if err != nil {
+		t.Fatalf("buildReportArtifacts returned error: %v", err)
+	}
+	for _, output := range []string{string(reportJSON), markdown, summary, string(conclusions), string(openQuestions), string(recommendedNextSteps)} {
+		if strings.Contains(strings.ToLower(output), "completed successfully") {
+			t.Fatalf("failed report should not claim success, got %q", output)
+		}
+	}
+	for _, expected := range []string{
+		"Run Status: failed",
+		"modal process exited with code 2",
+		"Recommended Operator Action: inspect_logs",
+		"Classify the failure reason",
+	} {
+		if !strings.Contains(markdown, expected) {
+			t.Fatalf("expected markdown to contain %q, got:\n%s", expected, markdown)
+		}
+	}
+}
+
+func TestBuildReportArtifactsUsesComposerSynthesis(t *testing.T) {
+	ctx := context.Background()
+	service := NewService(nil, nil, nil).WithReportComposer(fakeReportComposer{})
+
+	reportJSON, markdown, summary, conclusions, openQuestions, recommendedNextSteps, err := service.buildReportArtifacts(ctx, research.ChroniclerCandidate{
+		ExperimentID:     "experiment-composed",
+		ProposalID:       "proposal-1",
+		ThreadID:         "thread-1",
+		ExperimentName:   "Composed Experiment",
+		ExperimentStatus: "succeeded",
+		ProposalTitle:    "Proposal A",
+		ProposalSummary:  "Proposal summary",
+		Hypothesis:       "Test the core claim",
+		RunID:            "run-composed",
+		ProviderName:     "modal",
+		ProviderRunID:    "modal-run-composed",
+		RunStatus:        "succeeded",
+		MetricsJSON:      []byte(`{"score":0.93}`),
+		CostCents:        92,
+		CostSource:       "modal_resource_estimate",
+	})
+	if err != nil {
+		t.Fatalf("buildReportArtifacts returned error: %v", err)
+	}
+	if summary != "provider-composed summary" {
+		t.Fatalf("expected composer summary, got %q", summary)
+	}
+	for _, expected := range []string{
+		"provider-composed summary",
+		"provider interpretation",
+		"What variance source remains?",
+		"Draft the follow-up ablation.",
+	} {
+		if !strings.Contains(markdown, expected) {
+			t.Fatalf("expected markdown to contain %q, got:\n%s", expected, markdown)
+		}
+	}
+	if !strings.Contains(string(reportJSON), "provider interpretation") || !strings.Contains(string(conclusions), "provider interpretation") {
+		t.Fatalf("expected composed conclusions in report payload, report=%s conclusions=%s", reportJSON, conclusions)
+	}
+	if !strings.Contains(string(openQuestions), "variance") || !strings.Contains(string(recommendedNextSteps), "ablation") {
+		t.Fatalf("expected composed question/step JSON, questions=%s steps=%s", openQuestions, recommendedNextSteps)
+	}
+}
+
+type fakeReportComposer struct{}
+
+func (fakeReportComposer) ComposeReport(context.Context, providers.ReportSynthesisRequest) (providers.ReportSynthesis, error) {
+	return providers.ReportSynthesis{
+		Summary: "provider-composed summary",
+		Conclusions: providers.ReportConclusions{
+			Outcome:        "succeeded",
+			Evidence:       "score=0.93",
+			Limitations:    "single seed only",
+			Interpretation: "provider interpretation",
+			CostProvenance: "modal_resource_estimate",
+		},
+		OpenQuestions:        []string{"What variance source remains?"},
+		RecommendedNextSteps: []string{"Draft the follow-up ablation."},
+		Call:                 nil,
+	}, nil
 }

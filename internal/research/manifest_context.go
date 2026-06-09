@@ -1001,6 +1001,7 @@ func (s *Store) listReportsByClause(ctx context.Context, clause, id string, limi
 			updated_at
 		FROM reports
 		WHERE %s
+		  AND status = 'published'
 		ORDER BY updated_at DESC
 		LIMIT $2
 	`, clause), id, limit)

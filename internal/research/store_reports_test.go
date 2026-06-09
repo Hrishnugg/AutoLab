@@ -141,6 +141,73 @@ func TestListChroniclerCandidatesLegacyProviderRunStillWorks(t *testing.T) {
 	}
 }
 
+func TestListChroniclerCandidatesIncludesFailedTerminalRuns(t *testing.T) {
+	ctx := context.Background()
+	db := testdb.New(t)
+	experiment := testdb.SeedExperiment(t, ctx, db.Store)
+
+	run := createReportTestRun(t, ctx, db.Store, experiment.ID, nil, "modal", "failed-provider-run", "running", `{}`)
+	syncReportTestRunWithFailure(t, ctx, db.Store, experiment.ID, run.ID, "failed", "modal process exited with code 2", "execution", "execution", true, "inspect_logs")
+
+	candidates, err := db.Store.ListChroniclerCandidates(ctx, 10)
+	if err != nil {
+		t.Fatalf("list chronicler candidates: %v", err)
+	}
+	if len(candidates) != 1 {
+		t.Fatalf("expected one failed-run candidate, got %+v", candidates)
+	}
+	got := candidates[0]
+	if got.RunID != run.ID || got.RunStatus != "failed" || got.ExperimentStatus != "failed" {
+		t.Fatalf("expected failed run candidate, got %+v", got)
+	}
+	if got.FailureSummary != "modal process exited with code 2" || got.FailureClass != "execution" || got.FailureStage != "execution" || !got.Retryable || got.RecommendedAction != "inspect_logs" {
+		t.Fatalf("expected failure diagnostics, got %+v", got)
+	}
+}
+
+func TestCreateReportDraftThenPublish(t *testing.T) {
+	ctx := context.Background()
+	db := testdb.New(t)
+	experiment := testdb.SeedExperiment(t, ctx, db.Store)
+
+	proposalID := experiment.ProposalID
+	experimentID := experiment.ID
+	report, created, err := db.Store.CreateReport(ctx, research.CreateReportParams{
+		ThreadID:                 experiment.ThreadID,
+		ProposalID:               &proposalID,
+		ExperimentID:             &experimentID,
+		Title:                    "Draft report",
+		Summary:                  "Needs operator review.",
+		ConclusionsJSON:          []byte(`{"outcome":"failed"}`),
+		OpenQuestionsJSON:        []byte(`["what failed?"]`),
+		RecommendedNextStepsJSON: []byte(`["inspect logs"]`),
+		StorageURI:               "file:///tmp/report.md",
+		Status:                   "draft",
+	})
+	if err != nil {
+		t.Fatalf("create report: %v", err)
+	}
+	if !created || report.Status != "draft" {
+		t.Fatalf("expected created draft report, created=%t report=%+v", created, report)
+	}
+
+	published, err := db.Store.PublishReport(ctx, report.ID)
+	if err != nil {
+		t.Fatalf("publish report: %v", err)
+	}
+	if published.ID != report.ID || published.Status != "published" {
+		t.Fatalf("expected published report, got %+v", published)
+	}
+
+	reports, err := db.Store.ListPublishedReports(ctx, 10)
+	if err != nil {
+		t.Fatalf("list published reports: %v", err)
+	}
+	if len(reports) != 1 || reports[0].ID != report.ID {
+		t.Fatalf("expected published report in published list, got %+v", reports)
+	}
+}
+
 func createReportTestRun(t *testing.T, ctx context.Context, store *research.Store, experimentID string, parentRunID *string, providerName, providerRunID, status, metadata string) research.ExperimentRun {
 	t.Helper()
 	run, err := store.CreateExperimentRun(ctx, research.CreateExperimentRunParams{
@@ -162,6 +229,30 @@ func createReportTestRun(t *testing.T, ctx context.Context, store *research.Stor
 	}
 	time.Sleep(time.Millisecond)
 	return run
+}
+
+func syncReportTestRunWithFailure(t *testing.T, ctx context.Context, store *research.Store, experimentID, runID, status, summary, class, stage string, retryable bool, recommendedAction string) {
+	t.Helper()
+	now := time.Now().UTC()
+	if err := store.ApplyExperimentRunSync(ctx, research.ApplyExperimentRunSyncParams{
+		ExperimentID:              experimentID,
+		RunID:                     runID,
+		Status:                    status,
+		MetricsJSON:               json.RawMessage(`{}`),
+		CostCents:                 13,
+		CostSource:                "modal_resource_estimate",
+		StartedAt:                 &now,
+		FinishedAt:                &now,
+		FailureSummary:            summary,
+		FailureClass:              class,
+		FailureStage:              stage,
+		Retryable:                 retryable,
+		RecommendedOperatorAction: recommendedAction,
+		ProviderMetadataJSON:      json.RawMessage(`{}`),
+	}); err != nil {
+		t.Fatalf("sync failed experiment run %s: %v", runID, err)
+	}
+	time.Sleep(time.Millisecond)
 }
 
 func syncReportTestRun(t *testing.T, ctx context.Context, store *research.Store, experimentID, runID, status, metrics string, costCents int64, metadata string) {

@@ -1,8 +1,8 @@
 import { useNavigate, useSearch } from '@tanstack/react-router';
-import { useCallback, useMemo } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { fetchApi } from '@/lib/api-client';
-import { formatRelativeTime, truncateId } from '@/lib/format';
+import { useCallback, useMemo, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { fetchApi, postApi } from '@/lib/api-client';
+import { formatApiError, formatRelativeTime, truncateId } from '@/lib/format';
 import { useLiveSubscription } from '@/lib/live-updates';
 import { StatusDot } from '@/components/ui/status-dot';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -56,6 +56,8 @@ function formatStatusLabel(value: string): string {
 export function EntityListsPage() {
   const search = useSearch({ from: '/entities' });
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const [reportActionError, setReportActionError] = useState<string | null>(null);
   const tab = (search.tab as EntityTab) || 'threads';
   useLiveSubscription({
     topics: ['threads', 'proposals', 'experiments', 'reports'],
@@ -86,6 +88,25 @@ export function EntityListsPage() {
   const experiments = experimentsData?.items ?? [];
   const reports = reportsData?.items ?? [];
 
+  const publishReportMutation = useMutation({
+    mutationFn: (reportId: string) => postApi(`/api/v1/admin/reports/${reportId}/publish`),
+    onMutate: () => {
+      setReportActionError(null);
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['reports'] }),
+        queryClient.invalidateQueries({ queryKey: ['threads'] }),
+        queryClient.invalidateQueries({ queryKey: ['manifests'] }),
+        queryClient.invalidateQueries({ queryKey: ['control-plane'] }),
+        queryClient.invalidateQueries({ queryKey: ['audit'] }),
+      ]);
+    },
+    onError: (error) => {
+      setReportActionError(formatApiError(error, 'Publish report failed'));
+    },
+  });
+
   const setTab = useCallback(
     (t: EntityTab) => {
       navigate({ to: '/entities', search: { tab: t }, replace: true });
@@ -99,7 +120,9 @@ export function EntityListsPage() {
       heldThreads: threads.filter((item) => item.allocation.dispatch_policy === 'hold').length,
       councilProposals: proposals.filter((item) => item.status === 'council_required').length,
       successfulExperiments: experiments.filter((item) => item.latest_run_status === 'succeeded').length,
+      draftReports: reports.filter((item) => item.status === 'draft').length,
       publishedReports: reports.filter((item) => item.status === 'published').length,
+      totalReports: reports.length,
     }),
     [threads, proposals, experiments, reports],
   );
@@ -154,7 +177,7 @@ export function EntityListsPage() {
         <SummaryCard label="Active Threads" value={summary.activeThreads} tone="forest" detail={`${summary.heldThreads} held`} />
         <SummaryCard label="Council Queue" value={summary.councilProposals} tone="amber" detail="awaiting decision" />
         <SummaryCard label="Successful Runs" value={summary.successfulExperiments} tone="forest" detail="latest outcomes" />
-        <SummaryCard label="Published Reports" value={summary.publishedReports} tone="forest" detail="available now" />
+        <SummaryCard label="Reports" value={summary.totalReports} tone="forest" detail={`${summary.publishedReports} published · ${summary.draftReports} draft`} />
       </div>
 
       {/* Tab content */}
@@ -168,7 +191,15 @@ export function EntityListsPage() {
       )}
       {tab === 'proposals' && <ProposalsTab items={proposals} isLoading={proposalsLoading} />}
       {tab === 'experiments' && <ExperimentsTab items={experiments} isLoading={experimentsLoading} />}
-      {tab === 'reports' && <ReportsTab items={reports} isLoading={reportsLoading} />}
+      {tab === 'reports' && (
+        <ReportsTab
+          items={reports}
+          isLoading={reportsLoading}
+          actionError={reportActionError}
+          publishPendingId={publishReportMutation.isPending ? publishReportMutation.variables : undefined}
+          onPublishDraft={(reportId) => publishReportMutation.mutate(reportId)}
+        />
+      )}
     </div>
   );
 }
@@ -379,9 +410,15 @@ function ExperimentsTab({
 function ReportsTab({
   items,
   isLoading,
+  actionError,
+  publishPendingId,
+  onPublishDraft,
 }: {
   items: ReportListItem[];
   isLoading: boolean;
+  actionError: string | null;
+  publishPendingId?: string;
+  onPublishDraft: (reportId: string) => void;
 }) {
   const visibleItems = items.slice(0, ENTITY_HUB_ROW_LIMIT);
 
@@ -390,29 +427,53 @@ function ReportsTab({
 
   return (
     <div className="glass-panel p-1">
+      {actionError && (
+        <p className="px-4 py-3 font-body text-xs text-coral" role="alert">
+          {actionError}
+        </p>
+      )}
       <table className="w-full">
         <thead>
           <tr className="border-b border-white/30">
             <th className="px-4 py-3 text-left font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary">Title</th>
             <th className="px-4 py-3 text-left font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary w-[80px]">Status</th>
+            <th className="px-4 py-3 text-right font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary w-[110px]">Action</th>
             <th className="px-4 py-3 text-right font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary w-[90px]">Created</th>
           </tr>
         </thead>
         <tbody>
-          {visibleItems.map((r) => (
-            <tr key={r.id} className="border-b border-white/20 hover:bg-white/30 transition-colors">
-              <td className="px-4 py-3">
-                <p className="font-body text-sm text-text-primary">{r.title}</p>
-                <p className="font-body text-xs text-text-muted truncate max-w-[600px]">{r.summary}</p>
-              </td>
-              <td className="px-4 py-3">
-                <span className={`inline-block px-2.5 py-0.5 rounded-md font-body text-[11px] font-medium ${STATUS_PILL[r.status] ?? 'bg-white/40 text-text-secondary'}`}>
-                  {formatStatusLabel(r.status).toLowerCase()}
-                </span>
-              </td>
-              <td className="px-4 py-3 text-right font-body text-xs text-text-muted">{formatRelativeTime(r.created_at)}</td>
-            </tr>
-          ))}
+          {visibleItems.map((r) => {
+            const isDraft = r.status === 'draft';
+            const isPublishing = publishPendingId === r.id;
+            return (
+              <tr key={r.id} className="border-b border-white/20 hover:bg-white/30 transition-colors">
+                <td className="px-4 py-3">
+                  <p className="font-body text-sm text-text-primary">{r.title}</p>
+                  <p className="font-body text-xs text-text-muted truncate max-w-[600px]">{r.summary}</p>
+                </td>
+                <td className="px-4 py-3">
+                  <span className={`inline-block px-2.5 py-0.5 rounded-md font-body text-[11px] font-medium ${STATUS_PILL[r.status] ?? 'bg-white/40 text-text-secondary'}`}>
+                    {formatStatusLabel(r.status).toLowerCase()}
+                  </span>
+                </td>
+                <td className="px-4 py-3 text-right">
+                  {isDraft ? (
+                    <button
+                      type="button"
+                      disabled={Boolean(publishPendingId)}
+                      onClick={() => onPublishDraft(r.id)}
+                      className="rounded-md border border-forest/25 bg-forest/10 px-2.5 py-1 font-body text-[11px] font-medium text-forest transition-colors hover:bg-forest/15 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {isPublishing ? 'Publishing...' : 'Publish'}
+                    </button>
+                  ) : (
+                    <span className="font-body text-[11px] text-text-muted">Published</span>
+                  )}
+                </td>
+                <td className="px-4 py-3 text-right font-body text-xs text-text-muted">{formatRelativeTime(r.created_at)}</td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
       {items.length > visibleItems.length && (

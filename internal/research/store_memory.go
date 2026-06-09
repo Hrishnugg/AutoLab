@@ -305,7 +305,8 @@ func (s *Store) SearchReports(ctx context.Context, query string, limit int) ([]R
 					plainto_tsquery('simple', $1)
 				) AS match_strength
 			FROM reports
-			WHERE to_tsvector('simple', regexp_replace(lower(title || ' ' || summary), '[^a-z0-9]+', ' ', 'g'))
+			WHERE status = 'published'
+			  AND to_tsvector('simple', regexp_replace(lower(title || ' ' || summary), '[^a-z0-9]+', ' ', 'g'))
 				@@ plainto_tsquery('simple', $1)
 		)
 		SELECT

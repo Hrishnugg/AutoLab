@@ -75,6 +75,56 @@ func (h *Handler) ListReports(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *Handler) PublishReport(w http.ResponseWriter, r *http.Request) {
+	if h.research == nil {
+		notImplemented(w, "reports")
+		return
+	}
+
+	reportID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if reportID == "" {
+		writeError(w, http.StatusBadRequest, "missing_report_id", "")
+		return
+	}
+
+	var report research.Report
+	var err error
+	if publisher, ok := h.chronicler.(chronicler.Publisher); ok {
+		report, err = publisher.PublishReport(r.Context(), reportID)
+	} else {
+		report, err = h.research.PublishReport(r.Context(), reportID)
+	}
+	if err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	operator := OperatorNameFromContext(r.Context())
+	if operator == "" {
+		operator = "human"
+	}
+	if err := h.recordAuditEvent(r.Context(), research.CreateAuditEventParams{
+		ActorKind:  "human",
+		ActorRef:   operator,
+		EventType:  "report.published",
+		TargetKind: "report",
+		TargetID:   &reportID,
+		PayloadJSON: mustMarshalJSON(map[string]any{
+			"thread_id":     report.ThreadID,
+			"proposal_id":   report.ProposalID,
+			"experiment_id": report.ExperimentID,
+			"storage_uri":   report.StorageURI,
+		}),
+	}); err != nil {
+		h.serverError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"report": report,
+	})
+}
+
 func (h *Handler) ListExperiments(w http.ResponseWriter, r *http.Request) {
 	if !h.requireDB(w) {
 		return

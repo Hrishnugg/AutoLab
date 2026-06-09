@@ -291,6 +291,19 @@ Verification for this pass:
 
 `internal/chronicler/buildReportArtifacts` does **no LLM synthesis** — summary, conclusions, "open questions," and "next steps" are deterministic string formatting, and the latter two are the *same two hardcoded sentences for every report* regardless of content. The candidate filter is `e.status='succeeded'` and the summary hardcodes "completed successfully," so **failed or inconclusive experiments never produce a report** (a real loss of signal for a research lab). Reports are always created `status="published"` directly — the `draft`/`superseded` lifecycle states exist in schema but are never used; there is no human review gate before publish.
 
+Status: addressed in this worktree. Chronicler now uses an optional provider-backed report synthesis contract (`ReportComposer`) implemented by OpenAI-compatible, Anthropic, Gemini, and mock analysis providers. The default app wiring passes the configured analysis provider into Chronicler, persists Chronicler LLM traces, and falls back to deterministic draft synthesis if provider synthesis fails. Candidate selection now includes terminal non-success provider runs (`failed`, `timed_out`, `cancelled`) while still excluding Engineer2 authoring-only runs. Generated reports are created as `draft` instead of auto-published; `POST /api/v1/admin/reports/{id}/publish` publishes a reviewed report, records an audit event, emits live updates, inserts the chronicler discovery entry, and schedules the existing manifest/taste/strategic/architect follow-ups. Manifest/thread-program/memory report lookups now consume published reports only, so drafts do not contaminate working memory. The operator entities UI shows draft and published report counts and exposes a draft-only Publish action.
+
+Verification for this pass:
+- `go test ./internal/providers -run 'TestMockAnalysisProviderComposeReportFailedRun|TestDoesNotExist' -count=1`
+- `go test ./internal/chronicler ./internal/research ./internal/api ./internal/app ./internal/automation -count=1`
+- `go test ./... -run TestDoesNotExist`
+- `go build ./...`
+- `cd web && npx tsc -b --pretty false`
+- `cd web && npx vitest run src/routes/entities src/routes/dashboard src/lib/schemas/entities.ts`
+- `cd web && npm run build`
+- `cd web && npm run lint` (passes with the repo's existing 22 React hook warnings)
+- `git diff --check` (no whitespace errors; only CRLF conversion warnings on Windows)
+
 ## 3.8 Engineer2 agent auth/isolation weaknesses — *medium*
 
 - The session MCP **bearer token's random suffix is generated but not persisted/validated** — session-bound tool auth effectively trusts only the `session:<id>:` prefix. This is a real weakness, but bounded: read tools still require an existing engineer session row, and signal delivery requires a live registered session listener.

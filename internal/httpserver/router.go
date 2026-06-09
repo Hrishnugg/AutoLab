@@ -212,6 +212,7 @@ func NewRouterWithOptions(handler *api.Handler, opts RouterOptions) http.Handler
 				r.Post("/admin/engineer/dispatch", handler.RunEngineerDispatch)
 				r.Post("/admin/engineer/sync", handler.RunEngineerSync)
 				r.Post("/admin/chronicler/run", handler.RunChronicler)
+				r.Post("/admin/reports/{id}/publish", handler.PublishReport)
 				r.Post("/admin/taste/backtest", handler.RunTasteBacktest)
 				r.Post("/admin/taste/compare", handler.RunTasteComparison)
 				r.Post("/admin/taste/convergence/run", handler.RunTasteConvergence)

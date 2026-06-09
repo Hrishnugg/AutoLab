@@ -295,6 +295,7 @@ func (d *DiscoveryLoop) runCycle(ctx context.Context) error {
 		"engineer_dispatched", engineerDispatchResult.Dispatched,
 		"engineer2_dispatched", engineer2DispatchResult.Dispatched,
 		"engineer_synced", engineerSyncResult.Processed,
+		"reports_drafted", chroniclerResult.Drafted,
 		"reports_published", chroniclerResult.Published,
 		"manifest_published", manifestPublished,
 		"memory_embedded_documents", memoryResult.EmbeddedDocuments,

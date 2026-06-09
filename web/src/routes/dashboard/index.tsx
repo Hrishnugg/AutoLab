@@ -172,7 +172,7 @@ export function PipelineDashboardPage() {
             Research Pipeline
           </h1>
           <p className="max-w-[640px] font-body text-[15px] leading-[1.55] text-text-body">
-            Automated discovery, triage, and experimentation across arXiv, GitHub, HuggingFace, and OpenAlex. Six autonomous stages from ingestion through published reports.
+            Automated discovery, triage, and experimentation across arXiv, GitHub, HuggingFace, and OpenAlex. Six autonomous stages from ingestion through reviewed reports.
           </p>
         </div>
 
@@ -295,7 +295,7 @@ export function PipelineDashboardPage() {
             <SectionLabel>Recent Reports</SectionLabel>
           </div>
           {reports.length === 0 ? (
-            <p className="py-4 font-body text-sm text-text-muted">No reports published</p>
+            <p className="py-4 font-body text-sm text-text-muted">No reports yet</p>
           ) : (
             <div className="space-y-0">
               {reports.map((report) => (
@@ -305,6 +305,8 @@ export function PipelineDashboardPage() {
                   </h3>
                   <div className="flex items-center gap-2 font-body text-[11px] leading-3 text-text-subtle">
                     <span className="max-w-[220px] truncate">{formatReportMetaTag(threadSlugById.get(report.thread_id), report.title)}</span>
+                    <span className="text-text-faint">•</span>
+                    <span className={report.status === 'published' ? 'text-forest' : 'text-text-muted'}>{report.status}</span>
                     <span className="text-text-faint">•</span>
                     <span className="shrink-0">{formatRelativeTime(report.created_at)}</span>
                   </div>

@@ -358,7 +358,11 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		engineerSyncer = engineerService
 		engineerReader = engineerService
 		engineerController = engineerService
-		chroniclerRunner = chronicler.NewService(logger, researchStore, artifactStore).WithManifestRefresher(manifestRefresher).WithTasteScheduler(tasteScheduler).WithStrategicScheduler(strategicScheduler).WithArchitectScheduler(architectScheduler)
+		chroniclerService := chronicler.NewService(logger, researchStore, artifactStore).WithManifestRefresher(manifestRefresher).WithTasteScheduler(tasteScheduler).WithStrategicScheduler(strategicScheduler).WithArchitectScheduler(architectScheduler)
+		if reportComposer, ok := analysisProvider.(providers.ReportComposer); ok {
+			chroniclerService = chroniclerService.WithReportComposer(reportComposer)
+		}
+		chroniclerRunner = chroniclerService
 		discoverySourceService := buildDiscoverySourceSyncer(logger, researchStore, cfg)
 		if discoverySourceService != nil {
 			discoverySourceSyncer = discoverySourceService

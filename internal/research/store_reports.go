@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"encoding/json"
+
+	"github.com/Hrishnugg/AutoLab/internal/live"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -16,6 +18,7 @@ type ChroniclerCandidate struct {
 	ThreadID                string
 	ProposalID              string
 	ExperimentName          string
+	ExperimentStatus        string
 	ProposalTitle           string
 	ProposalSummary         string
 	Hypothesis              string
@@ -23,8 +26,15 @@ type ChroniclerCandidate struct {
 	ParentRunID             *string
 	ProviderName            string
 	ProviderRunID           string
+	RunStatus               string
+	FailureSummary          string
+	FailureClass            string
+	FailureStage            string
+	Retryable               bool
+	RecommendedAction       string
 	MetricsJSON             json.RawMessage
 	CostCents               int64
+	CostSource              string
 	GitSHA                  *string
 	Iteration               *int
 	WorkspaceURI            string
@@ -86,6 +96,7 @@ func (s *Store) ListChroniclerCandidates(ctx context.Context, limit int) ([]Chro
 			e.thread_id::text,
 			e.proposal_id::text,
 			e.name,
+			e.status,
 			COALESCE(p.title, '') AS proposal_title,
 			COALESCE(p.summary, '') AS proposal_summary,
 			COALESCE(p.hypothesis, '') AS hypothesis,
@@ -93,8 +104,15 @@ func (s *Store) ListChroniclerCandidates(ctx context.Context, limit int) ([]Chro
 			CASE WHEN er.parent_run_id IS NULL THEN NULL ELSE er.parent_run_id::text END,
 			er.provider_name,
 			COALESCE(er.provider_run_id, ''),
+			er.status,
+			COALESCE(er.failure_summary, ''),
+			COALESCE(er.failure_class, ''),
+			COALESCE(er.failure_stage, ''),
+			er.retryable,
+			COALESCE(er.recommended_operator_action, ''),
 			er.metrics,
 			er.cost_cents,
+			er.cost_source,
 			CASE WHEN er.git_sha IS NULL THEN NULL ELSE er.git_sha END,
 			er.iteration,
 			er.workspace_uri,
@@ -121,8 +139,15 @@ func (s *Store) ListChroniclerCandidates(ctx context.Context, limit int) ([]Chro
 				parent_run_id,
 				provider_name,
 				provider_run_id,
+				status,
+				failure_summary,
+				failure_class,
+				failure_stage,
+				retryable,
+				recommended_operator_action,
 				metrics,
 				cost_cents,
+				cost_source,
 				git_sha,
 				iteration,
 				workspace_uri,
@@ -131,7 +156,7 @@ func (s *Store) ListChroniclerCandidates(ctx context.Context, limit int) ([]Chro
 				updated_at
 			FROM experiment_runs er
 			WHERE er.experiment_id = e.id
-			  AND er.status = 'succeeded'
+			  AND er.status IN ('succeeded', 'failed', 'timed_out', 'cancelled')
 			  AND er.provider_name <> 'engineer2'
 			ORDER BY
 				CASE
@@ -164,7 +189,7 @@ func (s *Store) ListChroniclerCandidates(ctx context.Context, limit int) ([]Chro
 			LIMIT 1
 		) final_review ON TRUE
 		LEFT JOIN proposals p ON p.id = e.proposal_id
-		WHERE e.status = 'succeeded'
+		WHERE e.status IN ('succeeded', 'failed', 'cancelled')
 		  AND NOT EXISTS (
 			SELECT 1
 			FROM reports r
@@ -187,6 +212,7 @@ func (s *Store) ListChroniclerCandidates(ctx context.Context, limit int) ([]Chro
 			&candidate.ThreadID,
 			&candidate.ProposalID,
 			&candidate.ExperimentName,
+			&candidate.ExperimentStatus,
 			&candidate.ProposalTitle,
 			&candidate.ProposalSummary,
 			&candidate.Hypothesis,
@@ -194,8 +220,15 @@ func (s *Store) ListChroniclerCandidates(ctx context.Context, limit int) ([]Chro
 			&candidate.ParentRunID,
 			&candidate.ProviderName,
 			&candidate.ProviderRunID,
+			&candidate.RunStatus,
+			&candidate.FailureSummary,
+			&candidate.FailureClass,
+			&candidate.FailureStage,
+			&candidate.Retryable,
+			&candidate.RecommendedAction,
 			&candidate.MetricsJSON,
 			&candidate.CostCents,
+			&candidate.CostSource,
 			&candidate.GitSHA,
 			&candidate.Iteration,
 			&candidate.WorkspaceURI,
@@ -334,6 +367,61 @@ func (s *Store) CreateReport(ctx context.Context, params CreateReportParams) (Re
 	}
 
 	return report, created, nil
+}
+
+func (s *Store) PublishReport(ctx context.Context, reportID string) (Report, error) {
+	if s.db == nil {
+		return Report{}, fmt.Errorf("database not configured")
+	}
+
+	var report Report
+	err := s.db.QueryRow(ctx, `
+		UPDATE reports
+		SET status = 'published',
+			updated_at = NOW()
+		WHERE id = $1::uuid
+		  AND status IN ('draft', 'published')
+		RETURNING
+			id::text,
+			thread_id::text,
+			CASE WHEN proposal_id IS NULL THEN NULL ELSE proposal_id::text END,
+			CASE WHEN experiment_id IS NULL THEN NULL ELSE experiment_id::text END,
+			title,
+			summary,
+			recommended_next_steps,
+			status,
+			storage_uri,
+			created_at,
+			updated_at
+	`, reportID).Scan(
+		&report.ID,
+		&report.ThreadID,
+		&report.ProposalID,
+		&report.ExperimentID,
+		&report.Title,
+		&report.Summary,
+		&report.RecommendedNextStepsJSON,
+		&report.Status,
+		&report.StorageURI,
+		&report.CreatedAt,
+		&report.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Report{}, fmt.Errorf("report %q not found or not publishable", reportID)
+		}
+		return Report{}, fmt.Errorf("publish report: %w", err)
+	}
+
+	refs := []live.Ref{{Kind: live.RefThread, ID: report.ThreadID}}
+	if report.ProposalID != nil && strings.TrimSpace(*report.ProposalID) != "" {
+		refs = append(refs, live.Ref{Kind: live.RefProposal, ID: strings.TrimSpace(*report.ProposalID)})
+	}
+	if report.ExperimentID != nil && strings.TrimSpace(*report.ExperimentID) != "" {
+		refs = append(refs, live.Ref{Kind: live.RefExperiment, ID: strings.TrimSpace(*report.ExperimentID)})
+	}
+	s.publishLiveUpdate("report_published", []string{live.TopicReports, live.TopicThreads, live.TopicControlPlane}, refs...)
+	return report, nil
 }
 
 func (s *Store) ListReports(ctx context.Context, params ListReportsParams) ([]Report, error) {
