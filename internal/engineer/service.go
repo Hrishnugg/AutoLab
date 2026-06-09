@@ -1666,6 +1666,15 @@ func engineerDispatchCandidateFromExperiment(experiment research.Experiment) (re
 	}, nil
 }
 
+// ClassifyExperimentFailureSummary exposes failure classification for
+// cross-package contract tests: engineer2 produces the structured reason
+// strings (budget_*, timeout:*, blocked:*, architect_revision:*) that this
+// classifier consumes, and a round-trip test in engineer2 guards that wording
+// drift cannot silently reclassify them into the generic execution bucket.
+func ClassifyExperimentFailureSummary(status, failureSummary string) (class, stage string, retryable bool, action string) {
+	return classifyExperimentFailure(status, failureSummary)
+}
+
 func classifyExperimentFailure(status, failureSummary string) (string, string, bool, string) {
 	status = strings.ToLower(strings.TrimSpace(status))
 	summary := strings.ToLower(strings.TrimSpace(failureSummary))
@@ -1680,7 +1689,8 @@ func classifyExperimentFailure(status, failureSummary string) (string, string, b
 		return "provider_run_expired", "sync", true, "rerun_or_verify"
 	case strings.HasPrefix(summary, "budget_iteration_cap"):
 		return "engineer_iteration_cap", "engineer_authoring", true, "review_iterations"
-	case strings.HasPrefix(summary, "budget_total_turns"), strings.HasPrefix(summary, "budget_total_cost_cents"):
+	case strings.HasPrefix(summary, "budget_total_turns"), strings.HasPrefix(summary, "budget_total_cost_cents"),
+		strings.HasPrefix(summary, "budget_iteration_turns"), strings.HasPrefix(summary, "budget_iteration_tokens"):
 		return "engineer_budget_exceeded", "engineer_authoring", false, "raise_budget_or_review"
 	case strings.HasPrefix(summary, "budget_disk_hard_quota"):
 		return "engineer_disk_exhausted", "engineer_authoring", true, "clear_workspaces_or_raise_quota"

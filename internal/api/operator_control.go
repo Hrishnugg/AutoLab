@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"net/http"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/architect"
 	"github.com/Hrishnugg/AutoLab/internal/jobs"
 	"github.com/Hrishnugg/AutoLab/internal/research"
+	"github.com/Hrishnugg/AutoLab/internal/storage"
 )
 
 func (h *Handler) GetControlPlaneOverview(w http.ResponseWriter, r *http.Request) {
@@ -220,11 +222,11 @@ func (h *Handler) GetArtifactContent(w http.ResponseWriter, r *http.Request) {
 	content, _, err := h.artifactStore.ReadURI(r.Context(), item.StorageURI)
 	if err != nil {
 		switch {
-		case strings.Contains(err.Error(), "escapes configured root"),
-			strings.Contains(err.Error(), "unsupported artifact scheme"),
-			strings.Contains(err.Error(), "artifact path missing"):
+		case errors.Is(err, storage.ErrUnsupportedScheme),
+			errors.Is(err, storage.ErrArtifactPathMissing),
+			errors.Is(err, storage.ErrArtifactEscapesRoot):
 			writeError(w, http.StatusBadRequest, "invalid_artifact_location", "")
-		case strings.Contains(err.Error(), "no such file or directory"):
+		case errors.Is(err, fs.ErrNotExist):
 			writeError(w, http.StatusNotFound, "artifact_content_not_found", "")
 		default:
 			h.serverError(w, err)

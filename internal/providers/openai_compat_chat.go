@@ -28,7 +28,12 @@ func runOpenAICompatStructuredChat(ctx context.Context, provider *OpenAIAnalysis
 				"content": userText,
 			},
 		},
-		"stream": false,
+		// DeepSeek and Kimi/Moonshot both support OpenAI-style JSON mode; this
+		// makes structured output a server-side guarantee instead of relying
+		// on the prose instruction alone. extractJSONObjectString remains as a
+		// defensive fallback for models that still wrap the object.
+		"response_format": map[string]any{"type": "json_object"},
+		"stream":          false,
 	}
 
 	requestBytes, err := json.Marshal(body)

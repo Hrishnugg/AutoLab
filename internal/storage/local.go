@@ -2,11 +2,19 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+)
+
+// Sentinel errors for artifact URI resolution. HTTP handlers classify failures
+// with errors.Is instead of matching error text.
+var (
+	ErrUnsupportedScheme   = errors.New("unsupported artifact scheme")
+	ErrArtifactPathMissing = errors.New("artifact path missing")
+	ErrArtifactEscapesRoot = errors.New("artifact path escapes configured root")
 )
 
 type LocalStore struct {
@@ -40,7 +48,7 @@ func (s *LocalStore) Save(ctx context.Context, relativePath string, data []byte)
 		return "", fmt.Errorf("move artifact into place: %w", err)
 	}
 
-	return "file://" + targetPath, nil
+	return FileURIFromPath(targetPath), nil
 }
 
 func (s *LocalStore) Root() (string, error) {
@@ -77,17 +85,14 @@ func (s *LocalStore) resolveURI(storageURI string) (string, error) {
 		return "", fmt.Errorf("resolve artifacts root symlinks: %w", err)
 	}
 
-	parsed, err := url.Parse(strings.TrimSpace(storageURI))
+	targetPath, err := PathFromFileURI(storageURI)
 	if err != nil {
-		return "", fmt.Errorf("parse artifact uri: %w", err)
-	}
-	if parsed.Scheme != "file" {
-		return "", fmt.Errorf("unsupported artifact scheme %q", parsed.Scheme)
+		return "", err
 	}
 
-	targetPath := filepath.Clean(parsed.Path)
+	targetPath = filepath.Clean(targetPath)
 	if targetPath == "." || targetPath == "" {
-		return "", fmt.Errorf("artifact path missing")
+		return "", ErrArtifactPathMissing
 	}
 
 	resolvedTarget, err := filepath.EvalSymlinks(targetPath)
@@ -103,7 +108,7 @@ func (s *LocalStore) resolveURI(storageURI string) (string, error) {
 		return "", fmt.Errorf("relativize artifact path: %w", err)
 	}
 	if rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-		return "", fmt.Errorf("artifact path escapes configured root")
+		return "", ErrArtifactEscapesRoot
 	}
 
 	return resolvedTarget, nil
