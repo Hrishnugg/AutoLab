@@ -526,7 +526,8 @@ func engineerSessionFailureMetadata(reason, sessionStatus string) (string, strin
 	switch {
 	case strings.HasPrefix(reason, "budget_iteration_cap"):
 		return "engineer_iteration_cap", "engineer_authoring", true, "review_iterations"
-	case strings.HasPrefix(reason, "budget_total_turns"), strings.HasPrefix(reason, "budget_total_cost_cents"):
+	case strings.HasPrefix(reason, "budget_total_turns"), strings.HasPrefix(reason, "budget_total_cost_cents"),
+		strings.HasPrefix(reason, "budget_iteration_turns"), strings.HasPrefix(reason, "budget_iteration_tokens"):
 		return "engineer_budget_exceeded", "engineer_authoring", false, "raise_budget_or_review"
 	case strings.HasPrefix(reason, "budget_disk_hard_quota"):
 		return "engineer_disk_exhausted", "engineer_authoring", true, "clear_workspaces_or_raise_quota"
@@ -693,10 +694,13 @@ func (s *Session) RefreshUsageState(ctx context.Context) error {
 	for _, iteration := range iterations {
 		totalTurns += iteration.TurnCount
 	}
+	iterTurns, iterTokens := currentIterationUsage(iterations)
 
 	s.mu.Lock()
 	s.state.IterationCount = row.IterationCount
 	s.state.TotalTurns = totalTurns
+	s.state.IterationTurns = iterTurns
+	s.state.IterationTokens = iterTokens
 	s.state.TotalCostCents = row.TotalCostCents
 	if !row.StartedAt.IsZero() {
 		s.state.StartedAt = row.StartedAt.UTC()

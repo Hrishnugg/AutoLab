@@ -43,6 +43,7 @@ type DispatcherConfig struct {
 	EngineerBuildModel           string
 	EngineerIterationCap         int
 	EngineerTurnsPerIteration    int
+	EngineerTokensPerIteration   int
 	EngineerDollarsPerExperiment int64
 	EngineerSessionTimeout       time.Duration
 	EngineerDiskHardQuotaMB      int64
@@ -423,11 +424,13 @@ func (d *Dispatcher) buildWorkspaceSeedFiles(ctx context.Context, candidate rese
 
 func (d *Dispatcher) buildBudget() Budget {
 	return Budget{
-		IterationCap:   d.deps.Config.EngineerIterationCap,
-		TotalTurnsCap:  d.deps.Config.EngineerTotalTurnsCap,
-		TotalCostCents: d.deps.Config.EngineerTotalCostCents,
-		WallClock:      d.deps.Config.EngineerSessionTimeout,
-		DiskHardBytes:  d.deps.Config.EngineerDiskHardQuotaMB * 1024 * 1024,
+		IterationCap:       d.deps.Config.EngineerIterationCap,
+		TotalTurnsCap:      d.deps.Config.EngineerTotalTurnsCap,
+		TurnsPerIteration:  d.deps.Config.EngineerTurnsPerIteration,
+		TokensPerIteration: int64(d.deps.Config.EngineerTokensPerIteration),
+		TotalCostCents:     d.deps.Config.EngineerTotalCostCents,
+		WallClock:          d.deps.Config.EngineerSessionTimeout,
+		DiskHardBytes:      d.deps.Config.EngineerDiskHardQuotaMB * 1024 * 1024,
 	}
 }
 

@@ -844,6 +844,7 @@ func buildEngineerRuntime(
 			EngineerBuildModel:           cfg.EngineerBuildModel,
 			EngineerIterationCap:         cfg.EngineerIterationCap,
 			EngineerTurnsPerIteration:    cfg.EngineerTurnsPerIteration,
+			EngineerTokensPerIteration:   cfg.EngineerTokensPerIteration,
 			EngineerDollarsPerExperiment: cfg.EngineerDollarsPerExperimentCents,
 			EngineerSessionTimeout:       cfg.EngineerSessionTimeout,
 			EngineerDiskHardQuotaMB:      cfg.EngineerDiskHardQuotaMB,
