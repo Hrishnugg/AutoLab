@@ -191,6 +191,13 @@ func (h *Handler) GetExperiment(w http.ResponseWriter, r *http.Request) {
 		Retryable         bool            `json:"retryable"`
 		RecommendedAction string          `json:"recommended_operator_action"`
 		CostCents         int64           `json:"cost_cents"`
+		CostSource        string          `json:"cost_source"`
+		CostObservedAt    *time.Time      `json:"cost_observed_at"`
+		ProviderState     string          `json:"provider_observed_state"`
+		ProviderObserved  *time.Time      `json:"provider_observed_at"`
+		ProviderExitCode  *int            `json:"provider_exit_code"`
+		ReconcileAttempts int             `json:"provider_reconcile_attempts"`
+		ProviderLastError string          `json:"provider_last_error"`
 		Seed              int             `json:"seed"`
 		Metrics           json.RawMessage `json:"metrics"`
 		ProviderMetadata  json.RawMessage `json:"provider_metadata"`
@@ -217,6 +224,13 @@ func (h *Handler) GetExperiment(w http.ResponseWriter, r *http.Request) {
 			Retryable:         item.Retryable,
 			RecommendedAction: item.RecommendedOperatorAction,
 			CostCents:         item.CostCents,
+			CostSource:        item.CostSource,
+			CostObservedAt:    item.CostObservedAt,
+			ProviderState:     item.ProviderObservedState,
+			ProviderObserved:  item.ProviderObservedAt,
+			ProviderExitCode:  item.ProviderExitCode,
+			ReconcileAttempts: item.ProviderReconcileAttempts,
+			ProviderLastError: item.ProviderLastError,
 			Seed:              item.Seed,
 			Metrics:           item.MetricsJSON,
 			ProviderMetadata:  item.ProviderMetadata,

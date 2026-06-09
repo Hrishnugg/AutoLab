@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/Hrishnugg/AutoLab/internal/live"
+	"github.com/Hrishnugg/AutoLab/internal/providerstate"
 )
 
 type Experiment struct {
@@ -45,6 +46,7 @@ type ExperimentRun struct {
 	FailureStage              string
 	Retryable                 bool
 	RecommendedOperatorAction string
+	CostSource                string
 }
 
 type EnsureExperimentParams struct {
@@ -78,6 +80,7 @@ type CreateExperimentRunParams struct {
 	FailureStage              string
 	Retryable                 bool
 	RecommendedOperatorAction string
+	CostSource                string
 	ProviderMetadataJSON      json.RawMessage
 }
 
@@ -96,6 +99,7 @@ type UpdateExperimentRunLaunchParams struct {
 	FailureStage              string
 	Retryable                 bool
 	RecommendedOperatorAction string
+	CostSource                string
 	ProviderMetadataJSON      json.RawMessage
 }
 
@@ -121,6 +125,8 @@ type ApplyExperimentRunSyncParams struct {
 	Status                    string
 	MetricsJSON               json.RawMessage
 	CostCents                 int64
+	CostSource                string
+	CostObservedAt            *time.Time
 	StartedAt                 *time.Time
 	FinishedAt                *time.Time
 	FailureSummary            string
@@ -128,6 +134,11 @@ type ApplyExperimentRunSyncParams struct {
 	FailureStage              string
 	Retryable                 bool
 	RecommendedOperatorAction string
+	ProviderObservedState     string
+	ProviderObservedAt        *time.Time
+	ProviderExitCode          *int
+	ProviderReconcileAttempts *int
+	ProviderLastError         string
 	ProviderMetadataJSON      json.RawMessage
 }
 
@@ -148,6 +159,13 @@ type ExperimentRunDetail struct {
 	Retryable                 bool            `json:"retryable"`
 	RecommendedOperatorAction string          `json:"recommended_operator_action,omitempty"`
 	CostCents                 int64           `json:"cost_cents"`
+	CostSource                string          `json:"cost_source"`
+	CostObservedAt            *time.Time      `json:"cost_observed_at,omitempty"`
+	ProviderObservedState     string          `json:"provider_observed_state"`
+	ProviderObservedAt        *time.Time      `json:"provider_observed_at,omitempty"`
+	ProviderExitCode          *int            `json:"provider_exit_code,omitempty"`
+	ProviderReconcileAttempts int             `json:"provider_reconcile_attempts"`
+	ProviderLastError         string          `json:"provider_last_error"`
 	Seed                      int             `json:"seed"`
 	MetricsJSON               json.RawMessage `json:"metrics,omitempty"`
 	ProviderMetadata          json.RawMessage `json:"provider_metadata,omitempty"`
@@ -340,9 +358,10 @@ func (s *Store) CreateExperimentRun(ctx context.Context, params CreateExperiment
 			failure_stage,
 			retryable,
 			recommended_operator_action,
+			cost_source,
 			provider_metadata
 		) VALUES (
-			$1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17
+			$1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18
 		)
 		RETURNING
 			id::text,
@@ -358,7 +377,8 @@ func (s *Store) CreateExperimentRun(ctx context.Context, params CreateExperiment
 			failure_class,
 			failure_stage,
 			retryable,
-			recommended_operator_action
+			recommended_operator_action,
+			cost_source
 	`,
 		params.ExperimentID,
 		nullableStringPtr(params.ParentRunID),
@@ -376,6 +396,7 @@ func (s *Store) CreateExperimentRun(ctx context.Context, params CreateExperiment
 		params.FailureStage,
 		params.Retryable,
 		params.RecommendedOperatorAction,
+		params.CostSource,
 		coalesceJSON(params.ProviderMetadataJSON, json.RawMessage(`{}`)),
 	).Scan(
 		&run.ID,
@@ -392,6 +413,7 @@ func (s *Store) CreateExperimentRun(ctx context.Context, params CreateExperiment
 		&run.FailureStage,
 		&run.Retryable,
 		&run.RecommendedOperatorAction,
+		&run.CostSource,
 	)
 	if err != nil {
 		return ExperimentRun{}, fmt.Errorf("create experiment run: %w", err)
@@ -421,7 +443,8 @@ func (s *Store) UpdateExperimentRunLaunch(ctx context.Context, params UpdateExpe
 				failure_stage = $12,
 				retryable = $13,
 				recommended_operator_action = $14,
-				provider_metadata = $15,
+				cost_source = $15,
+				provider_metadata = $16,
 				updated_at = NOW()
 			WHERE id = $1::uuid
 			  AND experiment_id = $2::uuid
@@ -440,6 +463,7 @@ func (s *Store) UpdateExperimentRunLaunch(ctx context.Context, params UpdateExpe
 			params.FailureStage,
 			params.Retryable,
 			params.RecommendedOperatorAction,
+			params.CostSource,
 			coalesceJSON(params.ProviderMetadataJSON, json.RawMessage(`{}`)),
 		); err != nil {
 			return fmt.Errorf("update experiment run launch: %w", err)
@@ -533,24 +557,38 @@ func (s *Store) ApplyExperimentRunSync(ctx context.Context, params ApplyExperime
 			SET status = $2,
 				metrics = $3,
 				cost_cents = $4,
-				started_at = COALESCE($5, started_at),
-				finished_at = $6,
-				failure_summary = $7,
-				failure_class = $8,
-				failure_stage = $9,
-				retryable = $10,
-				recommended_operator_action = $11,
-				provider_metadata = $12,
+				cost_source = COALESCE(NULLIF($5, ''), cost_source),
+				cost_observed_at = COALESCE($6, cost_observed_at),
+				started_at = COALESCE($7, started_at),
+				finished_at = $8,
+				provider_observed_state = COALESCE(NULLIF($9, ''), provider_observed_state),
+				provider_observed_at = COALESCE($10, provider_observed_at),
+				provider_exit_code = $11,
+				provider_reconcile_attempts = COALESCE($12, provider_reconcile_attempts),
+				provider_last_error = $13,
+				failure_summary = $14,
+				failure_class = $15,
+				failure_stage = $16,
+				retryable = $17,
+				recommended_operator_action = $18,
+				provider_metadata = $19,
 				updated_at = NOW()
 			WHERE id = $1::uuid
-			  AND experiment_id = $13::uuid
+			  AND experiment_id = $20::uuid
 		`,
 			params.RunID,
 			params.Status,
 			coalesceJSON(params.MetricsJSON, json.RawMessage(`{}`)),
 			params.CostCents,
+			params.CostSource,
+			params.CostObservedAt,
 			params.StartedAt,
 			params.FinishedAt,
+			params.ProviderObservedState,
+			params.ProviderObservedAt,
+			params.ProviderExitCode,
+			params.ProviderReconcileAttempts,
+			params.ProviderLastError,
 			params.FailureSummary,
 			params.FailureClass,
 			params.FailureStage,
@@ -574,6 +612,123 @@ func (s *Store) ApplyExperimentRunSync(ctx context.Context, params ApplyExperime
 
 	s.publishLiveUpdate("experiment_run_synced", []string{live.TopicExperiments, live.TopicControlPlane}, live.Ref{Kind: live.RefExperiment, ID: strings.TrimSpace(params.ExperimentID)})
 	return nil
+}
+
+func (s *Store) GetProviderRunState(ctx context.Context, providerName, providerRunID string) (providerstate.RunState, error) {
+	if s.db == nil {
+		return providerstate.RunState{}, fmt.Errorf("database not configured")
+	}
+
+	var state providerstate.RunState
+	var metadataJSON json.RawMessage
+	err := s.db.QueryRow(ctx, `
+		SELECT
+			experiment_id::text,
+			id::text,
+			provider_name,
+			COALESCE(provider_run_id, ''),
+			status,
+			workspace_uri,
+			started_at,
+			finished_at,
+			cost_cents,
+			cost_source,
+			cost_observed_at,
+			provider_observed_state,
+			provider_observed_at,
+			provider_exit_code,
+			provider_reconcile_attempts,
+			provider_last_error,
+			provider_metadata
+		FROM experiment_runs
+		WHERE provider_name = $1
+		  AND provider_run_id = $2
+		ORDER BY updated_at DESC
+		LIMIT 1
+	`, providerName, providerRunID).Scan(
+		&state.ExperimentID,
+		&state.RunID,
+		&state.ProviderName,
+		&state.ProviderRunID,
+		&state.Status,
+		&state.WorkspaceURI,
+		&state.StartedAt,
+		&state.FinishedAt,
+		&state.CostCents,
+		&state.CostSource,
+		&state.CostObservedAt,
+		&state.ProviderObservedState,
+		&state.ProviderObservedAt,
+		&state.ProviderExitCode,
+		&state.ProviderReconcileAttempts,
+		&state.ProviderLastError,
+		&metadataJSON,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return providerstate.RunState{}, fmt.Errorf("provider run %q/%q not found: %w", providerName, providerRunID, providerstate.ErrRunNotFound)
+		}
+		return providerstate.RunState{}, fmt.Errorf("get provider run state: %w", err)
+	}
+
+	state.ProviderMetadata = jsonObjectMap(metadataJSON)
+	return state, nil
+}
+
+func (s *Store) RecordProviderRunState(ctx context.Context, params providerstate.RunStateUpdate) error {
+	if s.db == nil {
+		return fmt.Errorf("database not configured")
+	}
+
+	metadataJSON, err := json.Marshal(params.ProviderMetadata)
+	if err != nil {
+		return fmt.Errorf("marshal provider metadata update: %w", err)
+	}
+	if len(params.ProviderMetadata) == 0 {
+		metadataJSON = []byte(`{}`)
+	}
+
+	_, err = s.db.Exec(ctx, `
+		UPDATE experiment_runs
+		SET provider_observed_state = COALESCE(NULLIF($3, ''), provider_observed_state),
+			provider_observed_at = COALESCE($4, provider_observed_at),
+			provider_exit_code = COALESCE($5, provider_exit_code),
+			provider_reconcile_attempts = COALESCE($6, provider_reconcile_attempts),
+			provider_last_error = $7,
+			cost_cents = COALESCE($8, cost_cents),
+			cost_source = COALESCE(NULLIF($9, ''), cost_source),
+			cost_observed_at = COALESCE($10, cost_observed_at),
+			provider_metadata = provider_metadata || $11::jsonb,
+			updated_at = NOW()
+		WHERE provider_name = $1
+		  AND provider_run_id = $2
+	`, params.ProviderName,
+		params.ProviderRunID,
+		params.ProviderObservedState,
+		params.ProviderObservedAt,
+		params.ProviderExitCode,
+		params.ProviderReconcileAttempts,
+		params.ProviderLastError,
+		params.CostCents,
+		params.CostSource,
+		params.CostObservedAt,
+		metadataJSON,
+	)
+	if err != nil {
+		return fmt.Errorf("record provider run state: %w", err)
+	}
+	return nil
+}
+
+func jsonObjectMap(value json.RawMessage) map[string]any {
+	if len(value) == 0 {
+		return map[string]any{}
+	}
+	var out map[string]any
+	if err := json.Unmarshal(value, &out); err != nil || out == nil {
+		return map[string]any{}
+	}
+	return out
 }
 
 func (s *Store) SetExperimentWorkspace(ctx context.Context, experimentID, workspacePath, workspaceGitRoot string) error {
@@ -691,6 +846,13 @@ func (s *Store) GetExperimentDetail(ctx context.Context, experimentID string) (E
 			retryable,
 			recommended_operator_action,
 			cost_cents,
+			cost_source,
+			cost_observed_at,
+			provider_observed_state,
+			provider_observed_at,
+			provider_exit_code,
+			provider_reconcile_attempts,
+			provider_last_error,
 			seed,
 			metrics,
 			provider_metadata,
@@ -727,6 +889,13 @@ func (s *Store) GetExperimentDetail(ctx context.Context, experimentID string) (E
 			&run.Retryable,
 			&run.RecommendedOperatorAction,
 			&run.CostCents,
+			&run.CostSource,
+			&run.CostObservedAt,
+			&run.ProviderObservedState,
+			&run.ProviderObservedAt,
+			&run.ProviderExitCode,
+			&run.ProviderReconcileAttempts,
+			&run.ProviderLastError,
 			&run.Seed,
 			&run.MetricsJSON,
 			&run.ProviderMetadata,

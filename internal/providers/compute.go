@@ -92,16 +92,22 @@ type ProviderRun struct {
 }
 
 type ProviderRunStatus struct {
-	ProviderRunID    string
-	Status           string
-	Metrics          map[string]any
-	CostCents        int64
-	StartedAt        *time.Time
-	FinishedAt       *time.Time
-	LogPayload       map[string]any
-	Summary          string
-	FailureSummary   string
-	ProviderMetadata map[string]any
+	ProviderRunID     string
+	Status            string
+	Metrics           map[string]any
+	CostCents         int64
+	CostSource        string
+	CostObservedAt    *time.Time
+	StartedAt         *time.Time
+	FinishedAt        *time.Time
+	ProviderState     string
+	ProviderObserved  *time.Time
+	ProviderExitCode  *int
+	ProviderLastError string
+	LogPayload        map[string]any
+	Summary           string
+	FailureSummary    string
+	ProviderMetadata  map[string]any
 }
 
 type Registry struct {

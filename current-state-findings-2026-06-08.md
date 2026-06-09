@@ -272,6 +272,21 @@ Verification for this pass:
 
 `sdkModalClient.runs` is an in-memory map. A control-plane restart loses all tracked sandboxes, so every in-flight run resolves to `ErrProviderRunNotFound` → forced rerun. There is no reconnection to existing Modal sandboxes by id. (The sentinel handling downstream is correct — `provider_run_expired`/`retryable=true` — but the data loss is avoidable.) Workspace upload also walks files one-by-one over the SDK (slow/fragile for large workspaces), and cost is a crude `budgetCents/2` estimate, not actual Modal billing.
 
+Status: addressed in this worktree. `experiment_runs` now carries typed provider observation fields (`provider_observed_state`, observation time, exit code, reconcile attempts, last error) plus cost provenance (`cost_source`, `cost_observed_at`). The Modal provider is wired to the research store, uses deterministic sandbox names/tags for run attribution, recovers existing sandboxes by id/name instead of treating every restart as expiration, and only returns `ErrProviderRunNotFound` for true Modal not-found cases. Workspace upload now sends a tar bundle that excludes transient workspace directories, and Modal cost is labeled as `modal_resource_estimate` rather than pretending to be exact billing.
+
+Verification for this pass:
+- `go test ./internal/providers -run 'TestModal|TestCreateWorkspaceBundle|TestShellRunScript|TestEstimateModal' -count=1`
+- `go test ./internal/engineer -run 'TestSync|TestCancelMarksExpiredProviderRunRecoverable' -count=1`
+- `go test ./internal/api -run TestGetExperiment -count=1`
+- `AUTOLAB_RUN_DB_INTEGRATION=1 AUTOLAB_TEST_ADMIN_DATABASE_URL=postgres://lab:lab@localhost:5432/postgres?sslmode=disable go test ./internal/research ./internal/testdb -run 'TestProviderRunStatePersistenceAndSyncCandidates|TestModalRunReconciliationMigrationReverseAndReapply' -count=1 -v`
+- `go test ./... -run TestDoesNotExist`
+- `go build ./...`
+- `cd web && npx tsc -b --pretty false`
+- `npx vitest run src/lib/schemas/experiments.ts src/routes/experiments`
+- `cd web && npm run build`
+- `cd web && npm run lint` (passes with the repo's existing 22 React hook warnings)
+- `git diff --check` (no whitespace errors; only CRLF conversion warnings on Windows)
+
 ## 3.7 Reports are fully templated and success-only — *medium*
 
 `internal/chronicler/buildReportArtifacts` does **no LLM synthesis** — summary, conclusions, "open questions," and "next steps" are deterministic string formatting, and the latter two are the *same two hardcoded sentences for every report* regardless of content. The candidate filter is `e.status='succeeded'` and the summary hardcodes "completed successfully," so **failed or inconclusive experiments never produce a report** (a real loss of signal for a research lab). Reports are always created `status="published"` directly — the `draft`/`superseded` lifecycle states exist in schema but are never used; there is no human review gate before publish.

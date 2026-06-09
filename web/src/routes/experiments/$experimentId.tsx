@@ -82,6 +82,10 @@ function describeRun(run: ExperimentDetail['runs'][number]): string {
   return 'Awaiting update';
 }
 
+function hasEstimatedCost(runs: ExperimentDetail['runs']): boolean {
+  return runs.some((run) => run.cost_source === 'modal_resource_estimate');
+}
+
 export function ExperimentDetailPage() {
   const { experimentId } = useParams({ from: '/experiments/$experimentId' });
   const queryClient = useQueryClient();
@@ -174,7 +178,8 @@ export function ExperimentDetailPage() {
     180,
   );
   const budgetUsedPercent = Math.round((totalCostCents / Math.max(exp.budget_cents, 1)) * 100);
-  const costCaption = `${orderedRuns.length} recorded attempt${orderedRuns.length === 1 ? '' : 's'} · ${budgetUsedPercent}% of budget consumed`;
+  const costEstimateLabel = hasEstimatedCost(orderedRuns) ? ' · Modal estimate' : '';
+  const costCaption = `${orderedRuns.length} recorded attempt${orderedRuns.length === 1 ? '' : 's'} · ${budgetUsedPercent}% of budget consumed${costEstimateLabel}`;
   const proposalLabel = proposalData?.proposal.proposal.title
     ? compactExperimentTitle(proposalData.proposal.proposal.title)
     : `PRO-${truncateId(exp.proposal_id)}`;
@@ -262,6 +267,11 @@ export function ExperimentDetailPage() {
                   <span className="font-body text-xs text-text-muted mb-0.5">
                     {formatRunTime(getRunMoment(run))}
                   </span>
+                  {run.cost_source === 'modal_resource_estimate' && (
+                    <span className="font-body text-[11px] text-text-muted mb-0.5">
+                      estimated cost
+                    </span>
+                  )}
                   <span className="font-body text-xs leading-[1.45] text-text-secondary max-w-[220px]">
                     {describeRun(run)}
                   </span>

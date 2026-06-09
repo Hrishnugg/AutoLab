@@ -183,6 +183,7 @@ func (s *Service) LaunchReviewedWorkspace(ctx context.Context, in ReviewedWorksp
 		Seed:                 42,
 		RunConfigJSON:        runConfigJSON,
 		WorkspaceURI:         workspace.URI,
+		CostSource:           stringFromMetadata(providerRun.Metadata, "cost_source"),
 		ProviderMetadataJSON: providerMetadataJSON,
 	}); err != nil {
 		return ReviewedWorkspaceLaunchResult{}, err

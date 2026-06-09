@@ -334,6 +334,9 @@ func (s *Service) Sync(ctx context.Context, req SyncRequest) (SyncResult, error)
 					FailureStage:              "sync",
 					Retryable:                 true,
 					RecommendedOperatorAction: "rerun_or_verify",
+					ProviderObservedState:     "not_found",
+					ProviderObservedAt:        timePointer(time.Now().UTC()),
+					ProviderLastError:         err.Error(),
 					ProviderMetadataJSON:      providerMetadataJSON,
 				}); applyErr != nil {
 					return SyncResult{}, applyErr
@@ -367,8 +370,14 @@ func (s *Service) Sync(ctx context.Context, req SyncRequest) (SyncResult, error)
 			Status:                    status.Status,
 			MetricsJSON:               metricsJSON,
 			CostCents:                 status.CostCents,
+			CostSource:                status.CostSource,
+			CostObservedAt:            status.CostObservedAt,
 			StartedAt:                 status.StartedAt,
 			FinishedAt:                status.FinishedAt,
+			ProviderObservedState:     status.ProviderState,
+			ProviderObservedAt:        status.ProviderObserved,
+			ProviderExitCode:          status.ProviderExitCode,
+			ProviderLastError:         status.ProviderLastError,
 			FailureSummary:            status.FailureSummary,
 			FailureClass:              failureClass,
 			FailureStage:              failureStage,
@@ -451,6 +460,29 @@ func (s *Service) Cancel(ctx context.Context, experimentID string) error {
 		return err
 	}
 	if err := provider.CancelRun(ctx, run.ProviderRunID); err != nil {
+		if errors.Is(err, providers.ErrProviderRunNotFound) {
+			failureSummary := fmt.Sprintf("provider %q lost sandbox %q before cancel could complete", run.ProviderName, run.ProviderRunID)
+			providerMetadataJSON := providerMetadataOrEmpty(run.ProviderMetadata)
+			if applyErr := s.research.ApplyExperimentRunSync(ctx, research.ApplyExperimentRunSyncParams{
+				ExperimentID:              detail.Experiment.ID,
+				RunID:                     run.ID,
+				Status:                    "failed",
+				MetricsJSON:               json.RawMessage(`{}`),
+				FailureSummary:            failureSummary,
+				FailureClass:              "provider_run_expired",
+				FailureStage:              "cancel",
+				Retryable:                 true,
+				RecommendedOperatorAction: "rerun_or_verify",
+				ProviderObservedState:     "not_found",
+				ProviderObservedAt:        timePointer(time.Now().UTC()),
+				ProviderLastError:         err.Error(),
+				ProviderMetadataJSON:      providerMetadataJSON,
+				FinishedAt:                timePointer(time.Now().UTC()),
+			}); applyErr != nil {
+				return applyErr
+			}
+			return nil
+		}
 		return err
 	}
 
@@ -470,6 +502,8 @@ func (s *Service) Cancel(ctx context.Context, experimentID string) error {
 		Retryable:                 retryable,
 		RecommendedOperatorAction: recommendedAction,
 		ProviderMetadataJSON:      metadataJSON,
+		ProviderObservedState:     "cancelled",
+		ProviderObservedAt:        timePointer(time.Now().UTC()),
 		FinishedAt:                timePointer(time.Now().UTC()),
 	}); err != nil {
 		return err
@@ -959,6 +993,7 @@ func (s *Service) createAndLaunchRun(
 		Seed:                 42,
 		RunConfigJSON:        workspace.RunConfigJSON,
 		WorkspaceURI:         workspace.URI,
+		CostSource:           stringFromMetadata(providerRun.Metadata, "cost_source"),
 		ProviderMetadataJSON: providerMetadataJSON,
 	}); err != nil {
 		return run, err
@@ -1350,6 +1385,16 @@ func mergeMetadataMaps(values ...map[string]any) map[string]any {
 		}
 	}
 	return merged
+}
+
+func stringFromMetadata(metadata map[string]any, key string) string {
+	if metadata == nil {
+		return ""
+	}
+	if value, ok := metadata[key].(string); ok {
+		return strings.TrimSpace(value)
+	}
+	return ""
 }
 
 func isProviderLaunchError(err error) bool {

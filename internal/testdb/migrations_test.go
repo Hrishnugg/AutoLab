@@ -41,6 +41,35 @@ func TestEngineerSliceMigrationsReverseAndReapply(t *testing.T) {
 	assertEngineerSliceSchemaPresent(t, ctx, db)
 }
 
+func TestModalRunReconciliationMigrationReverseAndReapply(t *testing.T) {
+	ctx := context.Background()
+	db := New(t)
+
+	execMigrationFile(t, ctx, db, "000040_modal_run_reconciliation.down.sql")
+	assertColumnCount(t, ctx, db, "experiment_runs", []string{
+		"provider_observed_state",
+		"provider_observed_at",
+		"provider_exit_code",
+		"provider_reconcile_attempts",
+		"provider_last_error",
+		"cost_source",
+		"cost_observed_at",
+	}, 0)
+	assertIndexCount(t, ctx, db, "idx_experiment_runs_provider_active_sync", 0)
+
+	execMigrationFile(t, ctx, db, "000040_modal_run_reconciliation.up.sql")
+	assertColumnCount(t, ctx, db, "experiment_runs", []string{
+		"provider_observed_state",
+		"provider_observed_at",
+		"provider_exit_code",
+		"provider_reconcile_attempts",
+		"provider_last_error",
+		"cost_source",
+		"cost_observed_at",
+	}, 7)
+	assertIndexCount(t, ctx, db, "idx_experiment_runs_provider_active_sync", 1)
+}
+
 func execMigrationFile(t *testing.T, ctx context.Context, db *DB, filename string) {
 	t.Helper()
 
@@ -112,6 +141,23 @@ func assertColumnCount(t *testing.T, ctx context.Context, db *DB, tableName stri
 	}
 	if got != want {
 		t.Fatalf("expected %d matching columns on %s, got %d", want, tableName, got)
+	}
+}
+
+func assertIndexCount(t *testing.T, ctx context.Context, db *DB, indexName string, want int) {
+	t.Helper()
+
+	var got int
+	if err := db.Pool.QueryRow(ctx, `
+		SELECT COUNT(*)
+		FROM pg_indexes
+		WHERE schemaname = 'public'
+		  AND indexname = $1
+	`, indexName).Scan(&got); err != nil {
+		t.Fatalf("count index %s: %v", indexName, err)
+	}
+	if got != want {
+		t.Fatalf("expected index %s count %d, got %d", indexName, want, got)
 	}
 }
 

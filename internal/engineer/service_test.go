@@ -591,13 +591,17 @@ func TestSyncInvokesPostRunCriticForReviewedWorkspaceRun(t *testing.T) {
 		name: "modal",
 		getRun: func(string) (providers.ProviderRunStatus, error) {
 			return providers.ProviderRunStatus{
-				ProviderRunID:  "provider-run-1",
-				Status:         "succeeded",
-				Metrics:        map[string]any{"accuracy": 0.91},
-				CostCents:      123,
-				Summary:        "full run completed",
-				LogPayload:     map[string]any{"stdout_tail": "ok"},
-				FailureSummary: "",
+				ProviderRunID:    "provider-run-1",
+				Status:           "succeeded",
+				Metrics:          map[string]any{"accuracy": 0.91},
+				CostCents:        123,
+				CostSource:       "modal_resource_estimate",
+				CostObservedAt:   timePointer(time.Now().UTC()),
+				ProviderState:    "succeeded",
+				ProviderObserved: timePointer(time.Now().UTC()),
+				Summary:          "full run completed",
+				LogPayload:       map[string]any{"stdout_tail": "ok"},
+				FailureSummary:   "",
 				ProviderMetadata: map[string]any{
 					"provider_status": "done",
 				},
@@ -622,6 +626,9 @@ func TestSyncInvokesPostRunCriticForReviewedWorkspaceRun(t *testing.T) {
 	}
 	if callbacks != 1 {
 		t.Fatalf("expected one post-run callback, got %d", callbacks)
+	}
+	if store.applySyncCalls[0].CostSource != "modal_resource_estimate" || store.applySyncCalls[0].ProviderObservedState != "succeeded" {
+		t.Fatalf("expected cost/provider state sync fields, got %+v", store.applySyncCalls[0])
 	}
 	if callbackInput.RunID != "full-run-1" || callbackInput.ParentRunID != parentRunID || callbackInput.GitSHA != gitSHA || callbackInput.IterationNumber != iteration {
 		t.Fatalf("unexpected callback input: %+v", callbackInput)
@@ -717,6 +724,51 @@ func TestSyncInvokesPostRunCriticForExpiredReviewedWorkspaceRun(t *testing.T) {
 	}
 }
 
+func TestCancelMarksExpiredProviderRunRecoverable(t *testing.T) {
+	store := newFakeEngineerStore(nil)
+	experiment := research.Experiment{
+		ID:           "experiment-1",
+		ProposalID:   "proposal-1",
+		ThreadID:     "thread-1",
+		Name:         "Expired modal run",
+		Status:       "running",
+		TemplateName: "paper_reproduction_v1",
+	}
+	store.experiments[experiment.ID] = experiment
+	store.runsByExperiment[experiment.ID] = []research.ExperimentRun{{
+		ID:            "run-1",
+		ExperimentID:  experiment.ID,
+		ProviderName:  "modal",
+		ProviderRunID: "sb-expired",
+		Status:        "running",
+		WorkspaceURI:  "file:///tmp/expired-modal",
+	}}
+	provider := scriptedProvider{
+		name: "modal",
+		cancel: func(providerRunID string) error {
+			if providerRunID != "sb-expired" {
+				t.Fatalf("unexpected provider run id %q", providerRunID)
+			}
+			return providers.ErrProviderRunNotFound
+		},
+	}
+	service := NewService(nil, store, providers.NewRegistry(provider), nil, ServiceConfig{DefaultProvider: "modal"})
+
+	if err := service.Cancel(context.Background(), experiment.ID); err != nil {
+		t.Fatalf("Cancel returned error: %v", err)
+	}
+	if len(store.applySyncCalls) != 1 {
+		t.Fatalf("expected one sync update, got %d", len(store.applySyncCalls))
+	}
+	call := store.applySyncCalls[0]
+	if call.Status != "failed" || call.FailureClass != "provider_run_expired" || call.FailureStage != "cancel" || !call.Retryable {
+		t.Fatalf("unexpected cancel sync params: %+v", call)
+	}
+	if call.ProviderObservedState != "not_found" || call.ProviderObservedAt == nil || call.ProviderLastError == "" {
+		t.Fatalf("expected provider not_found observation, got %+v", call)
+	}
+}
+
 func testLocalValidationConfig(gpuClasses []string) (ServiceConfig, LocalCapabilityProfile) {
 	maxCPU := 16.0
 	maxMemory := 65536
@@ -809,6 +861,7 @@ type scriptedProvider struct {
 	name   string
 	launch func(providers.MaterializedRunSpec) (providers.ProviderRun, error)
 	getRun func(string) (providers.ProviderRunStatus, error)
+	cancel func(string) error
 }
 
 func (p scriptedProvider) Name() string {
@@ -836,7 +889,10 @@ func (p scriptedProvider) GetRun(_ context.Context, providerRunID string) (provi
 	return providers.ProviderRunStatus{}, nil
 }
 
-func (p scriptedProvider) CancelRun(_ context.Context, _ string) error {
+func (p scriptedProvider) CancelRun(_ context.Context, providerRunID string) error {
+	if p.cancel != nil {
+		return p.cancel(providerRunID)
+	}
 	return nil
 }
 

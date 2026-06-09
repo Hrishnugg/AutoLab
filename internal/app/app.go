@@ -243,7 +243,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		providerRegistry := providers.NewRegistry(
 			providers.NewMockProvider(),
 			providers.NewLocalPythonProvider(cfg.LocalPythonBin, cfg.LocalExecTimeout),
-			providers.NewModalProvider(providers.ModalConfig{
+			providers.NewModalProviderWithRunStateStore(providers.ModalConfig{
 				TokenID:     cfg.ModalTokenID,
 				TokenSecret: cfg.ModalTokenSecret,
 				Environment: cfg.ModalEnvironment,
@@ -251,7 +251,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 				BaseImage:   cfg.ModalBaseImage,
 				CPU:         cfg.ModalCPU,
 				MemoryMiB:   cfg.ModalMemoryMiB,
-			}),
+			}, researchStore),
 		)
 		analysisProvider, err := analysisRegistry.Get(cfg.DefaultAnalysisProvider)
 		if err != nil {

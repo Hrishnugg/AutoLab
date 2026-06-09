@@ -1,17 +1,23 @@
 package providers
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/Hrishnugg/AutoLab/internal/providerstate"
 	modal "github.com/modal-labs/libmodal/modal-go"
 )
 
@@ -59,16 +65,22 @@ type ModalLaunchResponse struct {
 }
 
 type ModalRunResponse struct {
-	ProviderRunID    string         `json:"provider_run_id"`
-	Status           string         `json:"status"`
-	Metrics          map[string]any `json:"metrics"`
-	CostCents        int64          `json:"cost_cents"`
-	StartedAt        *time.Time     `json:"started_at"`
-	FinishedAt       *time.Time     `json:"finished_at"`
-	Summary          string         `json:"summary"`
-	FailureSummary   string         `json:"failure_summary"`
-	LogPayload       map[string]any `json:"log_payload"`
-	ProviderMetadata map[string]any `json:"provider_metadata"`
+	ProviderRunID     string         `json:"provider_run_id"`
+	Status            string         `json:"status"`
+	Metrics           map[string]any `json:"metrics"`
+	CostCents         int64          `json:"cost_cents"`
+	CostSource        string         `json:"cost_source"`
+	CostObservedAt    *time.Time     `json:"cost_observed_at"`
+	StartedAt         *time.Time     `json:"started_at"`
+	FinishedAt        *time.Time     `json:"finished_at"`
+	ProviderState     string         `json:"provider_state"`
+	ProviderObserved  *time.Time     `json:"provider_observed_at"`
+	ProviderExitCode  *int           `json:"provider_exit_code"`
+	ProviderLastError string         `json:"provider_last_error"`
+	Summary           string         `json:"summary"`
+	FailureSummary    string         `json:"failure_summary"`
+	LogPayload        map[string]any `json:"log_payload"`
+	ProviderMetadata  map[string]any `json:"provider_metadata"`
 }
 
 type ModalProvider struct {
@@ -78,6 +90,12 @@ type ModalProvider struct {
 func NewModalProvider(cfg ModalConfig) *ModalProvider {
 	return &ModalProvider{
 		client: newSDKModalClient(cfg),
+	}
+}
+
+func NewModalProviderWithRunStateStore(cfg ModalConfig, store providerstate.Store) *ModalProvider {
+	return &ModalProvider{
+		client: newSDKModalClientWithRunStateStore(cfg, store),
 	}
 }
 
@@ -157,16 +175,22 @@ func (p *ModalProvider) GetRun(ctx context.Context, providerRunID string) (Provi
 	}
 
 	return ProviderRunStatus{
-		ProviderRunID:    response.ProviderRunID,
-		Status:           response.Status,
-		Metrics:          response.Metrics,
-		CostCents:        response.CostCents,
-		StartedAt:        response.StartedAt,
-		FinishedAt:       response.FinishedAt,
-		Summary:          response.Summary,
-		FailureSummary:   response.FailureSummary,
-		LogPayload:       response.LogPayload,
-		ProviderMetadata: response.ProviderMetadata,
+		ProviderRunID:     response.ProviderRunID,
+		Status:            response.Status,
+		Metrics:           response.Metrics,
+		CostCents:         response.CostCents,
+		CostSource:        response.CostSource,
+		CostObservedAt:    response.CostObservedAt,
+		StartedAt:         response.StartedAt,
+		FinishedAt:        response.FinishedAt,
+		ProviderState:     response.ProviderState,
+		ProviderObserved:  response.ProviderObserved,
+		ProviderExitCode:  response.ProviderExitCode,
+		ProviderLastError: response.ProviderLastError,
+		Summary:           response.Summary,
+		FailureSummary:    response.FailureSummary,
+		LogPayload:        response.LogPayload,
+		ProviderMetadata:  response.ProviderMetadata,
 	}, nil
 }
 
@@ -182,7 +206,8 @@ func (p *ModalProvider) PauseRun(_ context.Context, _ string) error {
 }
 
 type sdkModalClient struct {
-	cfg ModalConfig
+	cfg        ModalConfig
+	stateStore providerstate.Store
 
 	once   sync.Once
 	client *modal.Client
@@ -192,19 +217,38 @@ type sdkModalClient struct {
 	runs map[string]*modalRun
 }
 
+const modalOutputRecoveryWindow = 30 * time.Minute
+
 type modalRun struct {
-	request         ModalLaunchRequest
-	sandbox         *modal.Sandbox
-	process         *modal.ContainerProcess
-	status          string
-	startedAt       *time.Time
-	finishedAt      *time.Time
-	cancelRequested bool
-	failureSummary  string
-	costCents       int64
+	request           ModalLaunchRequest
+	sandbox           *modal.Sandbox
+	status            string
+	startedAt         *time.Time
+	finishedAt        *time.Time
+	cancelRequested   bool
+	failureSummary    string
+	costCents         int64
+	costSource        string
+	costObservedAt    *time.Time
+	providerState     string
+	providerObserved  *time.Time
+	providerExitCode  *int
+	providerLastError string
+	reconcileAttempts int
+	uploadStats       workspaceBundleStats
+}
+
+type workspaceBundleStats struct {
+	FileCount int
+	SizeBytes int64
+	SHA256    string
 }
 
 func newSDKModalClient(cfg ModalConfig) ModalClient {
+	return newSDKModalClientWithRunStateStore(cfg, nil)
+}
+
+func newSDKModalClientWithRunStateStore(cfg ModalConfig, store providerstate.Store) ModalClient {
 	if strings.TrimSpace(cfg.AppName) == "" {
 		cfg.AppName = "autolab-engineer"
 	}
@@ -219,8 +263,9 @@ func newSDKModalClient(cfg ModalConfig) ModalClient {
 	}
 
 	return &sdkModalClient{
-		cfg:  cfg,
-		runs: make(map[string]*modalRun),
+		cfg:        cfg,
+		stateStore: store,
+		runs:       make(map[string]*modalRun),
 	}
 }
 
@@ -250,90 +295,142 @@ func (c *sdkModalClient) LaunchRun(ctx context.Context, request ModalLaunchReque
 	if err != nil {
 		return ModalLaunchResponse{}, &PreflightError{Message: "resolve modal secrets", Err: err}
 	}
+	sandboxName := modalSandboxName(request.RunID)
+	startupCommand := []string{"sh", "-lc", "while [ ! -f /workspace/.autolab_ready ]; do sleep 1; done; exec /bin/sh /workspace/.autolab_run.sh"}
 	sandbox, err := client.Sandboxes.Create(ctx, app, image, &modal.SandboxCreateParams{
 		CPU:          defaultFloat(request.CPU, c.cfg.CPU),
 		MemoryMiB:    defaultInt(request.MemoryMiB, c.cfg.MemoryMiB),
 		GPU:          strings.TrimSpace(request.GPU),
-		Timeout:      durationOrDefault(request.TimeoutSec),
+		Timeout:      modalSandboxTimeout(request.TimeoutSec),
 		Workdir:      "/workspace",
+		Command:      startupCommand,
+		Env:          cloneStringMap(request.Environment),
 		BlockNetwork: strings.EqualFold(strings.TrimSpace(request.NetworkPolicy), "restricted"),
 		Secrets:      secrets,
+		Name:         sandboxName,
 	})
+	recoveredExisting := false
 	if err != nil {
-		return ModalLaunchResponse{}, fmt.Errorf("create modal sandbox: %w", err)
+		if !isModalAlreadyExists(err) {
+			return ModalLaunchResponse{}, fmt.Errorf("create modal sandbox: %w", err)
+		}
+		sandbox, err = client.Sandboxes.FromName(ctx, c.cfg.AppName, sandboxName, &modal.SandboxFromNameParams{
+			Environment: strings.TrimSpace(c.cfg.Environment),
+		})
+		if err != nil {
+			return ModalLaunchResponse{}, fmt.Errorf("recover existing modal sandbox %q: %w", sandboxName, err)
+		}
+		recoveredExisting = true
 	}
 
-	if err := c.uploadWorkspace(ctx, sandbox, request.WorkspacePath); err != nil {
-		return ModalLaunchResponse{}, &PreflightError{Message: "upload workspace to modal sandbox", Err: err}
+	tags := modalRunTags(request, sandboxName)
+	if err := sandbox.SetTags(ctx, tags); err != nil {
+		return ModalLaunchResponse{}, &PreflightError{Message: "tag modal sandbox", Err: err}
 	}
-	if err := c.preparePython(ctx, sandbox); err != nil {
-		return ModalLaunchResponse{}, &PreflightError{Message: "prepare modal sandbox python environment", Err: err}
-	}
-
-	process, err := sandbox.Exec(ctx, replacePythonBinary(request.Command), &modal.SandboxExecParams{
-		Stdout:  modal.Pipe,
-		Stderr:  modal.Pipe,
-		Workdir: "/workspace",
-		Timeout: durationOrDefault(request.TimeoutSec),
-		Env:     cloneStringMap(request.Environment),
-	})
-	if err != nil {
-		return ModalLaunchResponse{}, fmt.Errorf("exec modal sandbox command: %w", err)
+	ready, _ := c.remoteFileExists(ctx, sandbox, "/workspace/.autolab_ready")
+	uploadStats := workspaceBundleStats{}
+	if !ready {
+		uploadStats, err = c.uploadWorkspace(ctx, sandbox, request.WorkspacePath)
+		if err != nil {
+			return ModalLaunchResponse{}, &PreflightError{Message: "upload workspace to modal sandbox", Err: err}
+		}
+		if err := c.preparePython(ctx, sandbox); err != nil {
+			return ModalLaunchResponse{}, &PreflightError{Message: "prepare modal sandbox python environment", Err: err}
+		}
+		if err := c.writeRunScript(ctx, sandbox, request); err != nil {
+			return ModalLaunchResponse{}, &PreflightError{Message: "write modal run script", Err: err}
+		}
+		if err := c.writeRemoteFile(ctx, sandbox, "/workspace/.autolab_ready", []byte(time.Now().UTC().Format(time.RFC3339))); err != nil {
+			return ModalLaunchResponse{}, &PreflightError{Message: "signal modal sandbox readiness", Err: err}
+		}
 	}
 
 	now := time.Now().UTC()
 	run := &modalRun{
-		request:   request,
-		sandbox:   sandbox,
-		process:   process,
-		status:    "running",
-		startedAt: &now,
-		costCents: estimateModalCostCents(request.BudgetCents),
+		request:          request,
+		sandbox:          sandbox,
+		status:           "running",
+		startedAt:        &now,
+		costSource:       "modal_resource_estimate",
+		costObservedAt:   &now,
+		providerState:    "running",
+		providerObserved: &now,
+		uploadStats:      uploadStats,
 	}
+	run.costCents = estimateModalCostCents(run, now)
 
 	c.mu.Lock()
 	c.runs[sandbox.SandboxID] = run
 	c.mu.Unlock()
 
-	go c.copyProcessStream(process.Stdout, filepath.Join(request.WorkspacePath, "logs", "stdout.log"))
-	go c.copyProcessStream(process.Stderr, filepath.Join(request.WorkspacePath, "logs", "stderr.log"))
-	go c.waitForCompletion(run)
+	go c.copyProcessStream(sandbox.Stdout, filepath.Join(request.WorkspacePath, "logs", "sandbox_stdout.log"))
+	go c.copyProcessStream(sandbox.Stderr, filepath.Join(request.WorkspacePath, "logs", "sandbox_stderr.log"))
+	go c.watchForCompletion(run)
 
 	return ModalLaunchResponse{
 		ProviderRunID: sandbox.SandboxID,
 		Status:        "running",
 		Metadata: map[string]any{
-			"provider":       "modal",
-			"app_name":       c.cfg.AppName,
-			"environment":    c.cfg.Environment,
-			"sandbox_id":     sandbox.SandboxID,
-			"base_image":     defaultString(request.BaseImage, c.cfg.BaseImage),
-			"workspace_path": request.WorkspacePath,
-			"network_policy": request.NetworkPolicy,
+			"provider":                   "modal",
+			"app_name":                   c.cfg.AppName,
+			"environment":                c.cfg.Environment,
+			"sandbox_id":                 sandbox.SandboxID,
+			"sandbox_name":               sandboxName,
+			"base_image":                 defaultString(request.BaseImage, c.cfg.BaseImage),
+			"workspace_path":             request.WorkspacePath,
+			"network_policy":             request.NetworkPolicy,
+			"recovered_existing_sandbox": recoveredExisting,
+			"modal_tags":                 tags,
+			"cost_source":                "modal_resource_estimate",
+			"modal_resources": map[string]any{
+				"cpu":          defaultFloat(request.CPU, c.cfg.CPU),
+				"memory_mib":   defaultInt(request.MemoryMiB, c.cfg.MemoryMiB),
+				"gpu":          strings.TrimSpace(request.GPU),
+				"budget_cents": request.BudgetCents,
+				"timeout_sec":  request.TimeoutSec,
+			},
+			"upload_bundle": map[string]any{
+				"files":      uploadStats.FileCount,
+				"size_bytes": uploadStats.SizeBytes,
+				"sha256":     uploadStats.SHA256,
+			},
 		},
 	}, nil
 }
 
-func (c *sdkModalClient) GetRun(_ context.Context, providerRunID string) (ModalRunResponse, error) {
+func (c *sdkModalClient) GetRun(ctx context.Context, providerRunID string) (ModalRunResponse, error) {
 	c.mu.Lock()
 	run := c.runs[providerRunID]
 	c.mu.Unlock()
 	if run == nil {
-		return ModalRunResponse{}, fmt.Errorf("modal sandbox %q not found: %w", providerRunID, ErrProviderRunNotFound)
+		rehydrated, err := c.rehydrateRun(ctx, providerRunID)
+		if err != nil {
+			return ModalRunResponse{}, err
+		}
+		run = rehydrated
 	}
 
+	if err := c.refreshRun(ctx, run); err != nil {
+		return ModalRunResponse{}, err
+	}
 	metrics := readJSONMap(filepath.Join(run.request.WorkspacePath, "outputs", "metrics.json"))
 	summary := readSummary(filepath.Join(run.request.WorkspacePath, "outputs", "run_summary.json"), run.failureSummary, run.status)
 
 	return ModalRunResponse{
-		ProviderRunID:  providerRunID,
-		Status:         run.status,
-		Metrics:        metrics,
-		CostCents:      run.costCents,
-		StartedAt:      run.startedAt,
-		FinishedAt:     run.finishedAt,
-		Summary:        summary,
-		FailureSummary: run.failureSummary,
+		ProviderRunID:     providerRunID,
+		Status:            run.status,
+		Metrics:           metrics,
+		CostCents:         run.costCents,
+		CostSource:        run.costSource,
+		CostObservedAt:    run.costObservedAt,
+		StartedAt:         run.startedAt,
+		FinishedAt:        run.finishedAt,
+		ProviderState:     run.providerState,
+		ProviderObserved:  run.providerObserved,
+		ProviderExitCode:  run.providerExitCode,
+		ProviderLastError: run.providerLastError,
+		Summary:           summary,
+		FailureSummary:    run.failureSummary,
 		LogPayload: map[string]any{
 			"provider":       "modal",
 			"sandbox_id":     providerRunID,
@@ -342,11 +439,14 @@ func (c *sdkModalClient) GetRun(_ context.Context, providerRunID string) (ModalR
 			"network_policy": run.request.NetworkPolicy,
 		},
 		ProviderMetadata: map[string]any{
-			"provider":    "modal",
-			"app_name":    c.cfg.AppName,
-			"environment": c.cfg.Environment,
-			"sandbox_id":  providerRunID,
-			"base_image":  run.request.BaseImage,
+			"provider":                    "modal",
+			"app_name":                    c.cfg.AppName,
+			"environment":                 c.cfg.Environment,
+			"sandbox_id":                  providerRunID,
+			"base_image":                  run.request.BaseImage,
+			"cost_source":                 run.costSource,
+			"provider_observed_state":     run.providerState,
+			"provider_reconcile_attempts": run.reconcileAttempts,
 		},
 	}, nil
 }
@@ -359,12 +459,32 @@ func (c *sdkModalClient) CancelRun(ctx context.Context, providerRunID string) er
 	}
 	c.mu.Unlock()
 	if run == nil {
-		return fmt.Errorf("modal sandbox %q not found", providerRunID)
+		rehydrated, err := c.rehydrateRun(ctx, providerRunID)
+		if err != nil {
+			return err
+		}
+		run = rehydrated
+		c.mu.Lock()
+		run.cancelRequested = true
+		c.mu.Unlock()
 	}
 
 	if _, err := run.sandbox.Terminate(ctx, nil); err != nil {
+		if isModalNotFound(err) {
+			return fmt.Errorf("modal sandbox %q not found: %w", providerRunID, ErrProviderRunNotFound)
+		}
 		return fmt.Errorf("terminate modal sandbox: %w", err)
 	}
+	finishedAt := time.Now().UTC()
+	run.status = "cancelled"
+	run.finishedAt = &finishedAt
+	run.failureSummary = "Run cancelled by operator."
+	run.providerState = "cancelled"
+	run.providerObserved = &finishedAt
+	run.costSource = "modal_resource_estimate"
+	run.costObservedAt = &finishedAt
+	run.costCents = estimateModalCostCents(run, finishedAt)
+	c.recordRunState(ctx, run)
 	return nil
 }
 
@@ -425,74 +545,160 @@ func (c *sdkModalClient) resolveSecrets(ctx context.Context, client *modal.Clien
 	return out, nil
 }
 
-func (c *sdkModalClient) uploadWorkspace(ctx context.Context, sandbox *modal.Sandbox, workspacePath string) error {
-	if err := filepath.Walk(workspacePath, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-
-		relative, err := filepath.Rel(workspacePath, path)
-		if err != nil {
-			return err
-		}
-		if relative == "." || strings.HasPrefix(relative, ".venv") {
-			return nil
-		}
-
-		remotePath := filepath.ToSlash(filepath.Join("/workspace", relative))
-		if info.IsDir() {
-			return execAndExpectZero(ctx, sandbox, []string{"mkdir", "-p", remotePath})
-		}
-
-		content, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		return c.writeRemoteFile(ctx, sandbox, remotePath, content)
-	}); err != nil {
-		return fmt.Errorf("walk local workspace: %w", err)
+func (c *sdkModalClient) uploadWorkspace(ctx context.Context, sandbox *modal.Sandbox, workspacePath string) (workspaceBundleStats, error) {
+	bundle, stats, err := createWorkspaceBundle(workspacePath)
+	if err != nil {
+		return workspaceBundleStats{}, err
 	}
+	if err := c.writeRemoteFile(ctx, sandbox, "/tmp/autolab_workspace.tar", bundle); err != nil {
+		return workspaceBundleStats{}, err
+	}
+	if err := execAndExpectZero(ctx, sandbox, []string{"mkdir", "-p", "/workspace"}); err != nil {
+		return workspaceBundleStats{}, err
+	}
+	if err := execAndExpectZero(ctx, sandbox, []string{"python", "-m", "tarfile", "-e", "/tmp/autolab_workspace.tar", "/workspace"}); err != nil {
+		return workspaceBundleStats{}, err
+	}
+	return stats, nil
+}
+
+func (c *sdkModalClient) writeRunScript(ctx context.Context, sandbox *modal.Sandbox, request ModalLaunchRequest) error {
+	command := replacePythonBinary(request.Command)
+	commandLine := shellQuoteArgs(command)
+	if timeoutSec := commandTimeoutSeconds(request.TimeoutSec); timeoutSec > 0 {
+		commandLine = fmt.Sprintf("timeout %ds %s", timeoutSec, commandLine)
+	}
+	script := strings.Join([]string{
+		"#!/bin/sh",
+		"set +e",
+		"cd /workspace",
+		"mkdir -p /workspace/logs /workspace/outputs /workspace/patches",
+		commandLine + " > /workspace/logs/stdout.log 2> /workspace/logs/stderr.log",
+		"code=$?",
+		"date -u +%Y-%m-%dT%H:%M:%SZ > /workspace/.autolab_finished_at",
+		"printf \"%s\" \"$code\" > /workspace/.autolab_exit_code",
+		fmt.Sprintf("sleep %d", int(modalOutputRecoveryWindow.Seconds())),
+		"exit \"$code\"",
+		"",
+	}, "\n")
+	if err := c.writeRemoteFile(ctx, sandbox, "/workspace/.autolab_run.sh", []byte(script)); err != nil {
+		return err
+	}
+	return execAndExpectZero(ctx, sandbox, []string{"chmod", "+x", "/workspace/.autolab_run.sh"})
+}
+
+func (c *sdkModalClient) watchForCompletion(run *modalRun) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		if run.cancelRequested {
+			return
+		}
+		if err := c.refreshRun(context.Background(), run); err == nil && isTerminalProviderStatus(run.status) {
+			if run.sandbox != nil {
+				_, _ = run.sandbox.Terminate(context.Background(), nil)
+			}
+			return
+		}
+		select {
+		case <-ticker.C:
+		}
+	}
+}
+
+func (c *sdkModalClient) refreshRun(ctx context.Context, run *modalRun) error {
+	if run == nil || run.sandbox == nil {
+		return fmt.Errorf("modal run not attached: %w", ErrProviderRunNotFound)
+	}
+
+	now := time.Now().UTC()
+	run.providerObserved = &now
+	run.providerState = "running"
+	run.providerLastError = ""
+
+	exitCode, finishedAt, markerErr := c.readExitMarker(ctx, run.sandbox)
+	if markerErr == nil && exitCode != nil {
+		c.finalizeRun(ctx, run, *exitCode, finishedAt)
+	} else {
+		pollExitCode, err := run.sandbox.Poll(ctx)
+		if err != nil {
+			if isModalNotFound(err) {
+				return fmt.Errorf("modal sandbox %q not found: %w", run.sandbox.SandboxID, ErrProviderRunNotFound)
+			}
+			run.providerLastError = err.Error()
+			return fmt.Errorf("poll modal sandbox: %w", err)
+		}
+		if pollExitCode != nil {
+			c.finalizeRun(ctx, run, *pollExitCode, nil)
+		}
+	}
+
+	run.costSource = "modal_resource_estimate"
+	run.costObservedAt = &now
+	run.costCents = estimateModalCostCents(run, now)
+	c.recordRunState(ctx, run)
 	return nil
 }
 
-func (c *sdkModalClient) waitForCompletion(run *modalRun) {
-	returnCode, err := run.process.Wait(context.Background())
-	finishedAt := time.Now().UTC()
-
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	run.finishedAt = &finishedAt
+func (c *sdkModalClient) finalizeRun(ctx context.Context, run *modalRun, exitCode int, finishedAt *time.Time) {
+	now := time.Now().UTC()
+	if finishedAt == nil {
+		finishedAt = &now
+	}
+	run.finishedAt = finishedAt
+	run.providerExitCode = &exitCode
+	run.providerObserved = &now
 
 	switch {
 	case run.cancelRequested:
 		run.status = "cancelled"
+		run.providerState = "cancelled"
 		run.failureSummary = "Run cancelled by operator."
-	case err != nil:
-		run.status = "failed"
-		run.failureSummary = err.Error()
-	default:
-		if syncErr := c.syncOutputs(run); syncErr != nil {
+	case exitCode == 0:
+		if syncErr := c.syncOutputs(ctx, run); syncErr != nil {
 			run.status = "failed"
+			run.providerState = "failed"
+			run.providerLastError = syncErr.Error()
 			run.failureSummary = syncErr.Error()
-		} else if returnCode == 0 && remoteBundleExists(run.request.WorkspacePath) {
+		} else if remoteBundleExists(run.request.WorkspacePath) {
 			run.status = "succeeded"
+			run.providerState = "succeeded"
+			run.failureSummary = ""
 		} else {
 			run.status = "failed"
-			run.failureSummary = fmt.Sprintf("modal process exited with code %d", returnCode)
+			run.providerState = "failed"
+			run.failureSummary = "modal run completed without required output bundle"
 		}
+	case exitCode == 124:
+		_ = c.syncOutputs(ctx, run)
+		run.status = "timed_out"
+		run.providerState = "timed_out"
+		run.failureSummary = "modal run timed out"
+	case exitCode == 137:
+		_ = c.syncOutputs(ctx, run)
+		run.status = "cancelled"
+		run.providerState = "cancelled"
+		run.failureSummary = "modal sandbox was terminated"
+	default:
+		_ = c.syncOutputs(ctx, run)
+		run.status = "failed"
+		run.providerState = "failed"
+		run.failureSummary = fmt.Sprintf("modal process exited with code %d", exitCode)
 	}
 }
 
-func (c *sdkModalClient) syncOutputs(run *modalRun) error {
+func (c *sdkModalClient) syncOutputs(ctx context.Context, run *modalRun) error {
 	paths := []string{
 		"/workspace/outputs/run_summary.json",
 		"/workspace/outputs/metrics.json",
 		"/workspace/outputs/artifacts_manifest.json",
 		"/workspace/outputs/eval_log.json",
+		"/workspace/logs/stdout.log",
+		"/workspace/logs/stderr.log",
 	}
 	for _, remotePath := range paths {
-		content, err := c.readRemoteFile(context.Background(), run.sandbox, remotePath)
+		content, err := c.readRemoteFile(ctx, run.sandbox, remotePath)
 		if err != nil {
 			continue
 		}
@@ -514,8 +720,16 @@ func (c *sdkModalClient) writeRemoteFile(ctx context.Context, sandbox *modal.San
 	}
 	defer file.Close()
 
-	if _, err := file.Write(data); err != nil {
-		return err
+	const chunkSize = 1 << 20
+	for len(data) > 0 {
+		chunk := data
+		if len(chunk) > chunkSize {
+			chunk = data[:chunkSize]
+		}
+		if _, err := file.Write(chunk); err != nil {
+			return err
+		}
+		data = data[len(chunk):]
 	}
 	return file.Flush()
 }
@@ -540,6 +754,298 @@ func (c *sdkModalClient) copyProcessStream(stream io.ReadCloser, targetPath stri
 	}
 	defer file.Close()
 	_, _ = io.Copy(file, stream)
+}
+
+func (c *sdkModalClient) rehydrateRun(ctx context.Context, providerRunID string) (*modalRun, error) {
+	if c.stateStore == nil {
+		return nil, fmt.Errorf("modal sandbox %q not found: %w", providerRunID, ErrProviderRunNotFound)
+	}
+	state, err := c.stateStore.GetProviderRunState(ctx, "modal", providerRunID)
+	if err != nil {
+		if errors.Is(err, providerstate.ErrRunNotFound) {
+			return nil, fmt.Errorf("modal sandbox %q not found: %w", providerRunID, ErrProviderRunNotFound)
+		}
+		return nil, err
+	}
+	client, err := c.ensureClient()
+	if err != nil {
+		return nil, err
+	}
+	sandbox, err := client.Sandboxes.FromID(ctx, providerRunID)
+	if err != nil {
+		c.recordStateError(ctx, state, err)
+		if isModalNotFound(err) {
+			return nil, fmt.Errorf("modal sandbox %q not found: %w", providerRunID, ErrProviderRunNotFound)
+		}
+		return nil, fmt.Errorf("rehydrate modal sandbox %q: %w", providerRunID, err)
+	}
+
+	request := modalRequestFromState(c.cfg, state)
+	attempts := state.ProviderReconcileAttempts + 1
+	now := time.Now().UTC()
+	run := &modalRun{
+		request:           request,
+		sandbox:           sandbox,
+		status:            state.Status,
+		startedAt:         state.StartedAt,
+		finishedAt:        state.FinishedAt,
+		costCents:         state.CostCents,
+		costSource:        state.CostSource,
+		costObservedAt:    state.CostObservedAt,
+		providerState:     state.ProviderObservedState,
+		providerObserved:  state.ProviderObservedAt,
+		providerExitCode:  state.ProviderExitCode,
+		providerLastError: "",
+		reconcileAttempts: attempts,
+	}
+	if run.startedAt == nil {
+		run.startedAt = &now
+	}
+	if strings.TrimSpace(run.status) == "" {
+		run.status = "running"
+	}
+	if strings.TrimSpace(run.costSource) == "" {
+		run.costSource = "modal_resource_estimate"
+	}
+	run.costCents = estimateModalCostCents(run, now)
+	run.costObservedAt = &now
+	run.providerObserved = &now
+	if run.providerState == "" {
+		run.providerState = run.status
+	}
+
+	c.mu.Lock()
+	c.runs[providerRunID] = run
+	c.mu.Unlock()
+	c.recordRunState(ctx, run)
+	return run, nil
+}
+
+func (c *sdkModalClient) recordStateError(ctx context.Context, state providerstate.RunState, err error) {
+	if c.stateStore == nil {
+		return
+	}
+	attempts := state.ProviderReconcileAttempts + 1
+	now := time.Now().UTC()
+	_ = c.stateStore.RecordProviderRunState(ctx, providerstate.RunStateUpdate{
+		ProviderName:              "modal",
+		ProviderRunID:             state.ProviderRunID,
+		ProviderObservedState:     state.ProviderObservedState,
+		ProviderObservedAt:        &now,
+		ProviderReconcileAttempts: &attempts,
+		ProviderLastError:         err.Error(),
+		ProviderMetadata: map[string]any{
+			"last_reconcile_error": err.Error(),
+		},
+	})
+}
+
+func (c *sdkModalClient) recordRunState(ctx context.Context, run *modalRun) {
+	if c.stateStore == nil || run == nil || run.sandbox == nil {
+		return
+	}
+	now := time.Now().UTC()
+	if run.providerObserved == nil {
+		run.providerObserved = &now
+	}
+	if run.costObservedAt == nil {
+		run.costObservedAt = &now
+	}
+	_ = c.stateStore.RecordProviderRunState(ctx, providerstate.RunStateUpdate{
+		ProviderName:              "modal",
+		ProviderRunID:             run.sandbox.SandboxID,
+		ProviderObservedState:     run.providerState,
+		ProviderObservedAt:        run.providerObserved,
+		ProviderExitCode:          run.providerExitCode,
+		ProviderReconcileAttempts: &run.reconcileAttempts,
+		ProviderLastError:         run.providerLastError,
+		CostCents:                 &run.costCents,
+		CostSource:                run.costSource,
+		CostObservedAt:            run.costObservedAt,
+		ProviderMetadata: map[string]any{
+			"provider_observed_state":     run.providerState,
+			"provider_reconcile_attempts": run.reconcileAttempts,
+			"cost_source":                 run.costSource,
+		},
+	})
+}
+
+func (c *sdkModalClient) readExitMarker(ctx context.Context, sandbox *modal.Sandbox) (*int, *time.Time, error) {
+	content, err := c.readRemoteFile(ctx, sandbox, "/workspace/.autolab_exit_code")
+	if err != nil {
+		return nil, nil, err
+	}
+	value := strings.TrimSpace(string(content))
+	var code int
+	if _, err := fmt.Sscanf(value, "%d", &code); err != nil {
+		return nil, nil, fmt.Errorf("parse modal exit marker %q: %w", value, err)
+	}
+	var finishedAt *time.Time
+	if tsContent, err := c.readRemoteFile(ctx, sandbox, "/workspace/.autolab_finished_at"); err == nil {
+		if parsed, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(string(tsContent))); parseErr == nil {
+			finishedAt = &parsed
+		}
+	}
+	return &code, finishedAt, nil
+}
+
+func (c *sdkModalClient) remoteFileExists(ctx context.Context, sandbox *modal.Sandbox, remotePath string) (bool, error) {
+	file, err := sandbox.Open(ctx, remotePath, "r")
+	if err != nil {
+		return false, err
+	}
+	if err := file.Close(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func createWorkspaceBundle(workspacePath string) ([]byte, workspaceBundleStats, error) {
+	var buffer bytes.Buffer
+	writer := tar.NewWriter(&buffer)
+
+	stats := workspaceBundleStats{}
+	hasher := sha256.New()
+	err := filepath.Walk(workspacePath, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		relative, err := filepath.Rel(workspacePath, path)
+		if err != nil {
+			return err
+		}
+		if relative == "." {
+			return nil
+		}
+		if shouldExcludeWorkspacePath(relative) {
+			if info.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		header, err := tar.FileInfoHeader(info, "")
+		if err != nil {
+			return err
+		}
+		header.Name = filepath.ToSlash(relative)
+		if err := writer.WriteHeader(header); err != nil {
+			return err
+		}
+		if info.IsDir() {
+			return nil
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(io.MultiWriter(writer, hasher), file); err != nil {
+			_ = file.Close()
+			return err
+		}
+		if err := file.Close(); err != nil {
+			return err
+		}
+		stats.FileCount++
+		stats.SizeBytes += info.Size()
+		return nil
+	})
+	if err != nil {
+		return nil, workspaceBundleStats{}, fmt.Errorf("create workspace bundle: %w", err)
+	}
+	if err := writer.Close(); err != nil {
+		return nil, workspaceBundleStats{}, fmt.Errorf("close workspace bundle: %w", err)
+	}
+	stats.SHA256 = hex.EncodeToString(hasher.Sum(nil))
+	return buffer.Bytes(), stats, nil
+}
+
+func shouldExcludeWorkspacePath(relative string) bool {
+	relative = filepath.ToSlash(strings.TrimPrefix(relative, "./"))
+	first := strings.Split(relative, "/")[0]
+	switch first {
+	case ".git", ".venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "outputs", "logs", "patches":
+		return true
+	default:
+		return strings.HasSuffix(relative, ".pyc")
+	}
+}
+
+func modalRequestFromState(cfg ModalConfig, state providerstate.RunState) ModalLaunchRequest {
+	metadata := state.ProviderMetadata
+	workspacePath := stringFromMap(metadata, "workspace_path")
+	if workspacePath == "" {
+		workspacePath = workspacePathFromURI(state.WorkspaceURI)
+	}
+	resources := mapFromMap(metadata, "modal_resources")
+	return ModalLaunchRequest{
+		RunID:         state.RunID,
+		ExperimentID:  state.ExperimentID,
+		WorkspacePath: workspacePath,
+		BaseImage:     firstNonEmpty(stringFromMap(metadata, "base_image"), cfg.BaseImage),
+		CPU:           floatFromMap(resources, "cpu", cfg.CPU),
+		MemoryMiB:     intFromMap(resources, "memory_mib", cfg.MemoryMiB),
+		GPU:           stringFromMap(resources, "gpu"),
+		BudgetCents:   int64FromMap(resources, "budget_cents", 0),
+		TimeoutSec:    intFromMap(resources, "timeout_sec", 0),
+		NetworkPolicy: stringFromMap(metadata, "network_policy"),
+	}
+}
+
+func modalSandboxName(runID string) string {
+	clean := strings.ToLower(strings.TrimSpace(runID))
+	clean = regexp.MustCompile(`[^a-z0-9-]+`).ReplaceAllString(clean, "-")
+	clean = strings.Trim(clean, "-")
+	if clean == "" {
+		clean = "run"
+	}
+	if len(clean) > 50 {
+		clean = clean[:50]
+	}
+	return "autolab-" + clean
+}
+
+func modalRunTags(request ModalLaunchRequest, sandboxName string) map[string]string {
+	return map[string]string{
+		"autolab_run_id":        strings.TrimSpace(request.RunID),
+		"autolab_experiment_id": strings.TrimSpace(request.ExperimentID),
+		"autolab_thread_id":     strings.TrimSpace(request.ThreadID),
+		"autolab_provider":      "modal",
+		"autolab_sandbox_name":  sandboxName,
+	}
+}
+
+func isModalAlreadyExists(err error) bool {
+	var target modal.AlreadyExistsError
+	return errors.As(err, &target)
+}
+
+func isModalNotFound(err error) bool {
+	var target modal.NotFoundError
+	return errors.As(err, &target)
+}
+
+func isTerminalProviderStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "succeeded", "failed", "cancelled", "timed_out":
+		return true
+	default:
+		return false
+	}
+}
+
+func shellQuoteArgs(args []string) string {
+	out := make([]string, 0, len(args))
+	for _, arg := range args {
+		out = append(out, shellQuote(arg))
+	}
+	return strings.Join(out, " ")
+}
+
+func shellQuote(value string) string {
+	if value == "" {
+		return "''"
+	}
+	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
 }
 
 func execAndExpectZero(ctx context.Context, sandbox *modal.Sandbox, command []string) error {
@@ -585,6 +1091,17 @@ func durationOrDefault(timeoutSec int) time.Duration {
 	return time.Duration(timeoutSec) * time.Second
 }
 
+func modalSandboxTimeout(timeoutSec int) time.Duration {
+	return durationOrDefault(timeoutSec) + modalOutputRecoveryWindow + time.Minute
+}
+
+func commandTimeoutSeconds(timeoutSec int) int {
+	if timeoutSec <= 0 {
+		return int((45 * time.Minute).Seconds())
+	}
+	return timeoutSec
+}
+
 func defaultFloat(value, fallback float64) float64 {
 	if value <= 0 {
 		return fallback
@@ -606,15 +1123,122 @@ func defaultString(value, fallback string) string {
 	return strings.TrimSpace(value)
 }
 
-func estimateModalCostCents(budgetCents int64) int64 {
-	if budgetCents <= 0 {
+func estimateModalCostCents(run *modalRun, observedAt time.Time) int64 {
+	if run == nil {
 		return 0
 	}
-	cost := budgetCents / 2
-	if cost <= 0 {
-		cost = 500
+	startedAt := observedAt
+	if run.startedAt != nil {
+		startedAt = *run.startedAt
 	}
-	return cost
+	finishedAt := observedAt
+	if run.finishedAt != nil {
+		finishedAt = *run.finishedAt
+	}
+	seconds := finishedAt.Sub(startedAt).Seconds()
+	if seconds < 0 {
+		seconds = 0
+	}
+	cpu := defaultFloat(run.request.CPU, 2)
+	memoryGiB := float64(defaultInt(run.request.MemoryMiB, 4096)) / 1024
+	gpuMultiplier := 0.0
+	if strings.TrimSpace(run.request.GPU) != "" {
+		gpuMultiplier = 12.0
+	}
+	// Conservative internal estimate only. Modal billing reports remain the
+	// exact source of truth once tag-attributed billing data is available.
+	centsPerResourceHour := 6.0
+	estimated := ((cpu + memoryGiB*0.25 + gpuMultiplier) * centsPerResourceHour * seconds) / 3600
+	if estimated > 0 && estimated < 1 {
+		return 1
+	}
+	return int64(estimated)
+}
+
+func workspacePathFromURI(uri string) string {
+	return strings.TrimPrefix(strings.TrimSpace(uri), "file://")
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+func stringFromMap(values map[string]any, key string) string {
+	if values == nil {
+		return ""
+	}
+	if value, ok := values[key].(string); ok {
+		return strings.TrimSpace(value)
+	}
+	return ""
+}
+
+func mapFromMap(values map[string]any, key string) map[string]any {
+	if values == nil {
+		return map[string]any{}
+	}
+	if value, ok := values[key].(map[string]any); ok {
+		return value
+	}
+	return map[string]any{}
+}
+
+func floatFromMap(values map[string]any, key string, fallback float64) float64 {
+	if values == nil {
+		return fallback
+	}
+	switch value := values[key].(type) {
+	case float64:
+		return value
+	case int:
+		return float64(value)
+	case json.Number:
+		if parsed, err := value.Float64(); err == nil {
+			return parsed
+		}
+	}
+	return fallback
+}
+
+func intFromMap(values map[string]any, key string, fallback int) int {
+	if values == nil {
+		return fallback
+	}
+	switch value := values[key].(type) {
+	case float64:
+		return int(value)
+	case int:
+		return value
+	case json.Number:
+		if parsed, err := value.Int64(); err == nil {
+			return int(parsed)
+		}
+	}
+	return fallback
+}
+
+func int64FromMap(values map[string]any, key string, fallback int64) int64 {
+	if values == nil {
+		return fallback
+	}
+	switch value := values[key].(type) {
+	case float64:
+		return int64(value)
+	case int64:
+		return value
+	case int:
+		return int64(value)
+	case json.Number:
+		if parsed, err := value.Int64(); err == nil {
+			return parsed
+		}
+	}
+	return fallback
 }
 
 func remoteBundleExists(workspacePath string) bool {
