@@ -19,6 +19,20 @@ jobs:
   backend:
     name: Backend (Go)
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: lab
+          POSTGRES_PASSWORD: lab
+          POSTGRES_DB: autolab
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U lab -d autolab"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -47,8 +61,13 @@ jobs:
         run: go build ./...
       - name: go test
         run: go test ./...
-        # Integration tests under internal/integration/ are gated behind
-        # AUTOLAB_RUN_DB_INTEGRATION=1 and skipped here; they need Postgres.
+        # DB-gated tests are skipped here (no env flag) and run explicitly in
+        # the next step against the postgres service container.
+      - name: go test (DB integration)
+        env:
+          AUTOLAB_RUN_DB_INTEGRATION: "1"
+          AUTOLAB_TEST_ADMIN_DATABASE_URL: postgres://lab:lab@localhost:5432/postgres?sslmode=disable
+        run: go test ./internal/integration ./internal/research ./internal/testdb ./internal/engineer2 -count=1
 
   frontend:
     name: Frontend (web)
