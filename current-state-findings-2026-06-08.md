@@ -259,9 +259,14 @@ Verification for this pass:
 
 Known unrelated verification noise: `go test ./internal/discoverysources/...` still fails on this Windows host in `socialnews` and `websearch` because the Python worker executable is unavailable. The direct HTTP adapters touched by this pass pass explicitly.
 
-## 3.5 Confidence scale conflation — *medium (latent units bug)*
+## 3.5 Confidence scale conflation — *addressed in current hardening pass*
 
 `confidence.Normalize` produces 0..1, but the reviewer→council `LitePolicy` (`internal/council/policy.go`) compares confidence against a **0..100 threshold (60)** and only accepts reviewer confidence "if `0 <= Confidence <= 100`." Reviewer evidence confidence comes from un-normalized 0..100 taste scores, so the lite policy implicitly runs on a 0..100 scale while council votes are normalized to 0..1. If a normalized 0..1 confidence ever reaches the lite policy it always reads as "low confidence" (< 60) and over-escalates. The two scales coexist without a single source of truth.
+
+Status: addressed in this worktree. `LitePolicy` now normalizes proposal and reviewer confidence through `confidence.Normalize` at the policy boundary, and `DefaultLitePolicy` uses the canonical `0.6` threshold. Legacy 0..100 confidence values from taste/reviewer evidence still work because they normalize to 0..1 before comparison, while future 0..1 values no longer over-escalate.
+
+Verification for this pass:
+- `go test ./internal/confidence ./internal/council ./internal/reviewer -count=1`
 
 ## 3.6 Modal run state is in-memory only — *medium*
 

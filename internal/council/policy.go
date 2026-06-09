@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/Hrishnugg/AutoLab/internal/confidence"
 )
 
 type Route string
@@ -68,7 +70,7 @@ type Decision struct {
 
 func DefaultLitePolicy() LitePolicy {
 	return LitePolicy{
-		MinConfidenceBeforeEscalate:  60,
+		MinConfidenceBeforeEscalate:  0.6,
 		MaxRiskScoreBeforeEscalate:   70,
 		MaxBudgetCentsBeforeEscalate: 5000,
 	}
@@ -82,7 +84,7 @@ func (p LitePolicy) Evaluate(evidence ProposalEvidence) Decision {
 		Evidence: DecisionEvidence{
 			ReviewerCount:        len(evidence.ReviewerDecisions),
 			RecommendationCounts: map[string]int{},
-			EvaluatedConfidence:  evidence.ProposalConfidence,
+			EvaluatedConfidence:  confidence.Normalize(evidence.ProposalConfidence),
 			RiskScore:            -1,
 			EstimatedBudgetCents: -1,
 		},
@@ -104,8 +106,8 @@ func (p LitePolicy) Evaluate(evidence ProposalEvidence) Decision {
 		if review.NeedsHumanCheck {
 			decision.Evidence.NeedsHumanChecks++
 		}
-		if review.Confidence >= 0 && review.Confidence <= 100 {
-			reviewerConfidence = append(reviewerConfidence, review.Confidence)
+		if normalized := confidence.Normalize(review.Confidence); normalized > 0 {
+			reviewerConfidence = append(reviewerConfidence, normalized)
 		}
 	}
 
@@ -150,6 +152,8 @@ func (p LitePolicy) withDefaults() LitePolicy {
 	defaults := DefaultLitePolicy()
 	if p.MinConfidenceBeforeEscalate <= 0 {
 		p.MinConfidenceBeforeEscalate = defaults.MinConfidenceBeforeEscalate
+	} else {
+		p.MinConfidenceBeforeEscalate = confidence.Normalize(p.MinConfidenceBeforeEscalate)
 	}
 	if p.MaxRiskScoreBeforeEscalate <= 0 {
 		p.MaxRiskScoreBeforeEscalate = defaults.MaxRiskScoreBeforeEscalate

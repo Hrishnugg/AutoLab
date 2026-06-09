@@ -77,6 +77,58 @@ func TestEvaluateEscalatesOnLowConfidence(t *testing.T) {
 	assertReason(t, decision, EscalationReasonLowConfidence)
 }
 
+func TestEvaluateAcceptsNormalizedConfidence(t *testing.T) {
+	decision := DefaultLitePolicy().Evaluate(ProposalEvidence{
+		ProposalID:         "proposal-1",
+		ProposalConfidence: 0.72,
+		ReviewerDecisions: []ReviewerDecision{
+			{Recommendation: "approve", Confidence: 0.71},
+			{Recommendation: "approve", Confidence: 0.74},
+			{Recommendation: "approve", Confidence: 0.73},
+		},
+	})
+
+	if decision.Escalate {
+		t.Fatalf("expected normalized confidence not to escalate, got reasons: %#v", decision.Reasons)
+	}
+	if decision.Evidence.EvaluatedConfidence != 0.72 {
+		t.Fatalf("expected evaluated confidence 0.72, got %.4f", decision.Evidence.EvaluatedConfidence)
+	}
+}
+
+func TestEvaluateNormalizesReviewerConfidenceFallback(t *testing.T) {
+	decision := DefaultLitePolicy().Evaluate(ProposalEvidence{
+		ProposalID: "proposal-1",
+		ReviewerDecisions: []ReviewerDecision{
+			{Recommendation: "approve", Confidence: 81},
+			{Recommendation: "approve", Confidence: 83},
+			{Recommendation: "approve", Confidence: 85},
+		},
+	})
+
+	if decision.Escalate {
+		t.Fatalf("expected legacy reviewer confidence not to escalate, got reasons: %#v", decision.Reasons)
+	}
+	if decision.Evidence.EvaluatedConfidence < 0.82 || decision.Evidence.EvaluatedConfidence > 0.84 {
+		t.Fatalf("expected normalized average reviewer confidence around 0.83, got %.4f", decision.Evidence.EvaluatedConfidence)
+	}
+}
+
+func TestEvaluateNormalizesLegacyThresholdOverride(t *testing.T) {
+	decision := (LitePolicy{MinConfidenceBeforeEscalate: 70}).Evaluate(ProposalEvidence{
+		ProposalID:         "proposal-1",
+		ProposalConfidence: 0.65,
+		ReviewerDecisions: []ReviewerDecision{
+			{Recommendation: "approve", Confidence: 0.65},
+		},
+	})
+
+	if !decision.Escalate {
+		t.Fatalf("expected low-confidence escalation against legacy threshold override")
+	}
+	assertReason(t, decision, EscalationReasonLowConfidence)
+}
+
 func TestEvaluateNoEscalation(t *testing.T) {
 	riskScore := 30.0
 	budget := int64(1800)
