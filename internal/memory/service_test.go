@@ -12,9 +12,10 @@ func TestSplitIntoChunks(t *testing.T) {
 	}
 }
 
-func TestEmbedTextProducesExpectedDimensions(t *testing.T) {
-	vector := embedText("agent benchmark multimodal")
-	if len(vector) != embeddingDimensions {
-		t.Fatalf("expected %d dimensions, got %d", embeddingDimensions, len(vector))
+func TestEncodeVectorLiteral(t *testing.T) {
+	got := encodeVectorLiteral([]float32{0.125, -0.25, 1})
+	want := "[0.125000,-0.250000,1.000000]"
+	if got != want {
+		t.Fatalf("expected %q, got %q", want, got)
 	}
 }

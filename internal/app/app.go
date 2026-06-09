@@ -34,6 +34,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources/semanticscholar"
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources/socialnews"
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources/websearch"
+	"github.com/Hrishnugg/AutoLab/internal/embeddings"
 	"github.com/Hrishnugg/AutoLab/internal/engineer"
 	"github.com/Hrishnugg/AutoLab/internal/engineer2"
 	"github.com/Hrishnugg/AutoLab/internal/fulltext"
@@ -281,9 +282,21 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 			cfg.PDFHTTPTimeout,
 			cfg.PDFMaxBytes,
 		)
-		memoryService := memory.NewService(researchStore)
-		memoryEmbedder = memoryService
-		memorySearcher = memoryService
+		memoryVectorizer, err := buildMemoryEmbeddingProvider(cfg)
+		if err != nil {
+			return nil, err
+		}
+		if memoryVectorizer != nil {
+			memoryService := memory.NewService(researchStore, memoryVectorizer)
+			memoryEmbedder = memoryService
+			memorySearcher = memoryService
+		} else if logger != nil {
+			logger.Warn("memory embedding provider disabled",
+				"provider", cfg.MemoryEmbeddingProvider,
+				"model", cfg.MemoryEmbeddingModel,
+				"reason", "GEMINI_API_KEY not configured",
+			)
+		}
 		tasteScheduler := taste.NewPersistedScheduler(researchStore)
 		tasteService := taste.NewService(
 			logger,
@@ -720,6 +733,27 @@ func buildMCPHandler(
 		signals.RegisterOn(srv)
 	}
 	return srv.HTTPHandler()
+}
+
+func buildMemoryEmbeddingProvider(cfg config.Config) (embeddings.Provider, error) {
+	switch strings.ToLower(strings.TrimSpace(cfg.MemoryEmbeddingProvider)) {
+	case "", "gemini":
+		if strings.TrimSpace(cfg.GeminiAPIKey) == "" {
+			return nil, nil
+		}
+		return providers.NewGeminiEmbeddingProvider(
+			cfg.GeminiAPIKey,
+			cfg.GeminiAPIBaseURL,
+			cfg.MemoryEmbeddingModel,
+			cfg.MemoryEmbeddingDimensions,
+			cfg.MemoryEmbeddingTimeout,
+			cfg.MemoryEmbeddingVersion,
+		), nil
+	case "mock":
+		return embeddings.NewMockProvider(cfg.MemoryEmbeddingDimensions), nil
+	default:
+		return nil, fmt.Errorf("unsupported MEMORY_EMBEDDING_PROVIDER %q", cfg.MemoryEmbeddingProvider)
+	}
 }
 
 func buildSignalBus(cfg config.Config, store *research.Store) *mcpserver.SignalBus {

@@ -1,7 +1,8 @@
 import { Link, useParams } from '@tanstack/react-router';
-import { useQuery } from '@tanstack/react-query';
-import { fetchApi, fetchApiParsed } from '@/lib/api-client';
-import { truncateId } from '@/lib/format';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useState } from 'react';
+import { fetchApi, fetchApiParsed, postApi } from '@/lib/api-client';
+import { formatApiError, truncateId } from '@/lib/format';
 import { useLiveSubscription } from '@/lib/live-updates';
 import { ProposalDetailEnvelopeSchema } from '@/lib/schemas/proposals';
 import type { ManifestRecord } from '@/types/manifest';
@@ -63,10 +64,6 @@ function formatSourceLabel(record: Record<string, unknown> | null, fallback: str
   return title || fallback;
 }
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(Math.max(value, min), max);
-}
-
 function riskTone(confidence: number | null) {
   if (confidence == null) return { label: 'Moderate', className: 'text-text-secondary' };
   if (confidence >= 70) return { label: `High (${confidence}%)`, className: 'text-coral' };
@@ -76,28 +73,13 @@ function riskTone(confidence: number | null) {
 
 interface ReviewCard {
   axis: string;
-  score: number;
+  reviewerRole: string;
   recommendation: string;
-  summary: string;
-  confidence: number;
   modelLabel: string;
+  createdAt: string;
 }
 
-function buildReviewCards({
-  reviews,
-  riskConfidence,
-  hasHydratedSource,
-  proposalTitle,
-  escalation,
-  tasteScore,
-}: {
-  reviews: ProposalReview[];
-  riskConfidence: number | null;
-  hasHydratedSource: boolean;
-  proposalTitle: string;
-  escalation: CouncilEscalation | undefined;
-  tasteScore: number | null;
-}): ReviewCard[] {
+function buildReviewCards(reviews: ProposalReview[]): ReviewCard[] {
   const reviewByAxis = new Map(reviews.map((review) => [review.primary_axis, review]));
   const axisOrder = ['feasibility', 'novelty', 'strategic_fit'];
 
@@ -106,41 +88,12 @@ function buildReviewCards({
       const review = reviewByAxis.get(axis);
       if (!review) return null;
 
-      const base =
-        review.recommendation === 'approve' ? 72 : review.recommendation === 'revise' ? 61 : 45;
-      let score = base;
-      let summary = '';
-
-      if (axis === 'feasibility') {
-        score += hasHydratedSource ? 4 : -6;
-        summary = hasHydratedSource
-          ? `Reproduction looks tractable with the current plan for ${proposalTitle}.`
-          : 'Reproduction path is plausible, but the source artifact still needs hydration before the baseline can be trusted.';
-      }
-
-      if (axis === 'novelty') {
-        score += tasteScore != null && tasteScore >= 65 ? 3 : -4;
-        summary =
-          'The scout signal is strong enough for proposal promotion, but differentiation still depends on the extension angle and framing.';
-      }
-
-      if (axis === 'strategic_fit') {
-        score += escalation?.status === 'blocked_configuration' ? -2 : 4;
-        summary =
-          escalation?.status === 'blocked_configuration'
-            ? 'The thread aligns with active operator priorities, but the council configuration is currently blocking forward movement.'
-            : 'The proposal fits the current portfolio direction and has a credible path to a useful internal extension.';
-      }
-
-      const confidence = clamp((riskConfidence ?? 62) + (review.recommendation === 'approve' ? 4 : -6), 48, 88);
-
       return {
         axis,
-        score: clamp(score, 38, 82),
+        reviewerRole: review.reviewer_role,
         recommendation: review.recommendation,
-        summary,
-        confidence,
         modelLabel: `${review.model_provider || 'model'} · ${review.model_name}`,
+        createdAt: review.created_at,
       };
     })
     .filter((item): item is ReviewCard => Boolean(item));
@@ -148,6 +101,8 @@ function buildReviewCards({
 
 export function ProposalReviewPage() {
   const { proposalId } = useParams({ from: '/proposals/$proposalId' });
+  const queryClient = useQueryClient();
+  const [actionError, setActionError] = useState<string | null>(null);
   useLiveSubscription({
     topics: ['proposals', 'council', 'manifests', 'audit'],
     refs: [{ kind: 'proposal', id: proposalId }],
@@ -188,6 +143,38 @@ export function ProposalReviewPage() {
   });
 
   const detail = data?.proposal as ProposalDetail | undefined;
+  const escalation = (escalationsData?.items ?? []).find((item) => item.proposal_id === proposalId);
+  const activeEscalation = escalation?.status === 'resolved' ? undefined : escalation;
+
+  const governanceMutation = useMutation({
+    mutationFn: async (decision: 'approve' | 'reject' | 'revise') => {
+      if (decision === 'approve') {
+        return postApi(`/api/v1/admin/proposals/${proposalId}/approve`);
+      }
+      if (!activeEscalation) {
+        throw new Error('No active council escalation is available for this decision.');
+      }
+      return postApi(`/api/v1/admin/council/escalations/${activeEscalation.id}/resolve`, {
+        decision,
+        resolved_by: 'human',
+      });
+    },
+    onMutate: () => {
+      setActionError(null);
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['proposals'] }),
+        queryClient.invalidateQueries({ queryKey: ['proposals', 'detail', proposalId] }),
+        queryClient.invalidateQueries({ queryKey: ['proposal-reviews', proposalId] }),
+        queryClient.invalidateQueries({ queryKey: ['council-escalations', proposalId] }),
+        queryClient.invalidateQueries({ queryKey: ['audit'] }),
+      ]);
+    },
+    onError: (error) => {
+      setActionError(formatApiError(error, 'Governance action failed'));
+    },
+  });
 
   const { data: manifestData } = useQuery({
     queryKey: ['proposal-manifest', detail?.current_manifest_id],
@@ -227,7 +214,6 @@ export function ProposalReviewPage() {
         .map((review) => [review.primary_axis, review]),
     ).values(),
   );
-  const escalation = (escalationsData?.items ?? []).find((item) => item.proposal_id === proposalId);
 
   const computeEstimate = asRecord(proposal.compute_estimate);
   const riskAssessment = asRecord(proposal.risk_assessment);
@@ -241,22 +227,14 @@ export function ProposalReviewPage() {
   const manifestRecords = asRecord(manifestPayload?.records);
   const threadRecord = asRecord(manifestRecords?.thread);
   const sourceRecord = asRecord(manifestRecords?.source_research_item);
-  const tasteRecord = asRecord(manifestRecords?.taste_score);
   const hasHydratedSource = Boolean(sourceRecord?.has_full_text) || Boolean(sourceRecord?.has_pdf_artifact);
   const sourceLabel = formatSourceLabel(sourceRecord, truncateId(proposal.source_research_item_id ?? ''));
   const threadLabel = compactSlug(readString(threadRecord, 'slug') ?? proposal.thread_id);
-  const tasteScore = readNumber(tasteRecord, 'final_score');
-  const reviewCards = buildReviewCards({
-    reviews,
-    riskConfidence,
-    hasHydratedSource,
-    proposalTitle: compactTitle(proposal.title),
-    escalation,
-    tasteScore,
-  });
+  const reviewCards = buildReviewCards(reviews);
 
   const approveCount = reviews.filter((review) => review.recommendation === 'approve').length;
   const reviseCount = reviews.filter((review) => review.recommendation === 'revise').length;
+  const rejectCount = reviews.filter((review) => review.recommendation === 'reject').length;
   const escalationTags = Array.from(
     new Set(
       [
@@ -267,6 +245,10 @@ export function ProposalReviewPage() {
       ].filter(Boolean),
     ),
   );
+  const terminalStatus = ['approved', 'rejected', 'scheduled', 'superseded', 'cancelled'].includes(proposal.status);
+  const actionPending = governanceMutation.isPending;
+  const canApprove = !terminalStatus && !actionPending;
+  const canResolveEscalation = Boolean(activeEscalation) && !terminalStatus && !actionPending;
 
   return (
     <div className="pb-12">
@@ -303,7 +285,7 @@ export function ProposalReviewPage() {
       {reviewCards.length > 0 && (
         <div className="glass-panel mb-6 p-6">
           <h2 className="mb-5 font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary">
-            Council Review
+            Reviewer Signals
           </h2>
           <div className="grid grid-cols-3 gap-4">
             {reviewCards.map((review) => (
@@ -311,10 +293,7 @@ export function ProposalReviewPage() {
                 <p className="mb-3 font-body text-[11px] font-medium uppercase tracking-[0.06em] text-text-secondary">
                   {toTitleCase(review.axis)}
                 </p>
-                <div className="mb-4 flex items-baseline gap-3">
-                  <span className="font-editorial text-[34px] font-light leading-none text-text-primary">
-                    {review.score}
-                  </span>
+                <div className="mb-4 flex items-center gap-3">
                   <span
                     className={`inline-flex rounded-md px-2.5 py-1 font-body text-[11px] font-medium ${
                       REC_COLORS[review.recommendation] ?? 'bg-white/50 text-text-secondary'
@@ -323,9 +302,11 @@ export function ProposalReviewPage() {
                     {review.recommendation}
                   </span>
                 </div>
-                <p className="font-body text-sm leading-relaxed text-text-primary">{review.summary}</p>
+                <p className="font-body text-sm leading-relaxed text-text-primary">
+                  {toTitleCase(review.reviewerRole)}
+                </p>
                 <p className="mt-auto pt-4 font-body text-[11px] text-text-muted">
-                  confidence {review.confidence}% · {review.modelLabel}
+                  {review.modelLabel} · {new Date(review.createdAt).toLocaleString()}
                 </p>
               </div>
             ))}
@@ -356,21 +337,40 @@ export function ProposalReviewPage() {
           )}
 
           <p className="font-body text-sm leading-relaxed text-text-secondary">
-            Reviewers currently split {approveCount} approve and {reviseCount} revise.{' '}
+            Reviewers currently split {approveCount} approve, {reviseCount} revise, and {rejectCount} reject.{' '}
             {escalation.summary}
           </p>
         </div>
       )}
 
+      {actionError && (
+        <p className="mb-3 text-right font-body text-xs text-coral" role="alert">
+          {actionError}
+        </p>
+      )}
       <div className="flex items-center justify-end gap-3">
-        <button className="glass-pill cursor-pointer border-coral/30 px-6 py-2 font-body text-sm font-medium text-coral transition-colors hover:bg-coral/10">
+        <button
+          className="glass-pill cursor-pointer border-coral/30 px-6 py-2 font-body text-sm font-medium text-coral transition-colors hover:bg-coral/10 disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
+          disabled={!canResolveEscalation}
+          title={activeEscalation ? 'Reject proposal' : 'Reject requires an active council escalation'}
+          onClick={() => governanceMutation.mutate('reject')}
+        >
           Reject
         </button>
-        <button className="glass-pill cursor-pointer px-6 py-2 font-body text-sm font-medium text-text-primary transition-colors hover:bg-white/70">
+        <button
+          className="glass-pill cursor-pointer px-6 py-2 font-body text-sm font-medium text-text-primary transition-colors hover:bg-white/70 disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
+          disabled={!canResolveEscalation}
+          title={activeEscalation ? 'Request revision' : 'Revision requires an active council escalation'}
+          onClick={() => governanceMutation.mutate('revise')}
+        >
           Request Revision
         </button>
-        <button className="rounded-full bg-forest px-6 py-2 font-body text-sm font-medium text-white transition-colors hover:bg-forest/90">
-          Approve
+        <button
+          className="rounded-full bg-forest px-6 py-2 font-body text-sm font-medium text-white transition-colors hover:bg-forest/90 disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-forest"
+          disabled={!canApprove}
+          onClick={() => governanceMutation.mutate('approve')}
+        >
+          {actionPending ? 'Working...' : 'Approve'}
         </button>
       </div>
     </div>

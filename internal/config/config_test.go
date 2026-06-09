@@ -86,6 +86,67 @@ func TestLoadMoonshotAliases(t *testing.T) {
 	}
 }
 
+func TestLoadMemoryEmbeddingDefaults(t *testing.T) {
+	t.Setenv("MEMORY_EMBEDDING_PROVIDER", "")
+	t.Setenv("MEMORY_EMBEDDING_MODEL", "")
+	t.Setenv("MEMORY_EMBEDDING_DIMENSIONS", "")
+	t.Setenv("MEMORY_EMBEDDING_VERSION", "")
+	t.Setenv("MEMORY_EMBEDDING_TIMEOUT", "")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load returned error: %v", err)
+	}
+
+	if cfg.MemoryEmbeddingProvider != "gemini" {
+		t.Fatalf("expected gemini embedding provider, got %q", cfg.MemoryEmbeddingProvider)
+	}
+	if cfg.MemoryEmbeddingModel != "gemini-embeddings-2" {
+		t.Fatalf("expected gemini-embeddings-2 model, got %q", cfg.MemoryEmbeddingModel)
+	}
+	if cfg.MemoryEmbeddingDimensions != 1536 {
+		t.Fatalf("expected 1536 dimensions, got %d", cfg.MemoryEmbeddingDimensions)
+	}
+	if cfg.MemoryEmbeddingVersion != "text-chunk-v1" {
+		t.Fatalf("expected text-chunk-v1 version, got %q", cfg.MemoryEmbeddingVersion)
+	}
+	if cfg.MemoryEmbeddingTimeout != 2*time.Minute {
+		t.Fatalf("expected 2m timeout, got %v", cfg.MemoryEmbeddingTimeout)
+	}
+}
+
+func TestLoadMemoryEmbeddingOverrides(t *testing.T) {
+	t.Setenv("MEMORY_EMBEDDING_PROVIDER", "mock")
+	t.Setenv("MEMORY_EMBEDDING_MODEL", "local-test")
+	t.Setenv("MEMORY_EMBEDDING_DIMENSIONS", "8")
+	t.Setenv("MEMORY_EMBEDDING_VERSION", "test-v2")
+	t.Setenv("MEMORY_EMBEDDING_TIMEOUT", "45s")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load returned error: %v", err)
+	}
+
+	if cfg.MemoryEmbeddingProvider != "mock" || cfg.MemoryEmbeddingModel != "local-test" {
+		t.Fatalf("unexpected memory embedding provider/model: %q %q", cfg.MemoryEmbeddingProvider, cfg.MemoryEmbeddingModel)
+	}
+	if cfg.MemoryEmbeddingDimensions != 8 || cfg.MemoryEmbeddingVersion != "test-v2" || cfg.MemoryEmbeddingTimeout != 45*time.Second {
+		t.Fatalf("unexpected memory embedding overrides: %+v", cfg)
+	}
+}
+
+func TestLoadMemoryEmbeddingRejectsInvalidDimensions(t *testing.T) {
+	t.Setenv("MEMORY_EMBEDDING_DIMENSIONS", "0")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("expected Load error")
+	}
+	if !strings.Contains(err.Error(), "MEMORY_EMBEDDING_DIMENSIONS") {
+		t.Fatalf("expected error to reference MEMORY_EMBEDDING_DIMENSIONS, got %v", err)
+	}
+}
+
 func TestLoadLocalCapabilityDefaults(t *testing.T) {
 	cfg, err := Load()
 	if err != nil {

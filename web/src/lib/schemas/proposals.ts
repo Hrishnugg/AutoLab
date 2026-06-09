@@ -19,10 +19,18 @@ const ProposalRecordSchema = z.object({
 }).passthrough();
 
 const ExperimentRefSchema = z.object({
-  id: z.string(),
-  name: z.string(),
-  status: z.string(),
-}).passthrough();
+  id: z.string().optional(),
+  ID: z.string().optional(),
+  name: z.string().optional(),
+  Name: z.string().optional(),
+  status: z.string().optional(),
+  Status: z.string().optional(),
+}).passthrough().transform((value) => ({
+  ...value,
+  id: value.id ?? value.ID ?? '',
+  name: value.name ?? value.Name ?? '',
+  status: value.status ?? value.Status ?? '',
+}));
 
 const LatestReportSchema = z.object({
   id: z.string(),

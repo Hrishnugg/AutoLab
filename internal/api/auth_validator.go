@@ -24,7 +24,7 @@ func (h *Handler) ValidateOperatorToken(ctx context.Context, presented, envToken
 
 	// DB path first. A valid per-operator token always wins over the env
 	// fallback so audit trails name the right human.
-	if h.research != nil && h.db != nil {
+	if h != nil && h.research != nil && h.db != nil {
 		if name, ok := h.research.ValidateOperatorToken(ctx, presented); ok {
 			return name, true
 		}
@@ -38,4 +38,15 @@ func (h *Handler) ValidateOperatorToken(ctx context.Context, presented, envToken
 	}
 
 	return "", false
+}
+
+// OperatorTokenAuthConfigured reports whether the admin-token middleware has
+// at least one possible validation path. It does not assert that a presented
+// token is valid, only that admin routes should challenge rather than report
+// a missing auth configuration.
+func (h *Handler) OperatorTokenAuthConfigured(envToken string) bool {
+	if envToken != "" {
+		return true
+	}
+	return h != nil && h.research != nil && h.db != nil
 }

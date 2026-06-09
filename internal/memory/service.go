@@ -4,16 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"hash/fnv"
-	"math"
-	"regexp"
 	"sort"
 	"strings"
 
+	"github.com/Hrishnugg/AutoLab/internal/embeddings"
 	"github.com/Hrishnugg/AutoLab/internal/research"
 )
 
-const embeddingDimensions = 1536
+const embeddingDimensions = embeddings.DefaultDimensions
 
 type Embedder interface {
 	Run(context.Context, RunRequest) (RunResult, error)
@@ -46,16 +44,21 @@ type SearchResult struct {
 }
 
 type Service struct {
-	research *research.Store
+	research   *research.Store
+	vectorizer embeddings.Provider
 }
 
-func NewService(researchStore *research.Store) *Service {
-	return &Service{research: researchStore}
+func NewService(researchStore *research.Store, vectorizer embeddings.Provider) *Service {
+	return &Service{research: researchStore, vectorizer: vectorizer}
 }
 
 func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	if s.research == nil {
 		return RunResult{}, fmt.Errorf("memory service not configured")
+	}
+	identity, err := s.embeddingIdentity()
+	if err != nil {
+		return RunResult{}, err
 	}
 
 	limit := req.Limit
@@ -63,7 +66,10 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		limit = 25
 	}
 
-	candidates, err := s.research.ListMemoryEmbedCandidates(ctx, limit)
+	candidates, err := s.research.ListMemoryEmbedCandidates(ctx, research.MemoryEmbedCandidateParams{
+		Limit:    limit,
+		Identity: toResearchEmbeddingIdentity(identity),
+	})
 	if err != nil {
 		return RunResult{}, err
 	}
@@ -75,20 +81,50 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 
 	for _, candidate := range candidates {
 		chunks := splitIntoChunks(strings.ToValidUTF8(candidate.ExtractedText, ""), 1600, 200)
+		if len(chunks) == 0 {
+			continue
+		}
+
+		embeddingInputs := make([]embeddings.Input, 0, len(chunks))
+		for _, chunk := range chunks {
+			embeddingInputs = append(embeddingInputs, embeddings.Input{
+				Text:     candidate.ResearchTitle + "\n" + chunk,
+				Title:    candidate.ResearchTitle,
+				TaskType: embeddings.TaskRetrievalDocument,
+			})
+		}
+		embedResult, err := s.vectorizer.Embed(ctx, embeddings.Request{Inputs: embeddingInputs})
+		if err != nil {
+			return RunResult{}, fmt.Errorf("embed source document %s: %w", candidate.SourceDocumentID, err)
+		}
+		if err := embeddings.ValidateResponse(identity, embedResult, len(chunks)); err != nil {
+			return RunResult{}, fmt.Errorf("validate source document %s embeddings: %w", candidate.SourceDocumentID, err)
+		}
+
 		inputs := make([]research.MemoryChunkInput, 0, len(chunks))
 		for idx, chunk := range chunks {
 			metadataJSON, err := json.Marshal(map[string]any{
-				"content_type":   candidate.ContentType,
-				"research_title": candidate.ResearchTitle,
+				"content_type":             candidate.ContentType,
+				"research_title":           candidate.ResearchTitle,
+				"embedding_provider":       identity.Provider,
+				"embedding_model":          identity.Model,
+				"embedding_dimensions":     identity.Dimensions,
+				"embedding_version":        identity.Version,
+				"source_document_checksum": candidate.Checksum,
 			})
 			if err != nil {
 				return RunResult{}, fmt.Errorf("marshal memory chunk metadata: %w", err)
 			}
 			inputs = append(inputs, research.MemoryChunkInput{
-				ChunkIndex:    idx,
-				Content:       strings.ToValidUTF8(chunk, ""),
-				VectorLiteral: encodeVectorLiteral(embedText(candidate.ResearchTitle + "\n" + chunk)),
-				MetadataJSON:  metadataJSON,
+				ChunkIndex:             idx,
+				Content:                strings.ToValidUTF8(chunk, ""),
+				VectorLiteral:          encodeVectorLiteral(embedResult.Embeddings[idx]),
+				MetadataJSON:           metadataJSON,
+				EmbeddingProvider:      identity.Provider,
+				EmbeddingModel:         identity.Model,
+				EmbeddingDimensions:    identity.Dimensions,
+				EmbeddingVersion:       identity.Version,
+				SourceDocumentChecksum: candidate.Checksum,
 			})
 		}
 
@@ -108,6 +144,10 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResult, 
 	if s.research == nil {
 		return SearchResult{}, fmt.Errorf("memory service not configured")
 	}
+	identity, err := s.embeddingIdentity()
+	if err != nil {
+		return SearchResult{}, err
+	}
 
 	query := strings.TrimSpace(req.Query)
 	if query == "" {
@@ -119,8 +159,25 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResult, 
 		limit = 5
 	}
 
-	vectorLiteral := encodeVectorLiteral(embedText(query))
-	chunks, err := s.research.SearchMemoryChunks(ctx, vectorLiteral, limit)
+	embedResult, err := s.vectorizer.Embed(ctx, embeddings.Request{
+		Inputs: []embeddings.Input{{
+			Text:     query,
+			TaskType: embeddings.TaskRetrievalQuery,
+		}},
+	})
+	if err != nil {
+		return SearchResult{}, fmt.Errorf("embed memory query: %w", err)
+	}
+	if err := embeddings.ValidateResponse(identity, embedResult, 1); err != nil {
+		return SearchResult{}, fmt.Errorf("validate query embedding: %w", err)
+	}
+
+	vectorLiteral := encodeVectorLiteral(embedResult.Embeddings[0])
+	chunks, err := s.research.SearchMemoryChunks(ctx, research.MemorySearchParams{
+		VectorLiteral: vectorLiteral,
+		Limit:         limit,
+		Identity:      toResearchEmbeddingIdentity(identity),
+	})
 	if err != nil {
 		return SearchResult{}, err
 	}
@@ -187,43 +244,27 @@ func suffixRunes(value string, count int) string {
 	return string(runes[len(runes)-count:])
 }
 
-var tokenPattern = regexp.MustCompile(`[a-zA-Z0-9_]+`)
-
-func embedText(text string) []float32 {
-	vector := make([]float32, embeddingDimensions)
-	tokens := tokenPattern.FindAllString(strings.ToLower(text), -1)
-	if len(tokens) == 0 {
-		vector[0] = 1
-		return vector
+func (s *Service) embeddingIdentity() (embeddings.Identity, error) {
+	if s.vectorizer == nil {
+		return embeddings.Identity{}, fmt.Errorf("memory embedding provider not configured")
 	}
-
-	for _, token := range tokens {
-		h := fnv.New64a()
-		_, _ = h.Write([]byte(token))
-		value := h.Sum64()
-		index := int(value % embeddingDimensions)
-		sign := float32(1)
-		if (value>>8)&1 == 1 {
-			sign = -1
-		}
-		vector[index] += sign
+	identity := s.vectorizer.Identity()
+	identity.Provider = strings.TrimSpace(identity.Provider)
+	identity.Model = strings.TrimSpace(identity.Model)
+	identity.Version = strings.TrimSpace(identity.Version)
+	if err := identity.Validate(); err != nil {
+		return embeddings.Identity{}, err
 	}
+	return identity, nil
+}
 
-	var norm float64
-	for _, value := range vector {
-		norm += float64(value * value)
+func toResearchEmbeddingIdentity(identity embeddings.Identity) research.MemoryEmbeddingIdentity {
+	return research.MemoryEmbeddingIdentity{
+		Provider:   identity.Provider,
+		Model:      identity.Model,
+		Dimensions: identity.Dimensions,
+		Version:    identity.Version,
 	}
-	norm = math.Sqrt(norm)
-	if norm == 0 {
-		vector[0] = 1
-		return vector
-	}
-
-	for idx, value := range vector {
-		vector[idx] = float32(float64(value) / norm)
-	}
-
-	return vector
 }
 
 func encodeVectorLiteral(vector []float32) string {

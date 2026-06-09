@@ -2,14 +2,49 @@ package research
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
-	"encoding/json"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/Hrishnugg/AutoLab/internal/live"
 )
+
+type MemoryEmbeddingIdentity struct {
+	Provider   string
+	Model      string
+	Dimensions int
+	Version    string
+}
+
+func (i MemoryEmbeddingIdentity) Validate() error {
+	if strings.TrimSpace(i.Provider) == "" {
+		return fmt.Errorf("memory embedding provider is required")
+	}
+	if strings.TrimSpace(i.Model) == "" {
+		return fmt.Errorf("memory embedding model is required")
+	}
+	if i.Dimensions <= 0 {
+		return fmt.Errorf("memory embedding dimensions must be positive")
+	}
+	if strings.TrimSpace(i.Version) == "" {
+		return fmt.Errorf("memory embedding version is required")
+	}
+	return nil
+}
+
+type MemoryEmbedCandidateParams struct {
+	Limit    int
+	Identity MemoryEmbeddingIdentity
+}
+
+type MemorySearchParams struct {
+	VectorLiteral string
+	Limit         int
+	Identity      MemoryEmbeddingIdentity
+}
 
 type MemoryEmbedCandidate struct {
 	SourceDocumentID string
@@ -17,13 +52,19 @@ type MemoryEmbedCandidate struct {
 	ResearchTitle    string
 	ContentType      string
 	ExtractedText    string
+	Checksum         string
 }
 
 type MemoryChunkInput struct {
-	ChunkIndex    int
-	Content       string
-	VectorLiteral string
-	MetadataJSON  json.RawMessage
+	ChunkIndex             int
+	Content                string
+	VectorLiteral          string
+	MetadataJSON           json.RawMessage
+	EmbeddingProvider      string
+	EmbeddingModel         string
+	EmbeddingDimensions    int
+	EmbeddingVersion       string
+	SourceDocumentChecksum string
 }
 
 type MemorySearchHit struct {
@@ -51,9 +92,15 @@ type ThreadSummary struct {
 	Title string
 }
 
-func (s *Store) ListMemoryEmbedCandidates(ctx context.Context, limit int) ([]MemoryEmbedCandidate, error) {
+func (s *Store) ListMemoryEmbedCandidates(ctx context.Context, params MemoryEmbedCandidateParams) ([]MemoryEmbedCandidate, error) {
 	if s.db == nil {
 		return nil, fmt.Errorf("database not configured")
+	}
+	if params.Limit <= 0 {
+		params.Limit = 50
+	}
+	if err := params.Identity.Validate(); err != nil {
+		return nil, err
 	}
 
 	rows, err := s.db.Query(ctx, `
@@ -62,7 +109,8 @@ func (s *Store) ListMemoryEmbedCandidates(ctx context.Context, limit int) ([]Mem
 			sd.research_item_id::text,
 			ri.title,
 			sd.content_type,
-			sd.extracted_text
+			sd.extracted_text,
+			sd.checksum
 		FROM source_documents sd
 		JOIN research_items ri ON ri.id = sd.research_item_id
 		WHERE sd.content_type IN ('abstract', 'full_text')
@@ -71,10 +119,21 @@ func (s *Store) ListMemoryEmbedCandidates(ctx context.Context, limit int) ([]Mem
 			SELECT 1
 			FROM memory_chunks mc
 			WHERE mc.source_document_id = sd.id
+			  AND mc.embedding_provider = $2
+			  AND mc.embedding_model = $3
+			  AND mc.embedding_dimensions = $4
+			  AND mc.embedding_version = $5
+			  AND mc.source_document_checksum = sd.checksum
 		  )
 		ORDER BY sd.created_at ASC
 		LIMIT $1
-	`, limit)
+	`,
+		params.Limit,
+		params.Identity.Provider,
+		params.Identity.Model,
+		params.Identity.Dimensions,
+		params.Identity.Version,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("list memory embed candidates: %w", err)
 	}
@@ -89,6 +148,7 @@ func (s *Store) ListMemoryEmbedCandidates(ctx context.Context, limit int) ([]Mem
 			&candidate.ResearchTitle,
 			&candidate.ContentType,
 			&candidate.ExtractedText,
+			&candidate.Checksum,
 		); err != nil {
 			return nil, fmt.Errorf("scan memory embed candidate: %w", err)
 		}
@@ -123,9 +183,15 @@ func (s *Store) ReplaceMemoryChunks(ctx context.Context, sourceDocumentID, resea
 					chunk_index,
 					content,
 					embedding,
-					metadata
+					metadata,
+					embedding_provider,
+					embedding_model,
+					embedding_dimensions,
+					embedding_version,
+					source_document_checksum,
+					embedded_at
 				) VALUES (
-					$1::uuid, $2::uuid, $3, $4, $5::vector, $6
+					$1::uuid, $2::uuid, $3, $4, $5::vector, $6, $7, $8, $9, $10, $11, NOW()
 				)
 			`,
 				sourceDocumentID,
@@ -134,6 +200,11 @@ func (s *Store) ReplaceMemoryChunks(ctx context.Context, sourceDocumentID, resea
 				chunk.Content,
 				chunk.VectorLiteral,
 				chunk.MetadataJSON,
+				chunk.EmbeddingProvider,
+				chunk.EmbeddingModel,
+				chunk.EmbeddingDimensions,
+				chunk.EmbeddingVersion,
+				chunk.SourceDocumentChecksum,
 			); err != nil {
 				return fmt.Errorf("insert memory chunk %d: %w", chunk.ChunkIndex, err)
 			}
@@ -148,9 +219,15 @@ func (s *Store) ReplaceMemoryChunks(ctx context.Context, sourceDocumentID, resea
 	return nil
 }
 
-func (s *Store) SearchMemoryChunks(ctx context.Context, vectorLiteral string, limit int) ([]MemorySearchHit, error) {
+func (s *Store) SearchMemoryChunks(ctx context.Context, params MemorySearchParams) ([]MemorySearchHit, error) {
 	if s.db == nil {
 		return nil, fmt.Errorf("database not configured")
+	}
+	if params.Limit <= 0 {
+		params.Limit = 5
+	}
+	if err := params.Identity.Validate(); err != nil {
+		return nil, err
 	}
 
 	rows, err := s.db.Query(ctx, `
@@ -165,9 +242,21 @@ func (s *Store) SearchMemoryChunks(ctx context.Context, vectorLiteral string, li
 		FROM memory_chunks mc
 		JOIN research_items ri ON ri.id = mc.research_item_id
 		JOIN source_documents sd ON sd.id = mc.source_document_id
+		WHERE mc.embedding_provider = $2
+		  AND mc.embedding_model = $3
+		  AND mc.embedding_dimensions = $4
+		  AND mc.embedding_version = $5
+		  AND mc.source_document_checksum = sd.checksum
 		ORDER BY mc.embedding <=> $1::vector
-		LIMIT $2
-	`, vectorLiteral, limit)
+		LIMIT $6
+	`,
+		params.VectorLiteral,
+		params.Identity.Provider,
+		params.Identity.Model,
+		params.Identity.Dimensions,
+		params.Identity.Version,
+		params.Limit,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("search memory chunks: %w", err)
 	}

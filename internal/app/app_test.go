@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Hrishnugg/AutoLab/internal/config"
 	"github.com/Hrishnugg/AutoLab/internal/critic"
@@ -70,6 +71,69 @@ func TestBuildCouncilMembersUsesThreeDistinctProviders(t *testing.T) {
 		if gotProviders[i] != wantProviders[i] {
 			t.Fatalf("provider %d mismatch: got %q want %q", i, gotProviders[i], wantProviders[i])
 		}
+	}
+}
+
+func TestBuildMemoryEmbeddingProviderUsesGeminiWhenKeyConfigured(t *testing.T) {
+	provider, err := buildMemoryEmbeddingProvider(config.Config{
+		MemoryEmbeddingProvider:   "gemini",
+		MemoryEmbeddingModel:      "gemini-embeddings-2",
+		MemoryEmbeddingDimensions: 1536,
+		MemoryEmbeddingVersion:    "text-chunk-v1",
+		MemoryEmbeddingTimeout:    2 * time.Minute,
+		GeminiAPIKey:              "gemini-key",
+		GeminiAPIBaseURL:          "https://example.test/v1beta",
+	})
+	if err != nil {
+		t.Fatalf("buildMemoryEmbeddingProvider returned error: %v", err)
+	}
+	if provider == nil {
+		t.Fatal("expected provider")
+	}
+	identity := provider.Identity()
+	if identity.Provider != "gemini" || identity.Model != "gemini-embeddings-2" || identity.Dimensions != 1536 || identity.Version != "text-chunk-v1" {
+		t.Fatalf("unexpected identity: %+v", identity)
+	}
+}
+
+func TestBuildMemoryEmbeddingProviderDisablesGeminiWithoutKey(t *testing.T) {
+	provider, err := buildMemoryEmbeddingProvider(config.Config{
+		MemoryEmbeddingProvider:   "gemini",
+		MemoryEmbeddingModel:      "gemini-embeddings-2",
+		MemoryEmbeddingDimensions: 1536,
+		MemoryEmbeddingVersion:    "text-chunk-v1",
+	})
+	if err != nil {
+		t.Fatalf("buildMemoryEmbeddingProvider returned error: %v", err)
+	}
+	if provider != nil {
+		t.Fatalf("expected nil provider without key, got %+v", provider.Identity())
+	}
+}
+
+func TestBuildMemoryEmbeddingProviderAllowsExplicitMock(t *testing.T) {
+	provider, err := buildMemoryEmbeddingProvider(config.Config{
+		MemoryEmbeddingProvider:   "mock",
+		MemoryEmbeddingDimensions: 7,
+	})
+	if err != nil {
+		t.Fatalf("buildMemoryEmbeddingProvider returned error: %v", err)
+	}
+	if provider == nil {
+		t.Fatal("expected provider")
+	}
+	identity := provider.Identity()
+	if identity.Provider != "mock" || identity.Dimensions != 7 {
+		t.Fatalf("unexpected identity: %+v", identity)
+	}
+}
+
+func TestBuildMemoryEmbeddingProviderRejectsUnknownProvider(t *testing.T) {
+	_, err := buildMemoryEmbeddingProvider(config.Config{
+		MemoryEmbeddingProvider: "bogus",
+	})
+	if err == nil || !strings.Contains(err.Error(), "MEMORY_EMBEDDING_PROVIDER") {
+		t.Fatalf("expected provider error, got %v", err)
 	}
 }
 

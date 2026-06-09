@@ -24,7 +24,7 @@ Preview-controlled alternative: all four services (`postgres`, `adminer`, `backe
 
 ### Admin token
 
-`POST`/`PUT`/`DELETE` to `/api/v1/admin/*` (plus `/experiments/{id}/{cancel,pause,rerun}`) require an `X-Operator-Token: <token>` header. The backend reads `OPERATOR_ADMIN_TOKEN`; the frontend reads `VITE_OPERATOR_TOKEN` (same value, different variable name). If the backend starts without a token set, admin routes fail closed with `503 admin_token_not_configured`.
+`POST`/`PUT`/`DELETE` to `/api/v1/admin/*` (plus `/experiments/{id}/{cancel,pause,rerun}`) require an `X-Operator-Token: <token>` header. The backend checks active DB-backed operator tokens first, then falls back to `OPERATOR_ADMIN_TOKEN`; the frontend reads `VITE_OPERATOR_TOKEN` (same raw value for the env fallback). If neither a DB token path nor an env fallback is configured, admin routes fail closed with `503 admin_token_not_configured`.
 
 Generate a dev token with:
 ```bash
@@ -68,7 +68,8 @@ See `.env.example` for the full, authoritative list. The ones you'll touch first
 | `ENABLE_BACKGROUND_JOBS` | Toggles the background automation loop. Default `true`. |
 | `DISCOVERY_INTERVAL` / `WEB_DISCOVERY_INTERVAL` | Polling cadence for arXiv/etc. and the browser-use web scout. |
 | `HTTP_REQUEST_TIMEOUT` | Default 15m to accommodate long LLM calls. |
-| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `DEEPSEEK_API_KEY`, `KIMI_API_KEY` | Provider credentials. Only required if that provider is referenced. |
+| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `DEEPSEEK_API_KEY`, `KIMI_API_KEY` | Provider credentials. `GEMINI_API_KEY` is also required by the default memory embedding provider. |
+| `MEMORY_EMBEDDING_PROVIDER`, `MEMORY_EMBEDDING_MODEL`, `MEMORY_EMBEDDING_VERSION` | Semantic memory embedding provider identity. Defaults to `gemini` / `gemini-embeddings-2` / `text-chunk-v1`. |
 | `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`, `MODAL_ENVIRONMENT` | Modal credentials for the compute provider. |
 | `SCOUT_RUN_LIMIT`, `ARCHITECT_RUN_LIMIT`, `COUNCIL_RUN_LIMIT`, `ENGINEER_DISPATCH_LIMIT`, `ENGINEER_SYNC_LIMIT` | Per-cycle ceilings for each pipeline stage. |
 | `STRATEGIC_COUNCIL_INTERVAL`, `STRATEGIC_PRIMARY_AXIS_WEIGHT`, `STRATEGIC_MOONSHOT_TARGET_PCT`, `STRATEGIC_CORE_TARGET_PCT`, `STRATEGIC_MICRO_TARGET_PCT` | Strategic-council scheduling and portfolio targets. |
@@ -80,13 +81,13 @@ Provider-specific tuning vars (scout reasoning effort, thinking budgets, discove
 
 ### Browser Use Web Scout
 
-The web Scout path is a dedicated local Python worker under [workers/browser_use_scout/worker.py](/Users/hrishihari/Projects/AutoLab/workers/browser_use_scout/worker.py). It is intentionally scoped to logged-in read-only browsing:
+The web Scout path is a dedicated local Python worker under [workers/browser_use_scout/worker.py](workers/browser_use_scout/worker.py). It is intentionally scoped to logged-in read-only browsing:
 
 - search-engine driven discovery, defaulting to `DuckDuckGo`
-- allowlist-based page access via [workers/browser_use_scout/allowlists/default.json](/Users/hrishihari/Projects/AutoLab/workers/browser_use_scout/allowlists/default.json)
+- allowlist-based page access via [workers/browser_use_scout/allowlists/default.json](workers/browser_use_scout/allowlists/default.json)
 - no write actions, submissions, or account mutations
 
-To enable it locally, install [workers/browser_use_scout/requirements.txt](/Users/hrishihari/Projects/AutoLab/workers/browser_use_scout/requirements.txt) and run the Browser Use browser install step once:
+To enable it locally, install [workers/browser_use_scout/requirements.txt](workers/browser_use_scout/requirements.txt) and run the Browser Use browser install step once:
 
 ```bash
 uv pip install -r workers/browser_use_scout/requirements.txt
@@ -182,10 +183,10 @@ See [docs/operators/engineer-v2-runbook.md](./docs/operators/engineer-v2-runbook
 - `POST /api/v1/admin/memory/embed`
 - `POST /api/v1/admin/proposals/{id}/approve`
 - `POST /api/v1/admin/research-items/{id}/hydrate-full-text`
-- `GET  /api/v1/admin/live-stats` — broker observability (no token)
+- `GET  /api/v1/admin/live-stats` — broker observability (requires `X-Operator-Token`)
 - `POST /api/v1/client-errors` — frontend ErrorBoundary telemetry sink (no token)
 
-All `/api/v1/admin/*` writes and the `experiments/{id}/{cancel,pause,rerun}` routes require `X-Operator-Token`; reads are open. Error responses use the envelope `{code, message, error, details?}` — see [internal/api/errors.go](internal/api/errors.go) for the list of codes.
+All `/api/v1/admin/*` routes and the `experiments/{id}/{cancel,pause,rerun}` routes require `X-Operator-Token`; non-admin reads remain open. Error responses use the envelope `{code, message, error, details?}` — see [internal/api/errors.go](internal/api/errors.go) for the list of codes.
 
 The list endpoints are wired to Postgres. Use `POST /api/v1/admin/ingest/arxiv` to populate the research inbox from arXiv, then `POST /api/v1/admin/research-items/{id}/hydrate-full-text` to fetch and extract a paper PDF for a promising item. That hydration path now stores both:
 
@@ -243,7 +244,7 @@ Taste calibration is now a first-class evaluation surface:
 - `GET /api/v1/taste/backtests`, `GET /api/v1/taste/metrics`, `GET /api/v1/taste/convergence`, and `GET /api/v1/taste/internal-consistency` expose the resulting calibration records
 - report publication now schedules an internal-consistency refresh automatically, and background jobs can schedule daily convergence runs
 
-For the longer-term Scout architecture, see [scout-mesh-vision.md](/Users/hrishihari/Projects/AutoLab/scout-mesh-vision.md).
+For the longer-term Scout architecture, see [docs/archive/scout-mesh-vision.md](docs/archive/scout-mesh-vision.md).
 
 The planning layer now uses a provider-backed structured-analysis interface:
 

@@ -30,6 +30,11 @@ type Config struct {
 	EngineerDispatchLimit             int
 	EngineerSyncLimit                 int
 	MemoryEmbedLimit                  int
+	MemoryEmbeddingProvider           string
+	MemoryEmbeddingModel              string
+	MemoryEmbeddingDimensions         int
+	MemoryEmbeddingVersion            string
+	MemoryEmbeddingTimeout            time.Duration
 	StrategicCouncilLimit             int
 	DefaultAnalysisProvider           string
 	DefaultComputeProvider            string
@@ -269,6 +274,14 @@ func Load() (Config, error) {
 	memoryEmbedLimit, err := parsePositiveInt("MEMORY_EMBED_LIMIT", 50)
 	if err != nil {
 		return Config{}, err
+	}
+	memoryEmbeddingDimensions, err := parsePositiveInt("MEMORY_EMBEDDING_DIMENSIONS", 1536)
+	if err != nil {
+		return Config{}, err
+	}
+	memoryEmbeddingTimeout, err := time.ParseDuration(envOrDefault("MEMORY_EMBEDDING_TIMEOUT", "2m"))
+	if err != nil {
+		return Config{}, fmt.Errorf("parse MEMORY_EMBEDDING_TIMEOUT: %w", err)
 	}
 
 	arxivHTTPTimeout, err := time.ParseDuration(envOrDefault("ARXIV_HTTP_TIMEOUT", "20s"))
@@ -574,6 +587,11 @@ func Load() (Config, error) {
 		EngineerDispatchLimit:             engineerDispatchLimit,
 		EngineerSyncLimit:                 engineerSyncLimit,
 		MemoryEmbedLimit:                  memoryEmbedLimit,
+		MemoryEmbeddingProvider:           envOrDefault("MEMORY_EMBEDDING_PROVIDER", "gemini"),
+		MemoryEmbeddingModel:              envOrDefault("MEMORY_EMBEDDING_MODEL", "gemini-embeddings-2"),
+		MemoryEmbeddingDimensions:         memoryEmbeddingDimensions,
+		MemoryEmbeddingVersion:            envOrDefault("MEMORY_EMBEDDING_VERSION", "text-chunk-v1"),
+		MemoryEmbeddingTimeout:            memoryEmbeddingTimeout,
 		DefaultAnalysisProvider:           envOrDefault("DEFAULT_ANALYSIS_PROVIDER", "mock"),
 		DefaultComputeProvider:            envOrDefault("DEFAULT_COMPUTE_PROVIDER", "mock"),
 		AutoLabResearchRoot:               autoLabResearchRoot,

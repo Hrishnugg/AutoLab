@@ -14,8 +14,8 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/api"
 )
 
-// RouterOptions configures NewRouter. A zero value is valid and means the
-// same as legacy behavior (no admin-token protection), used by tests.
+// RouterOptions configures NewRouter. A zero value is valid; admin writes fail
+// closed unless a DB-backed operator-token path or env fallback is configured.
 type RouterOptions struct {
 	Timeout      time.Duration
 	AdminToken   string
@@ -23,19 +23,19 @@ type RouterOptions struct {
 	MCPMountPath string
 }
 
-// requireAdminToken gates write requests to /admin/* by resolving the
+// requireAdminToken gates operator-only routes by resolving the
 // X-Operator-Token header against (1) operator_tokens rows in the DB and
 // (2) the OPERATOR_ADMIN_TOKEN env fallback. On success it threads the
 // resolved operator name onto the request context via api.WithOperatorName
 // so handlers can attribute audit events to the real operator.
 //
 // The DB path is optional (pool may be nil in tests) — validator falls
-// through to the env fallback cleanly. If neither path is configured
-// (no DB + no env token), admin routes fail closed with 503.
+// through to the env fallback cleanly. If neither path is configured, admin
+// routes fail closed with 503.
 func requireAdminToken(handler *api.Handler, envToken string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if envToken == "" && handler == nil {
+			if !handler.OperatorTokenAuthConfigured(envToken) {
 				writeRouterError(w, http.StatusServiceUnavailable,
 					"admin_token_not_configured",
 					"No admin-token auth path configured; admin routes are disabled.")
@@ -91,7 +91,7 @@ func NewRouterWithOptions(handler *api.Handler, opts RouterOptions) http.Handler
 			return host == "localhost" || host == "127.0.0.1" || host == "::1"
 		},
 		AllowedMethods:   []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
-		AllowedHeaders:   []string{"Content-Type", "Authorization"},
+		AllowedHeaders:   []string{"Content-Type", "Authorization", "X-Operator-Token"},
 		AllowCredentials: true,
 		MaxAge:           300,
 	}))
@@ -177,24 +177,20 @@ func NewRouterWithOptions(handler *api.Handler, opts RouterOptions) http.Handler
 			r.Get("/threads/{id}/manifest", handler.GetThreadManifest)
 			r.Get("/proposals/{id}/manifest", handler.GetProposalManifest)
 			r.Post("/client-errors", handler.RecordClientError)
-			r.Get("/admin/live-stats", handler.LiveStats)
-			r.Get("/admin/metrics", handler.AdminMetrics)
 
-			// Admin writes auth via either (a) a per-operator token stored
+			// Admin routes auth via either (a) a per-operator token stored
 			// in operator_tokens or (b) the OPERATOR_ADMIN_TOKEN env var
 			// (bootstrap / break-glass). The middleware threads the
 			// resolved operator name onto the request context so audit
 			// events can attribute actions.
 			//
-			// The adminToken env var is the gate for whether the
-			// middleware is installed at all — when empty, admin routes
-			// stay open for backward compat with tests and dev-without-env
-			// setups. Deployments that want DB-only tokens should still
-			// set OPERATOR_ADMIN_TOKEN to a break-glass value.
+			// The middleware is always installed for operator-only routes. When no
+			// DB-backed token path or env fallback is configured, these
+			// routes fail closed with admin_token_not_configured.
 			r.Group(func(r chi.Router) {
-				if adminToken != "" {
-					r.Use(requireAdminToken(handler, adminToken))
-				}
+				r.Use(requireAdminToken(handler, adminToken))
+				r.Get("/admin/live-stats", handler.LiveStats)
+				r.Get("/admin/metrics", handler.AdminMetrics)
 				r.Post("/experiments/{id}/cancel", handler.CancelExperiment)
 				r.Post("/experiments/{id}/pause", handler.PauseExperiment)
 				r.Post("/experiments/{id}/rerun", handler.RerunExperiment)
