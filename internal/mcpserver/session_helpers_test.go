@@ -7,7 +7,9 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/research"
 )
 
-type fakeSessionLoader struct{ item research.EngineerSessionContext }
+type fakeSessionLoader struct {
+	item research.EngineerSessionContext
+}
 
 func (f *fakeSessionLoader) GetEngineerSessionContext(ctx context.Context, sessionID string) (research.EngineerSessionContext, bool, error) {
 	return f.item, true, nil
