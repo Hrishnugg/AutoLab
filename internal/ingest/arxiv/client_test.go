@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Hrishnugg/AutoLab/internal/resilienthttp"
 )
 
 func TestFetchRecentParsesAtomFeed(t *testing.T) {
@@ -53,5 +55,42 @@ func TestFetchRecentParsesAtomFeed(t *testing.T) {
 	}
 	if len(entry.Authors) != 2 {
 		t.Fatalf("expected 2 authors, got %d", len(entry.Authors))
+	}
+}
+
+func TestFetchRecentRetriesTemporaryFailure(t *testing.T) {
+	attempts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		attempts++
+		if attempts == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("try later"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/atom+xml")
+		_, _ = w.Write([]byte(`<?xml version='1.0' encoding='UTF-8'?>
+<feed xmlns="http://www.w3.org/2005/Atom"></feed>`))
+	}))
+	defer server.Close()
+
+	client := NewClient(server.URL, 2*time.Second)
+	client.requester = resilienthttp.New(server.Client(), resilienthttp.Policy{
+		MaxAttempts: 2,
+		BaseDelay:   time.Millisecond,
+		MaxDelay:    time.Millisecond,
+		Sleep: func(context.Context, time.Duration) error {
+			return nil
+		},
+	})
+
+	entries, err := client.FetchRecent(context.Background(), []string{"cs.AI"}, 1)
+	if err != nil {
+		t.Fatalf("FetchRecent returned error: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected empty feed after retry, got %#v", entries)
+	}
+	if attempts != 2 {
+		t.Fatalf("expected one retry, got %d attempts", attempts)
 	}
 }

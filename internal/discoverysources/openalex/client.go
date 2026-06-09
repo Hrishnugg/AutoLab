@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources"
+	"github.com/Hrishnugg/AutoLab/internal/resilienthttp"
 )
 
 const defaultBaseURL = "https://api.openalex.org/works"
@@ -19,6 +20,7 @@ const defaultBaseURL = "https://api.openalex.org/works"
 type Client struct {
 	baseURL    string
 	httpClient *http.Client
+	requester  *resilienthttp.Client
 }
 
 func NewClient(baseURL string, timeout time.Duration) *Client {
@@ -30,11 +32,13 @@ func NewClient(baseURL string, timeout time.Duration) *Client {
 		timeout = 20 * time.Second
 	}
 
+	httpClient := &http.Client{
+		Timeout: timeout,
+	}
 	return &Client{
-		baseURL: baseURL,
-		httpClient: &http.Client{
-			Timeout: timeout,
-		},
+		baseURL:    baseURL,
+		httpClient: httpClient,
+		requester:  resilienthttp.New(httpClient, resilienthttp.Policy{MinInterval: 250 * time.Millisecond}),
 	}
 }
 
@@ -56,12 +60,13 @@ func (c *Client) Discover(ctx context.Context, req discoverysources.DiscoverRequ
 		return discoverysources.DiscoverResult{}, err
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, queryURL, nil)
-	if err != nil {
-		return discoverysources.DiscoverResult{}, fmt.Errorf("build request: %w", err)
-	}
-
-	resp, err := c.httpClient.Do(httpReq)
+	resp, err := c.do(ctx, func(ctx context.Context) (*http.Request, error) {
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, queryURL, nil)
+		if err != nil {
+			return nil, fmt.Errorf("build request: %w", err)
+		}
+		return httpReq, nil
+	})
 	if err != nil {
 		return discoverysources.DiscoverResult{}, fmt.Errorf("perform request: %w", err)
 	}
@@ -88,6 +93,13 @@ func (c *Client) Discover(ctx context.Context, req discoverysources.DiscoverRequ
 		Query:      strings.TrimSpace(req.Query),
 		Items:      items,
 	}, nil
+}
+
+func (c *Client) do(ctx context.Context, build resilienthttp.RequestBuilder) (*http.Response, error) {
+	if c.requester != nil {
+		return c.requester.Do(ctx, build)
+	}
+	return resilienthttp.New(c.httpClient, resilienthttp.Policy{}).Do(ctx, build)
 }
 
 func (c *Client) buildURL(query string, topics []string, since, until *time.Time, maxResults int) (string, error) {

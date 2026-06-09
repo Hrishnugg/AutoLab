@@ -9,11 +9,14 @@ import (
 	"path"
 	"strings"
 	"time"
+
+	"github.com/Hrishnugg/AutoLab/internal/resilienthttp"
 )
 
 type Client struct {
 	baseURL    string
 	httpClient *http.Client
+	requester  *resilienthttp.Client
 }
 
 type Entry struct {
@@ -29,11 +32,13 @@ type Entry struct {
 }
 
 func NewClient(baseURL string, timeout time.Duration) *Client {
+	httpClient := &http.Client{
+		Timeout: timeout,
+	}
 	return &Client{
-		baseURL: baseURL,
-		httpClient: &http.Client{
-			Timeout: timeout,
-		},
+		baseURL:    baseURL,
+		httpClient: httpClient,
+		requester:  resilienthttp.New(httpClient, resilienthttp.Policy{MinInterval: 3 * time.Second}),
 	}
 }
 
@@ -50,12 +55,13 @@ func (c *Client) FetchRecent(ctx context.Context, categories []string, maxResult
 		return nil, err
 	}
 
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, queryURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("build request: %w", err)
-	}
-
-	response, err := c.httpClient.Do(request)
+	response, err := c.do(ctx, func(ctx context.Context) (*http.Request, error) {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, queryURL, nil)
+		if err != nil {
+			return nil, fmt.Errorf("build request: %w", err)
+		}
+		return request, nil
+	})
 	if err != nil {
 		return nil, fmt.Errorf("perform request: %w", err)
 	}
@@ -76,6 +82,13 @@ func (c *Client) FetchRecent(ctx context.Context, categories []string, maxResult
 	}
 
 	return out, nil
+}
+
+func (c *Client) do(ctx context.Context, build resilienthttp.RequestBuilder) (*http.Response, error) {
+	if c.requester != nil {
+		return c.requester.Do(ctx, build)
+	}
+	return resilienthttp.New(c.httpClient, resilienthttp.Policy{}).Do(ctx, build)
 }
 
 func (c *Client) buildURL(categories []string, maxResults int) (string, error) {

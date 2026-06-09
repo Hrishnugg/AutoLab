@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources"
+	"github.com/Hrishnugg/AutoLab/internal/resilienthttp"
 )
 
 const defaultBaseURL = "https://api.semanticscholar.org/graph/v1/paper/search/bulk"
@@ -20,6 +21,7 @@ type Client struct {
 	baseURL    string
 	apiKey     string
 	httpClient *http.Client
+	requester  *resilienthttp.Client
 }
 
 func NewClient(baseURL, apiKey string, timeout time.Duration) *Client {
@@ -31,12 +33,14 @@ func NewClient(baseURL, apiKey string, timeout time.Duration) *Client {
 		timeout = 20 * time.Second
 	}
 
+	httpClient := &http.Client{
+		Timeout: timeout,
+	}
 	return &Client{
-		baseURL: strings.TrimRight(baseURL, "/"),
-		apiKey:  strings.TrimSpace(apiKey),
-		httpClient: &http.Client{
-			Timeout: timeout,
-		},
+		baseURL:    strings.TrimRight(baseURL, "/"),
+		apiKey:     strings.TrimSpace(apiKey),
+		httpClient: httpClient,
+		requester:  resilienthttp.New(httpClient, resilienthttp.Policy{MinInterval: time.Second}),
 	}
 }
 
@@ -58,15 +62,16 @@ func (c *Client) Discover(ctx context.Context, req discoverysources.DiscoverRequ
 		return discoverysources.DiscoverResult{}, err
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, queryURL, nil)
-	if err != nil {
-		return discoverysources.DiscoverResult{}, fmt.Errorf("build request: %w", err)
-	}
-	if c.apiKey != "" {
-		httpReq.Header.Set("x-api-key", c.apiKey)
-	}
-
-	resp, err := c.httpClient.Do(httpReq)
+	resp, err := c.do(ctx, func(ctx context.Context) (*http.Request, error) {
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, queryURL, nil)
+		if err != nil {
+			return nil, fmt.Errorf("build request: %w", err)
+		}
+		if c.apiKey != "" {
+			httpReq.Header.Set("x-api-key", c.apiKey)
+		}
+		return httpReq, nil
+	})
 	if err != nil {
 		return discoverysources.DiscoverResult{}, fmt.Errorf("perform request: %w", err)
 	}
@@ -98,6 +103,13 @@ func (c *Client) Discover(ctx context.Context, req discoverysources.DiscoverRequ
 		Query:      strings.TrimSpace(req.Query),
 		Items:      items,
 	}, nil
+}
+
+func (c *Client) do(ctx context.Context, build resilienthttp.RequestBuilder) (*http.Response, error) {
+	if c.requester != nil {
+		return c.requester.Do(ctx, build)
+	}
+	return resilienthttp.New(c.httpClient, resilienthttp.Policy{}).Do(ctx, build)
 }
 
 func (c *Client) buildURL(query string, topics []string, since, until *time.Time, maxResults int) (string, error) {

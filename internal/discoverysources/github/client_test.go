@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources"
+	"github.com/Hrishnugg/AutoLab/internal/resilienthttp"
 )
 
 func TestClientDiscover(t *testing.T) {
@@ -71,5 +72,44 @@ func TestClientDiscover(t *testing.T) {
 	}
 	if item.Metadata["full_name"] != "openai/autolab" {
 		t.Fatalf("expected full_name metadata, got %#v", item.Metadata)
+	}
+}
+
+func TestClientRetriesThrottleResponse(t *testing.T) {
+	attempts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		if got := r.Header.Get("Authorization"); got != "Bearer test-token" {
+			t.Fatalf("expected bearer token on retryable request, got %q", got)
+		}
+		if attempts == 1 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte("rate limit"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"items":[]}`))
+	}))
+	defer server.Close()
+
+	client := NewClient(server.URL, "test-token", time.Second)
+	client.requester = resilienthttp.New(server.Client(), resilienthttp.Policy{
+		MaxAttempts: 2,
+		BaseDelay:   time.Millisecond,
+		MaxDelay:    time.Millisecond,
+		Sleep: func(context.Context, time.Duration) error {
+			return nil
+		},
+	})
+
+	_, err := client.Discover(context.Background(), discoverysources.DiscoverRequest{
+		Topics:     []string{"agents"},
+		MaxResults: 5,
+	})
+	if err != nil {
+		t.Fatalf("Discover returned error: %v", err)
+	}
+	if attempts != 2 {
+		t.Fatalf("expected one retry, got %d attempts", attempts)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources"
+	"github.com/Hrishnugg/AutoLab/internal/resilienthttp"
 )
 
 const defaultBaseURL = "https://api.github.com/search/repositories"
@@ -19,6 +20,7 @@ type Client struct {
 	baseURL    string
 	token      string
 	httpClient *http.Client
+	requester  *resilienthttp.Client
 }
 
 func NewClient(baseURL, token string, timeout time.Duration) *Client {
@@ -29,12 +31,14 @@ func NewClient(baseURL, token string, timeout time.Duration) *Client {
 	if timeout <= 0 {
 		timeout = 20 * time.Second
 	}
+	httpClient := &http.Client{
+		Timeout: timeout,
+	}
 	return &Client{
-		baseURL: strings.TrimRight(baseURL, "/"),
-		token:   strings.TrimSpace(token),
-		httpClient: &http.Client{
-			Timeout: timeout,
-		},
+		baseURL:    strings.TrimRight(baseURL, "/"),
+		token:      strings.TrimSpace(token),
+		httpClient: httpClient,
+		requester:  resilienthttp.New(httpClient, resilienthttp.Policy{MinInterval: 2 * time.Second}),
 	}
 }
 
@@ -56,17 +60,18 @@ func (c *Client) Discover(ctx context.Context, req discoverysources.DiscoverRequ
 		return discoverysources.DiscoverResult{}, err
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, queryURL, nil)
-	if err != nil {
-		return discoverysources.DiscoverResult{}, fmt.Errorf("build request: %w", err)
-	}
-	httpReq.Header.Set("Accept", "application/vnd.github+json")
-	httpReq.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	if c.token != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+c.token)
-	}
-
-	resp, err := c.httpClient.Do(httpReq)
+	resp, err := c.do(ctx, func(ctx context.Context) (*http.Request, error) {
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, queryURL, nil)
+		if err != nil {
+			return nil, fmt.Errorf("build request: %w", err)
+		}
+		httpReq.Header.Set("Accept", "application/vnd.github+json")
+		httpReq.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+		if c.token != "" {
+			httpReq.Header.Set("Authorization", "Bearer "+c.token)
+		}
+		return httpReq, nil
+	})
 	if err != nil {
 		return discoverysources.DiscoverResult{}, fmt.Errorf("perform request: %w", err)
 	}
@@ -93,6 +98,13 @@ func (c *Client) Discover(ctx context.Context, req discoverysources.DiscoverRequ
 		Query:      strings.TrimSpace(req.Query),
 		Items:      items,
 	}, nil
+}
+
+func (c *Client) do(ctx context.Context, build resilienthttp.RequestBuilder) (*http.Response, error) {
+	if c.requester != nil {
+		return c.requester.Do(ctx, build)
+	}
+	return resilienthttp.New(c.httpClient, resilienthttp.Policy{}).Do(ctx, build)
 }
 
 func (c *Client) buildURL(query string, topics []string, since *time.Time, maxResults int) (string, error) {

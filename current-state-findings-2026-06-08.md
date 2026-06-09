@@ -248,9 +248,16 @@ Verification for this pass:
 - `go test ./internal/research`
 - `go test ./internal/api -run TestValidateOperatorTokenEnvFallback`
 
-## 3.4 No rate limiting or retry/backoff in any discovery adapter — *high*
+## 3.4 No rate limiting or retry/backoff in any discovery adapter — *addressed in current hardening pass*
 
 Confirmed zero `Limiter`/`backoff`/`429`/`Retry-After` handling across the eight discovery-source clients plus the separate arXiv ingest client. arXiv (which requests a ~3s delay), GitHub search (30 req/min unauthenticated), and OpenAlex/S2 (which return 429) can fail individual tasks on throttle; any non-200 generally returns `unexpected status code: N`. Nuance: `discoverysources.Service` records many per-task failures and keeps going, and the higher discovery loop logs source-sync errors and continues in some paths, so throttling is not always a whole-cycle abort.
+
+Status: addressed for all direct HTTP discovery/ingest clients. Added `internal/resilienthttp`, a shared bounded retry/rate-limit wrapper with exponential backoff, jitter, retryable transport errors, retryable HTTP statuses (`408`, `425`, `429`, `500`, `502`, `503`, `504`), `Retry-After` support, body drain/close before retry, and context-aware sleeps. Wired it into OpenAlex, GitHub, Hugging Face, Semantic Scholar, PapersWithCode/HF daily papers, ReleaseFeeds, and the arXiv ingest client. Source-specific minimum request spacing is now configured at client construction (`3s` arXiv, `2s` GitHub, `1s` Semantic Scholar, smaller spacing for lower-risk sources). Browser-use `websearch`/`socialnews` adapters are still worker-process based rather than direct HTTP adapters; they keep their existing timeout/error behavior so missing Python or worker configuration does not get retried as if it were an upstream throttle.
+
+Verification for this pass:
+- `go test ./internal/resilienthttp ./internal/discoverysources ./internal/discoverysources/github ./internal/discoverysources/huggingface ./internal/discoverysources/openalex ./internal/discoverysources/paperswithcode ./internal/discoverysources/releasefeeds ./internal/discoverysources/semanticscholar ./internal/ingest/arxiv -count=1`
+
+Known unrelated verification noise: `go test ./internal/discoverysources/...` still fails on this Windows host in `socialnews` and `websearch` because the Python worker executable is unavailable. The direct HTTP adapters touched by this pass pass explicitly.
 
 ## 3.5 Confidence scale conflation — *medium (latent units bug)*
 

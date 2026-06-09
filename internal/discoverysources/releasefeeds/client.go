@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Hrishnugg/AutoLab/internal/discoverysources"
+	"github.com/Hrishnugg/AutoLab/internal/resilienthttp"
 )
 
 const (
@@ -44,6 +45,7 @@ type catalogEntry struct {
 
 type Client struct {
 	httpClient *http.Client
+	requester  *resilienthttp.Client
 	catalog    []catalogEntry
 }
 
@@ -122,8 +124,10 @@ func NewClient(timeout time.Duration) *Client {
 	if timeout <= 0 {
 		timeout = defaultTimeout
 	}
+	httpClient := &http.Client{Timeout: timeout}
 	return &Client{
-		httpClient: &http.Client{Timeout: timeout},
+		httpClient: httpClient,
+		requester:  resilienthttp.New(httpClient, resilienthttp.Policy{MinInterval: 250 * time.Millisecond}),
 		catalog:    defaultCatalog(),
 	}
 }
@@ -243,11 +247,13 @@ func (c *Client) fetchCatalogEntries(ctx context.Context, entry catalogEntry, re
 }
 
 func (c *Client) fetchBody(ctx context.Context, rawURL string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("build request: %w", err)
-	}
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(ctx, func(ctx context.Context) (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+		if err != nil {
+			return nil, fmt.Errorf("build request: %w", err)
+		}
+		return req, nil
+	})
 	if err != nil {
 		return nil, fmt.Errorf("perform request: %w", err)
 	}
@@ -266,6 +272,13 @@ func (c *Client) fetchBody(ctx context.Context, rawURL string) ([]byte, error) {
 		return nil, fmt.Errorf("read response: %w", err)
 	}
 	return body, nil
+}
+
+func (c *Client) do(ctx context.Context, build resilienthttp.RequestBuilder) (*http.Response, error) {
+	if c.requester != nil {
+		return c.requester.Do(ctx, build)
+	}
+	return resilienthttp.New(c.httpClient, resilienthttp.Policy{}).Do(ctx, build)
 }
 
 func parseRSS(body []byte) ([]feedEntry, error) {
