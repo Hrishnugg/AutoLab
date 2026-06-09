@@ -48,14 +48,12 @@ func NewNamedGeminiAnalysisProvider(name, apiKey, baseURL, model string, timeout
 	policy = normalizeGeminiAnalysisPolicy(policy)
 
 	return &GeminiAnalysisProvider{
-		name:    name,
-		apiKey:  strings.TrimSpace(apiKey),
-		baseURL: strings.TrimRight(baseURL, "/"),
-		model:   model,
-		policy:  policy,
-		httpClient: &http.Client{
-			Timeout: timeout,
-		},
+		name:       name,
+		apiKey:     strings.TrimSpace(apiKey),
+		baseURL:    strings.TrimRight(baseURL, "/"),
+		model:      model,
+		policy:     policy,
+		httpClient: newProviderHTTPClient(timeout),
 	}
 }
 

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Hrishnugg/AutoLab/internal/providerstate"
+	"github.com/Hrishnugg/AutoLab/internal/storage"
 	modal "github.com/modal-labs/libmodal/modal-go"
 )
 
@@ -1156,7 +1157,15 @@ func estimateModalCostCents(run *modalRun, observedAt time.Time) int64 {
 }
 
 func workspacePathFromURI(uri string) string {
-	return strings.TrimPrefix(strings.TrimSpace(uri), "file://")
+	trimmed := strings.TrimSpace(uri)
+	if !strings.HasPrefix(trimmed, "file://") {
+		return trimmed
+	}
+	path, err := storage.PathFromFileURI(trimmed)
+	if err != nil {
+		return strings.TrimPrefix(trimmed, "file://")
+	}
+	return path
 }
 
 func firstNonEmpty(values ...string) string {

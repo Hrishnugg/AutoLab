@@ -48,14 +48,12 @@ func NewNamedAnthropicAnalysisProvider(name, apiKey, baseURL, model string, time
 	policy = normalizeAnthropicAnalysisPolicy(policy)
 
 	return &AnthropicAnalysisProvider{
-		name:    name,
-		apiKey:  strings.TrimSpace(apiKey),
-		baseURL: strings.TrimRight(baseURL, "/"),
-		model:   model,
-		policy:  policy,
-		httpClient: &http.Client{
-			Timeout: timeout,
-		},
+		name:       name,
+		apiKey:     strings.TrimSpace(apiKey),
+		baseURL:    strings.TrimRight(baseURL, "/"),
+		model:      model,
+		policy:     policy,
+		httpClient: newProviderHTTPClient(timeout),
 	}
 }
 

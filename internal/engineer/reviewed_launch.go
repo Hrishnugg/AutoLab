@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Hrishnugg/AutoLab/internal/research"
+	"github.com/Hrishnugg/AutoLab/internal/storage"
 )
 
 const reviewedWorkspaceTemplateName = "engineer2_reviewed_workspace"
@@ -106,7 +107,7 @@ func (s *Service) LaunchReviewedWorkspace(ctx context.Context, in ReviewedWorksp
 		EnvironmentRef:       providerName,
 		Seed:                 42,
 		RunConfigJSON:        runConfigJSON,
-		WorkspaceURI:         "file://" + strings.TrimSpace(in.WorkspaceRoot),
+		WorkspaceURI:         storage.FileURIFromPath(strings.TrimSpace(in.WorkspaceRoot)),
 		ProviderMetadataJSON: json.RawMessage(`{"launch_phase":"pre_launch","reviewed_workspace":true}`),
 	})
 	if err != nil {
@@ -268,7 +269,7 @@ func reviewedLaunchRunJSON(in ReviewedWorkspaceLaunchInput, validation RunSpecVa
 		"command":             spec.Command,
 		"timeout":             spec.Timeout,
 		"budget_cents":        spec.BudgetCents,
-		"workspace_uri":       "file://" + strings.TrimSpace(in.WorkspaceRoot),
+		"workspace_uri":       storage.FileURIFromPath(strings.TrimSpace(in.WorkspaceRoot)),
 		"reviewed_git_sha":    strings.TrimSpace(in.ReviewedGitSHA),
 		"iteration":           in.IterationNumber,
 		"authoring_run_id":    strings.TrimSpace(in.AuthoringRunID),
@@ -351,7 +352,7 @@ func reviewedMaterializedWorkspace(run research.ExperimentRun, experiment resear
 	manifestJSON, _ := json.MarshalIndent(manifest, "", "  ")
 	return MaterializedWorkspace{
 		Path:              strings.TrimSpace(in.WorkspaceRoot),
-		URI:               "file://" + strings.TrimSpace(in.WorkspaceRoot),
+		URI:               storage.FileURIFromPath(strings.TrimSpace(in.WorkspaceRoot)),
 		ManifestJSON:      manifestJSON,
 		RunConfigJSON:     runConfigJSON,
 		WorkspaceManifest: manifest,

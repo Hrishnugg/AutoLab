@@ -2,11 +2,13 @@ package workspace
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
 func TestGenerateAgentsFileIncludesCriticalInstructions(t *testing.T) {
+	workspaceRoot := filepath.Join(t.TempDir(), "thread-abc", "exp-abc")
 	successCriteria := json.RawMessage(`{
 		"human_readable": ["beat the baseline accuracy", "keep latency under 20ms"],
 		"criteria": [
@@ -32,7 +34,7 @@ func TestGenerateAgentsFileIncludesCriticalInstructions(t *testing.T) {
 		CanonicalURL:              "https://example.com/paper",
 		SuccessCriteriaJSON:       successCriteria,
 		ExecutionProvider:         "local_python",
-		WorkspaceRoot:             "/research/autolab/thread-abc/exp-abc",
+		WorkspaceRoot:             workspaceRoot,
 		IterationCap:              4,
 		TurnsPerIteration:         30,
 		DollarsPerExperimentCents: 2500,
@@ -53,7 +55,7 @@ func TestGenerateAgentsFileIncludesCriticalInstructions(t *testing.T) {
 		"beat the baseline accuracy",
 		"val_accuracy",
 		"local_python",
-		"/research/autolab/thread-abc/exp-abc",
+		workspaceRoot,
 		"exp-prev-123",
 		"context/paper.pdf",
 		"outputs/",

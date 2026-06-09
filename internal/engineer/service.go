@@ -1597,7 +1597,15 @@ func latestActiveRun(runs []research.ExperimentRunDetail) (research.ExperimentRu
 }
 
 func workspacePathFromURI(uri string) string {
-	return strings.TrimPrefix(strings.TrimSpace(uri), "file://")
+	trimmed := strings.TrimSpace(uri)
+	if !strings.HasPrefix(trimmed, "file://") {
+		return trimmed
+	}
+	path, err := storage.PathFromFileURI(trimmed)
+	if err != nil {
+		return strings.TrimPrefix(trimmed, "file://")
+	}
+	return path
 }
 
 func timePointer(value time.Time) *time.Time {

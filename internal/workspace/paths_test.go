@@ -6,12 +6,13 @@ import (
 )
 
 func TestLayoutForExperiment(t *testing.T) {
-	layout, err := LayoutForExperiment("/research/autolab", "thread-abc", "exp-xyz")
+	root := filepath.Join(t.TempDir(), "research", "autolab")
+	layout, err := LayoutForExperiment(root, "thread-abc", "exp-xyz")
 	if err != nil {
 		t.Fatalf("LayoutForExperiment returned error: %v", err)
 	}
 
-	if layout.Root != "/research/autolab/thread-abc/exp-xyz" {
+	if layout.Root != filepath.Join(root, "thread-abc", "exp-xyz") {
 		t.Fatalf("unexpected root %q", layout.Root)
 	}
 	if layout.GitRoot != layout.Root {
@@ -50,6 +51,7 @@ func TestLayoutForExperiment(t *testing.T) {
 }
 
 func TestLayoutForExperimentRejectsUnsafeInputs(t *testing.T) {
+	validRoot := filepath.Join(t.TempDir(), "research", "autolab")
 	for _, tc := range []struct {
 		name         string
 		researchRoot string
@@ -58,13 +60,13 @@ func TestLayoutForExperimentRejectsUnsafeInputs(t *testing.T) {
 	}{
 		{name: "empty root", researchRoot: "", threadID: "thread-1", experimentID: "exp-1"},
 		{name: "relative root", researchRoot: "relative/root", threadID: "thread-1", experimentID: "exp-1"},
-		{name: "empty thread", researchRoot: "/research/autolab", threadID: "", experimentID: "exp-1"},
-		{name: "empty experiment", researchRoot: "/research/autolab", threadID: "thread-1", experimentID: ""},
-		{name: "dot thread", researchRoot: "/research/autolab", threadID: ".", experimentID: "exp-1"},
-		{name: "parent thread", researchRoot: "/research/autolab", threadID: "../thread", experimentID: "exp-1"},
-		{name: "thread with slash", researchRoot: "/research/autolab", threadID: "thread/1", experimentID: "exp-1"},
-		{name: "experiment with slash", researchRoot: "/research/autolab", threadID: "thread-1", experimentID: "exp/1"},
-		{name: "absolute experiment", researchRoot: "/research/autolab", threadID: "thread-1", experimentID: "/exp-1"},
+		{name: "empty thread", researchRoot: validRoot, threadID: "", experimentID: "exp-1"},
+		{name: "empty experiment", researchRoot: validRoot, threadID: "thread-1", experimentID: ""},
+		{name: "dot thread", researchRoot: validRoot, threadID: ".", experimentID: "exp-1"},
+		{name: "parent thread", researchRoot: validRoot, threadID: "../thread", experimentID: "exp-1"},
+		{name: "thread with slash", researchRoot: validRoot, threadID: "thread/1", experimentID: "exp-1"},
+		{name: "experiment with slash", researchRoot: validRoot, threadID: "thread-1", experimentID: "exp/1"},
+		{name: "absolute experiment", researchRoot: validRoot, threadID: "thread-1", experimentID: "/exp-1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := LayoutForExperiment(tc.researchRoot, tc.threadID, tc.experimentID); err == nil {

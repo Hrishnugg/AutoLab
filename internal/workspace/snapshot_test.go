@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -58,6 +59,9 @@ func TestExportSnapshotSkipsSymlinksAndPrioritizesFiles(t *testing.T) {
 		t.Fatalf("write outside file: %v", err)
 	}
 	if err := os.Symlink(outsideFile, filepath.Join(workspaceRoot, "outside-link.txt")); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlinks unavailable on this host (needs Developer Mode or admin): %v", err)
+		}
 		t.Fatalf("symlink outside-link.txt: %v", err)
 	}
 

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Hrishnugg/AutoLab/internal/research"
+	"github.com/Hrishnugg/AutoLab/internal/storage"
 )
 
 type WorkspaceManifest struct {
@@ -152,7 +153,7 @@ func materializeWorkspace(
 		"command":          command,
 		"timeout":          validation.Resolved.Timeout,
 		"budget_cents":     validation.Resolved.BudgetCents,
-		"workspace_uri":    "file://" + workspacePath,
+		"workspace_uri":    storage.FileURIFromPath(workspacePath),
 		"run_spec": map[string]any{
 			"original": validation.Original,
 			"resolved": validation.Resolved,
@@ -170,7 +171,7 @@ func materializeWorkspace(
 
 	return MaterializedWorkspace{
 		Path:              workspacePath,
-		URI:               "file://" + workspacePath,
+		URI:               storage.FileURIFromPath(workspacePath),
 		ManifestPath:      manifestPath,
 		ManifestJSON:      workspaceManifestJSON,
 		RunConfigJSON:     runConfigJSON,

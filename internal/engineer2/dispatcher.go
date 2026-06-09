@@ -16,6 +16,7 @@ import (
 	"github.com/Hrishnugg/AutoLab/internal/engineer"
 	"github.com/Hrishnugg/AutoLab/internal/opencode"
 	"github.com/Hrishnugg/AutoLab/internal/research"
+	"github.com/Hrishnugg/AutoLab/internal/storage"
 	"github.com/Hrishnugg/AutoLab/internal/workspace"
 )
 
@@ -293,7 +294,7 @@ func (d *Dispatcher) dispatchCandidate(ctx context.Context, candidate research.E
 			"workspace_root":      session.Workspace.Layout.Root,
 			"git_root":            session.Workspace.GitRoot,
 		}),
-		WorkspaceURI: "file://" + session.Workspace.Layout.Root,
+		WorkspaceURI: storage.FileURIFromPath(session.Workspace.Layout.Root),
 		ProviderMetadataJSON: mustJSON(map[string]any{
 			"phase":               "engineer2_authoring",
 			"engineer_session_id": session.ID,
@@ -304,7 +305,7 @@ func (d *Dispatcher) dispatchCandidate(ctx context.Context, candidate research.E
 		return research.Experiment{}, research.ExperimentRun{}, false, err
 	}
 
-	run.WorkspaceURI = "file://" + session.Workspace.Layout.Root
+	run.WorkspaceURI = storage.FileURIFromPath(session.Workspace.Layout.Root)
 	run.Status = "running"
 	run.ProviderName = "engineer2"
 	d.runSupervisedSession(ctx, experiment.ID, session)

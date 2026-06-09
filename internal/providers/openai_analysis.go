@@ -10,11 +10,12 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Hrishnugg/AutoLab/internal/storage"
 )
 
 type OpenAIAnalysisProvider struct {
@@ -637,14 +638,11 @@ func buildInputFile(attachment *DocumentAttachment) (map[string]any, error) {
 }
 
 func filePathFromURI(rawURI string) (string, error) {
-	parsed, err := url.Parse(rawURI)
+	path, err := storage.PathFromFileURI(rawURI)
 	if err != nil {
-		return "", fmt.Errorf("parse file uri: %w", err)
+		return "", fmt.Errorf("parse attachment uri: %w", err)
 	}
-	if parsed.Scheme != "file" {
-		return "", fmt.Errorf("unsupported attachment uri scheme %q", parsed.Scheme)
-	}
-	return parsed.Path, nil
+	return path, nil
 }
 
 func responseModelName(payload map[string]any, fallback string) string {
