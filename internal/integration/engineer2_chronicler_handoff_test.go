@@ -188,8 +188,11 @@ func TestEngineer2ChroniclerHandoffReportsReviewedFullRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("chronicler run: %v", err)
 	}
-	if result.Published != 1 || len(result.ReportIDs) != 1 {
-		t.Fatalf("expected one published report, got %+v", result)
+	if result.Drafted != 1 || len(result.ReportIDs) != 1 {
+		t.Fatalf("expected one drafted report, got %+v", result)
+	}
+	if _, err := chroniclerService.PublishReport(ctx, result.ReportIDs[0]); err != nil {
+		t.Fatalf("publish report: %v", err)
 	}
 	reports, err := env.store.ListReports(ctx, research.ListReportsParams{ExperimentID: experiment.ID, Status: "published", Limit: 5})
 	if err != nil {

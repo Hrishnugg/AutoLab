@@ -197,8 +197,11 @@ func TestBuild3ThreadProgramLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("chronicler run: %v", err)
 	}
-	if chroniclerResult.Published != 1 || len(chroniclerResult.ReportIDs) != 1 {
-		t.Fatalf("expected one published report, got %+v", chroniclerResult)
+	if chroniclerResult.Drafted != 1 || len(chroniclerResult.ReportIDs) != 1 {
+		t.Fatalf("expected one drafted report, got %+v", chroniclerResult)
+	}
+	if _, err := chroniclerService.PublishReport(ctx, chroniclerResult.ReportIDs[0]); err != nil {
+		t.Fatalf("publish report: %v", err)
 	}
 
 	waitForThreadProgramCount(t, ctx, env.store, thread.ID, 3)

@@ -123,7 +123,9 @@ func TestBuild5OperatorControlPlane(t *testing.T) {
 		jobManager,
 	).WithArtifactStore(artifactStore)
 
-	server := httptest.NewServer(httpserver.NewRouter(handler, 0))
+	server := httptest.NewServer(httpserver.NewRouterWithOptions(handler, httpserver.RouterOptions{
+		AdminToken: integrationAdminToken,
+	}))
 	defer server.Close()
 
 	researchItemID := seedResearchItem(t, ctx, env.pool)
@@ -616,6 +618,10 @@ func TestBuild5OperatorControlPlane(t *testing.T) {
 	}
 }
 
+// integrationAdminToken is the env-fallback operator token configured on the
+// test router; admin routes fail closed without one since the auth hardening.
+const integrationAdminToken = "op_integration_build5_admin"
+
 func apiJSON(t *testing.T, server *httptest.Server, method, path string, payload any) (int, map[string]any) {
 	t.Helper()
 
@@ -633,6 +639,7 @@ func apiJSON(t *testing.T, server *httptest.Server, method, path string, payload
 		t.Fatalf("new request %s %s: %v", method, path, err)
 	}
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("X-Operator-Token", integrationAdminToken)
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -674,6 +681,7 @@ func apiBytes(t *testing.T, server *httptest.Server, method, path string, payloa
 	if err != nil {
 		t.Fatalf("new request %s %s: %v", method, path, err)
 	}
+	req.Header.Set("X-Operator-Token", integrationAdminToken)
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

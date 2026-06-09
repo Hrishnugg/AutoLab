@@ -105,7 +105,10 @@ func (s *LocalStore) resolveURI(storageURI string) (string, error) {
 
 	rel, err := filepath.Rel(root, resolvedTarget)
 	if err != nil {
-		return "", fmt.Errorf("relativize artifact path: %w", err)
+		// A path that cannot even be expressed relative to the root (e.g. a
+		// different drive or rootless path on Windows) is by definition
+		// outside the configured root.
+		return "", fmt.Errorf("%w: %v", ErrArtifactEscapesRoot, err)
 	}
 	if rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 		return "", ErrArtifactEscapesRoot
