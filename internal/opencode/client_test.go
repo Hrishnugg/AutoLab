@@ -11,6 +11,8 @@ import (
 )
 
 func TestClientCreateSessionPromptAbort(t *testing.T) {
+	workspaceDir := t.TempDir()
+	normalizedDir := normalizeDirectory(workspaceDir)
 	var sawCreate, sawPrompt, sawAbort bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if user, pass, ok := r.BasicAuth(); !ok || user != "autolab" || pass != "pw" {
@@ -21,7 +23,7 @@ func TestClientCreateSessionPromptAbort(t *testing.T) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/session":
 			sawCreate = true
-			if r.URL.Query().Get("directory") != "/tmp/workspace" {
+			if r.URL.Query().Get("directory") != normalizedDir {
 				t.Fatalf("unexpected create session directory query: %s", r.URL.RawQuery)
 			}
 			var body map[string]any
@@ -33,7 +35,7 @@ func TestClientCreateSessionPromptAbort(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id":        "ses-1",
-				"directory": "/tmp/workspace",
+				"directory": normalizedDir,
 				"projectID": "proj-1",
 				"title":     "Workspace",
 				"version":   "v1.4.11",
@@ -44,7 +46,7 @@ func TestClientCreateSessionPromptAbort(t *testing.T) {
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/session/ses-1/message":
 			sawPrompt = true
-			if r.URL.Query().Get("directory") != "/tmp/workspace" {
+			if r.URL.Query().Get("directory") != normalizedDir {
 				t.Fatalf("unexpected prompt directory query: %s", r.URL.RawQuery)
 			}
 			body := struct {
@@ -94,25 +96,25 @@ func TestClientCreateSessionPromptAbort(t *testing.T) {
 	})
 
 	session, err := client.CreateSession(context.Background(), CreateSessionInput{
-		Directory: "/tmp/workspace",
+		Directory: workspaceDir,
 		Title:     "Workspace",
 	})
 	if err != nil {
 		t.Fatalf("CreateSession returned error: %v", err)
 	}
-	if session.ID != "ses-1" || session.Directory != "/tmp/workspace" {
+	if session.ID != "ses-1" || session.Directory != normalizedDir {
 		t.Fatalf("unexpected session response: %+v", session)
 	}
 
 	if err := client.Prompt(context.Background(), "ses-1", PromptInput{
-		Directory: "/tmp/workspace",
+		Directory: workspaceDir,
 		Agent:     "build",
 		Tools:     map[string]bool{"bash": true},
 		Text:      "hello world",
 	}); err != nil {
 		t.Fatalf("Prompt returned error: %v", err)
 	}
-	if err := client.Abort(context.Background(), "ses-1", "/tmp/workspace"); err != nil {
+	if err := client.Abort(context.Background(), "ses-1", workspaceDir); err != nil {
 		t.Fatalf("Abort returned error: %v", err)
 	}
 
@@ -122,12 +124,14 @@ func TestClientCreateSessionPromptAbort(t *testing.T) {
 }
 
 func TestClientSubscribeParsesEvents(t *testing.T) {
+	workspaceDir := t.TempDir()
+	normalizedDir := normalizeDirectory(workspaceDir)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/event" {
 			http.NotFound(w, r)
 			return
 		}
-		if r.URL.Query().Get("directory") != "/tmp/workspace" {
+		if r.URL.Query().Get("directory") != normalizedDir {
 			t.Fatalf("unexpected event query: %s", r.URL.RawQuery)
 		}
 
@@ -145,7 +149,7 @@ func TestClientSubscribeParsesEvents(t *testing.T) {
 	defer server.Close()
 
 	client := NewClient(ClientConfig{BaseURL: server.URL})
-	stream, err := client.Subscribe(context.Background(), "/tmp/workspace")
+	stream, err := client.Subscribe(context.Background(), workspaceDir)
 	if err != nil {
 		t.Fatalf("Subscribe returned error: %v", err)
 	}
