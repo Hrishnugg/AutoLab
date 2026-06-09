@@ -20,7 +20,7 @@ The current state of the repo:
 6. Start the backend with `make run` (loads `.env` safely even when values contain spaces).
 7. In another terminal, `cd web && npm install && npm run dev` to serve the operator UI on :5173. Copy the same token value into `web/.env.local` as `VITE_OPERATOR_TOKEN=<token>` so the frontend can call admin routes.
 
-Preview-controlled alternative: all four services (`postgres`, `adminer`, `backend`, `frontend`) are declared in `.claude/launch.json` and can be started via the Claude Preview MCP.
+Alternative: `docker compose up -d` starts `postgres` + `adminer`; run the backend (`make run`) and frontend (`make web-dev`) in separate terminals.
 
 ### Admin token
 

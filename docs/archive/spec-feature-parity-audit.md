@@ -1,5 +1,10 @@
 # Spec Feature Parity Audit
 
+> **Archived.** This audit (2026-03-29) predates the engineer2/critic/opencode/taste-rollup
+> work and contains internal inconsistencies (e.g. strategic governance is described as
+> implemented in the matrix but as missing in the gaps list). The maintained snapshot is
+> `current-state-findings-2026-06-08.md` at the repo root.
+
 Date: 2026-03-29
 Source of truth: `automated-research-lab-spec.md`
 Additional vision references: `roadmap-tracker.md`, `scout-mesh-vision.md`
