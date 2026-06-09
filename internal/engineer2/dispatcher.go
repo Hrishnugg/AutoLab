@@ -21,6 +21,7 @@ import (
 
 type DispatcherStore interface {
 	Store
+	SetEngineerSessionMCPTokenHash(ctx context.Context, sessionID, tokenSHA256 string) error
 	GetWorkspaceSeedContext(ctx context.Context, proposalID string) (research.WorkspaceSeedContext, bool, error)
 	ListEngineerDispatchCandidates(ctx context.Context, limit int) ([]research.EngineerDispatchCandidate, error)
 	EnsureExperiment(ctx context.Context, params research.EnsureExperimentParams) (research.Experiment, bool, error)
@@ -212,6 +213,9 @@ func (d *Dispatcher) dispatchCandidate(ctx context.Context, candidate research.E
 
 	token, err := generateMCPBearerToken(sessionRow.ID)
 	if err != nil {
+		return research.Experiment{}, research.ExperimentRun{}, false, err
+	}
+	if err := d.deps.Store.SetEngineerSessionMCPTokenHash(ctx, sessionRow.ID, research.HashEngineerMCPToken(token)); err != nil {
 		return research.Experiment{}, research.ExperimentRun{}, false, err
 	}
 	agentsFile, openCodeConfig, scratchpad, contextManifest, err := d.buildWorkspaceSeedFiles(ctx, candidate, experiment, token)

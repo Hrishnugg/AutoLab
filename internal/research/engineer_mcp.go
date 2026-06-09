@@ -2,13 +2,23 @@ package research
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 )
+
+// HashEngineerMCPToken returns the hex sha256 of a session MCP bearer token.
+// Shared by the engineer2 dispatcher (write side) and the MCP server (verify side).
+func HashEngineerMCPToken(token string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(token)))
+	return hex.EncodeToString(sum[:])
+}
 
 type EngineerSessionContext struct {
 	SessionID            string            `json:"session_id"`
@@ -29,6 +39,9 @@ type EngineerSessionContext struct {
 	CanonicalURL         string            `json:"canonical_url,omitempty"`
 	SourceMetadataJSON   json.RawMessage   `json:"source_metadata_json,omitempty"`
 	ObservationMetadata  []json.RawMessage `json:"observation_metadata,omitempty"`
+	// MCPTokenSHA256 is the stored hash of the session's MCP bearer token.
+	// json:"-" keeps it out of MCP tool responses.
+	MCPTokenSHA256 string `json:"-"`
 }
 
 type PriorExperimentRunSummary struct {
@@ -81,6 +94,7 @@ func (s *Store) GetEngineerSessionContext(ctx context.Context, sessionID string)
 	err := s.db.QueryRow(ctx, `
 		SELECT
 			es.id::text,
+			COALESCE(es.mcp_token_sha256, '') AS mcp_token_sha256,
 			e.id::text,
 			e.proposal_id::text,
 			e.thread_id::text,
@@ -104,6 +118,7 @@ func (s *Store) GetEngineerSessionContext(ctx context.Context, sessionID string)
 		WHERE es.id = $1::uuid
 	`, sessionID).Scan(
 		&item.SessionID,
+		&item.MCPTokenSHA256,
 		&item.ExperimentID,
 		&item.ProposalID,
 		&item.ThreadID,

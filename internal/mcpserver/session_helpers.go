@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"crypto/subtle"
 	"strings"
 
 	"github.com/Hrishnugg/AutoLab/internal/research"
@@ -30,6 +31,15 @@ func currentEngineerSessionContext(ctx context.Context, loader engineerSessionCo
 	}
 	if !ok {
 		return research.EngineerSessionContext{}, toolError("session_not_found", "engineer session was not found")
+	}
+	// Sessions created before the token hash existed have no stored hash and
+	// keep the legacy session-id-only check; all new sessions get the full
+	// constant-time token comparison.
+	if stored := strings.TrimSpace(item.MCPTokenSHA256); stored != "" {
+		presented := research.HashEngineerMCPToken(sc.Token)
+		if subtle.ConstantTimeCompare([]byte(presented), []byte(stored)) != 1 {
+			return research.EngineerSessionContext{}, toolError("invalid_session_token", "Authorization token does not match this engineer session")
+		}
 	}
 	return item, nil
 }

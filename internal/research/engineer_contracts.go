@@ -595,6 +595,27 @@ func (s *Store) SetEngineerSessionOpenCodeSessionID(ctx context.Context, session
 	return nil
 }
 
+func (s *Store) SetEngineerSessionMCPTokenHash(ctx context.Context, sessionID, tokenSHA256 string) error {
+	if s.db == nil {
+		return fmt.Errorf("database not configured")
+	}
+
+	tag, err := s.db.Exec(ctx, `
+		UPDATE engineer_sessions
+		SET mcp_token_sha256 = $2,
+			updated_at = NOW()
+		WHERE id = $1::uuid
+	`, sessionID, strings.TrimSpace(tokenSHA256))
+	if err != nil {
+		return fmt.Errorf("set engineer session mcp token hash: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("engineer session %s not found", sessionID)
+	}
+
+	return nil
+}
+
 func (s *Store) IncrementEngineerSessionIterationCount(ctx context.Context, sessionID string) (int, error) {
 	if s.db == nil {
 		return 0, fmt.Errorf("database not configured")

@@ -11,6 +11,7 @@ import (
 
 	"github.com/Hrishnugg/AutoLab/internal/engineer"
 	"github.com/Hrishnugg/AutoLab/internal/mcpserver"
+	"github.com/Hrishnugg/AutoLab/internal/research"
 	"github.com/Hrishnugg/AutoLab/internal/testdb"
 	"github.com/Hrishnugg/AutoLab/internal/workspace"
 )
@@ -106,6 +107,23 @@ func TestDispatcherStartsEngineerSessionWithLiteralMCPToken(t *testing.T) {
 	}
 	if !strings.Contains(readTestFile(t, session.Workspace.Layout.SourceFile), proposal.ID) {
 		t.Fatalf("source.json missing proposal id")
+	}
+
+	tokenStart := strings.Index(opencodeBody, "session:"+session.ID+":")
+	if tokenStart < 0 {
+		t.Fatalf("could not locate literal session token in opencode config:\n%s", opencodeBody)
+	}
+	tokenLen := strings.IndexAny(opencodeBody[tokenStart:], `"`)
+	if tokenLen <= 0 {
+		t.Fatalf("could not extract literal session token from opencode config:\n%s", opencodeBody)
+	}
+	literalToken := opencodeBody[tokenStart : tokenStart+tokenLen]
+	var storedHash string
+	if err := db.Pool.QueryRow(ctx, `SELECT mcp_token_sha256 FROM engineer_sessions WHERE id = $1::uuid`, session.ID).Scan(&storedHash); err != nil {
+		t.Fatalf("read session mcp token hash: %v", err)
+	}
+	if storedHash == "" || storedHash != research.HashEngineerMCPToken(literalToken) {
+		t.Fatalf("stored mcp token hash %q does not match the token in opencode.json", storedHash)
 	}
 
 	detail, err := db.Store.GetExperimentDetail(ctx, result.ExperimentIDs[0])

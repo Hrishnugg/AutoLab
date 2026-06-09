@@ -1,0 +1,2 @@
+ALTER TABLE engineer_sessions
+  ADD COLUMN IF NOT EXISTS mcp_token_sha256 TEXT NOT NULL DEFAULT '';
