@@ -8,9 +8,11 @@
 
 Codebase is in good shape overall: `go vet`, `gofmt`, and `go test` are green (only `internal/workspace` fails — environment-only, git signing 400). SQL injection audit clean. No committed secrets. But several real issues surfaced that are worth a near-term sweep:
 
+- **CRITICAL SECURITY (known/documented)** — When `OPERATOR_ADMIN_TOKEN` is unset, `requireAdminToken` middleware isn't installed and *every* `/admin/*` write (incl. token issuance, manifest rebuild, allocation overrides) is reachable unauthenticated. CLAUDE.md documents this as legacy/test convenience, but it should fail closed under a "production" marker. (`internal/httpserver/router.go:194-197`)
 - **MEDIUM SECURITY** — Gemini API key can leak into `llm_runs.error` rows when the upstream call errors (`*url.Error` includes the full query string).
 - **MEDIUM SECURITY** — Operator-triggered full-text hydration fetches arbitrary URLs from `research_items.metadata_json` with no host/scheme allowlist (SSRF surface).
 - **MEDIUM SECURITY** — No `http.MaxBytesReader` anywhere in `internal/api/`; unbounded JSON body decoding.
+- **MEDIUM SECURITY** — Operator-token lookup swallows non-`ErrNoRows` DB errors and falls through to env-token compare; a token-store outage silently degrades auth without any alarm.
 - **HIGH CORRECTNESS** — `engineer2/dispatcher.go:327` derives `runCtx` from `context.Background()` and discards caller `ctx` (`_ = ctx`); request cancellation cannot reach the supervisor.
 - **HIGH FRONTEND** — `web` lint is broken (`@eslint/js` missing from `node_modules`); CI gate degraded on this checkout.
 - **HIGH DB** — Three hot-path FK columns lack indexes: `proposals.source_research_item_id`, `discovery_entries.proposal_id`, `discovery_entries.experiment_run_id`.
@@ -89,6 +91,14 @@ A **feature opportunity** is captured at the bottom: per-stage workflow metrics 
 - **`Run*` handlers** (`scout/architect/reviewer/council/strategic`) — `Limit int` accepts negative/huge values; `ThreadID`/`SessionKind`/`TriggerKind` not enum-validated.
 - **`handlers_experiments.go:332,358,384`, `handlers_manifests.go:111`, `handlers_memory.go:37`** — decode directly into external struct types with no handler-layer validation; rely entirely on downstream.
 
+### Additional security findings
+- **HIGH** — **LLM trace payloads persist unredacted.** `internal/llmtrace/trace.go:28-31` → `CreateLLMRun.RequestPayloadJSON` stores the full request payload. The frontend telemetry path has `redactSecrets` (`handlers_admin.go:70+`); the LLM trace path does not. If a prompt ever embeds a secret (env echo, accidental key in context), it lands in DB unredacted.
+- **HIGH** — **WebSocket has no per-connection auth gate.** `internal/api/live.go` checks origin only; any browser at a permitted origin gets the full live event stream (queue, jobs, llm, audit) without `X-Operator-Token`. Origin allowlist is also hardcoded to loopback — production-deployment must edit code.
+- **MEDIUM** — **No rate limit on LLM-triggering endpoints.** `RunScout`/`RunArchitect`/`RunReview`/`RunCouncil`/`RunChronicler`/`RunMemoryEmbedding` (`router.go:204-225`) have no per-token QPS or cost budget. A compromised token can burn provider budget.
+- **MEDIUM** — `internal/api/operator_control.go:198-238 GetArtifactContent` couples to a fragile string-match (`strings.Contains(err.Error(), "escapes configured root")`) and symlink resolution under `.data/artifacts/` follows links — defensive concern only.
+- **MEDIUM** — `migrations/000030_operator_tokens.up.sql` lacks `UNIQUE(operator_name) WHERE revoked_at IS NULL` — two active tokens can share an operator name.
+- **LOW** — `internal/research/operator_tokens.go:143-166` — the `subtle.ConstantTimeCompare` on the already-fetched row hash is theater (the SQL `WHERE token_hash = $1` lookup already short-circuits). Not exploitable; just documentation overstates the protection.
+
 ### Clean
 - **SQL injection — CLEAN.** Every `fmt.Sprintf` in SQL context uses `$N` placeholders. Cursor pagination helpers pass hardcoded column names. Vector literals flow through `$1`. Manifest scope branching is allowlist-gated.
 - No hardcoded secrets. `.gitignore` complete. `redactSecrets` exists and is tested.
@@ -113,6 +123,27 @@ A **feature opportunity** is captured at the bottom: per-stage workflow metrics 
 
 ### Low
 - `migrations/000019_taste_calibration.up.sql:86,87` — `taste_internal_consistency_events.proposal_id/experiment_id` not indexed.
+
+### Additional findings (DB performance & operational)
+
+**Critical (perf)**
+- **`internal/research/operator_control.go:915-944` — `GetControlPlaneOverview` runs 27 sequential subselects** in one round-trip; most filter columns are unindexed (`proposals.status='council_required'`, `experiment_runs WHERE retryable=TRUE AND status IN ('failed','timed_out')`, `workflow_runs WHERE status='failed'`). 15s TTL cushions it, but cache is invalidated on most broker events.
+- **`internal/cache/ttl.go:73-79` — `SingleValue` invalidate-then-repopulate race.** `Invalidate()` can fire *after* a loader has snapshotted state but before `mu.Lock`; loader writes stale value with fresh `fetched=time.Now()` and the bad value persists another 15s. Needs a generation counter checked post-load.
+- **`internal/postgres/postgres.go:38-43`** — pgxpool: `MaxConnLifetime`/`MaxConnIdleTime`/`HealthCheckPeriod` all default. Long-lived prepared statements across PgBouncer or DB restarts can yield "prepared statement already exists" errors.
+
+**High (perf)**
+- **`migrations/000001_initial.up.sql:329-330` — pgvector ivfflat index lacks `lists` parameter** (defaults to 100, suitable for ~100k rows). Distance op `<=>` in `internal/research/store_memory.go:164,168` matches `vector_cosine_ops` correctly. Specify `lists` or move to HNSW.
+- **`llm_runs.model_provider` no index** despite `internal/research/metrics.go:90-93` doing `WHERE created_at > NOW() - INTERVAL '24 hours' AND status='succeeded' GROUP BY model_provider` and `operator_control.go:451` filtering on it.
+- **`llm_runs` JSONB columns unbounded** — `request_payload`, `response_payload`, `structured_output` have no size cap or pruning. Same risk on `experiment_runs.metrics`, `audit_events.payload`.
+- **`proposal_reviews.llm_run_id` FK unindexed** (`migrations/000001_initial.up.sql:193`); `ON DELETE SET NULL` triggers a table scan on llm_runs deletion.
+- **All `CREATE INDEX` migrations omit `CONCURRENTLY`**. On a populated production DB these take a full ACCESS EXCLUSIVE lock for the duration of the build.
+- **`migrations/000029_operator_control_plane.up.sql:2-11`** — `ALTER TABLE ... ADD COLUMN NOT NULL` (4 cols × 2 tables) holds ACCESS EXCLUSIVE for the whole statement; OK on PG 11+ because of `DEFAULT` constants, but still serializes vs. readers.
+
+**Medium**
+- **`operator_tokens.ValidateOperatorToken` synchronous `last_used_at` UPDATE on every admin request** (`internal/research/operator_tokens.go:164`). Hot-path row lock; batch via channel + periodic flush.
+- **`audit_events` lacks indexes on `target_kind, target_id` and `actor_kind`** despite `operator_control.go:301-307` filtering on them. Full scan as the log grows.
+- **`experiment_runs` retryable filter (operator_control.go:930)** has no supporting index; the partial failure-class index at `migrations/000029:37-38` is `WHERE failure_class<>''` which doesn't cover it.
+- **Ingest paths don't wrap multi-table inserts in a tx** — `store_research.go` writes `research_items` + `source_documents` without `BeginTx`; partial writes possible if the second insert fails.
 
 ---
 
