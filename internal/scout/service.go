@@ -669,31 +669,31 @@ func (s *Service) mergeFindings(candidate research.ScoutCandidate, versionID str
 	}
 
 	return research.UpsertScoutFindingParams{
-			ResearchItemID: candidate.ID,
-			ScoutKey:       merged.ScoutKey,
-			ScoutLabel:     merged.ScoutLabel,
-			Recommendation: merged.Recommendation,
-			RelevanceScore: merged.RelevanceScore,
-			NoveltyScore:   merged.NoveltyScore,
-			UrgencyScore:   merged.UrgencyScore,
-			Confidence:     merged.Confidence,
-			Rationale:      rationale,
-			SignalsJSON:    signalsJSON,
-		}, research.UpsertTasteScoreParams{
-			TargetKind:        "research_item",
-			TargetID:          candidate.ID,
-			VersionID:         versionID,
-			NoveltyScore:      merged.NoveltyScore,
-			BridgingScore:     merged.BridgingScore,
-			TractabilityScore: merged.TractabilityScore,
-			ImpactScore:       merged.ImpactScore,
-			CommunityScore:    merged.CommunityScore,
-			StrategicFitScore: merged.StrategicFitScore,
-			FinalScore:        merged.FinalScore,
-			Confidence:        merged.Confidence,
-			ExplanationJSON:   explanationJSON,
-			SignalsJSON:       signalsJSON,
-		}, nil
+		ResearchItemID: candidate.ID,
+		ScoutKey:       merged.ScoutKey,
+		ScoutLabel:     merged.ScoutLabel,
+		Recommendation: merged.Recommendation,
+		RelevanceScore: merged.RelevanceScore,
+		NoveltyScore:   merged.NoveltyScore,
+		UrgencyScore:   merged.UrgencyScore,
+		Confidence:     merged.Confidence,
+		Rationale:      rationale,
+		SignalsJSON:    signalsJSON,
+	}, research.UpsertTasteScoreParams{
+		TargetKind:        "research_item",
+		TargetID:          candidate.ID,
+		VersionID:         versionID,
+		NoveltyScore:      merged.NoveltyScore,
+		BridgingScore:     merged.BridgingScore,
+		TractabilityScore: merged.TractabilityScore,
+		ImpactScore:       merged.ImpactScore,
+		CommunityScore:    merged.CommunityScore,
+		StrategicFitScore: merged.StrategicFitScore,
+		FinalScore:        merged.FinalScore,
+		Confidence:        merged.Confidence,
+		ExplanationJSON:   explanationJSON,
+		SignalsJSON:       signalsJSON,
+	}, nil
 }
 
 func providerDocument(uri, kind, contentType, label string) *providers.DocumentAttachment {
